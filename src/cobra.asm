@@ -2717,33 +2717,21 @@ animate_cobra:
         lda #>COBRA_B_INIT_Z
         sta cb_b_zdist+1
 
-        ; Per-ship yaw + rotation rate. cb_*_yaw_angle accumulates each frame
-        ; by cb_*_yaw_rate; the orientation matrix is rebuilt fresh from the
-        ; current angle every frame in _ac_render. A holds still (rate 0); B
-        ; spins slowly (rate 1 = ~5 sec/revolution at 50 fps) to demonstrate
-        ; per-ship rotation.
-        lda #0
-        sta cb_a_yaw_angle
-        sta cb_a_yaw_rate
-        lda #32
-        sta cb_b_yaw_angle              ; B starts ~45deg
-        lda #1
-        sta cb_b_yaw_rate
-
-        ; Seed orientation matrices once so anything before _ac_loop sees a
-        ; valid set. _ac_render rebuilds them every frame from the angles.
+        ; Seed each ship's orientation matrix once. After this MVEIT mutates
+        ; the orientation vectors in place every frame using the player's
+        ; alpha/beta deltas (and any per-ship rotation rates we add later).
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
         sta cur_orient_ptr+1
-        lda cb_a_yaw_angle
+        lda #0                          ; A faces the player
         jsr set_orientation_from_yaw
 
         lda #<cb_b_nosev
         sta cur_orient_ptr
         lda #>cb_b_nosev
         sta cur_orient_ptr+1
-        lda cb_b_yaw_angle
+        lda #32                         ; B starts at ~45deg yaw
         jsr set_orientation_from_yaw
 
         ; Per-ship forward speed. Cobra A is stationary (the player chases it,
@@ -2991,63 +2979,12 @@ _ac_render:
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
 
-        ; Advance angles by their per-frame rates. cb_angle/pangle are 8-bit so
-        ; the natural 256-wrap gives us 4x finer rate granularity than the
-        ; 32-entry SNE table -- signed_sin divides by 4 on lookup. Rate $FC (-4)
-        ; on angle 0 wraps via 8-bit subtract to 252 = 252/256 of a circle.
-        clc
-        lda cb_angle
-        adc cb_roll_rate
-        sta cb_angle
-
-        ; 16-bit pitch integration: (cb_pangle, cb_pangle_lo) += cb_pitch_rate.
-        ; cb_pitch_rate is stored as native 16-bit signed (low + high), so the
-        ; add is a straightforward two-byte sequence with no sign extension
-        ; needed. smooth_signed_sin_16 uses cb_pangle_lo for sub-frame sin
-        ; precision, so on-screen translation stays smooth at any rate.
-        clc
-        lda cb_pitch_rate
-        adc cb_pangle_lo
-        sta cb_pangle_lo
-        lda cb_pitch_rate_hi
-        adc cb_pangle
-        sta cb_pangle
-
-        jsr compute_view_trig           ; trig snapshot shared by motion, stars + both cobras
-        jsr compute_motion_delta        ; world delta for current nose direction
-
-        ; Tick each cobra's yaw angle by its rotation rate and rebuild its
-        ; orientation matrix. Doing this BEFORE apply_speed_to_cobra* means
-        ; the ship's per-frame velocity uses the new orientation (a turning
-        ; ship's nose is current). 8-bit signed wrap handles both directions.
-        clc
-        lda cb_a_yaw_angle
-        adc cb_a_yaw_rate
-        sta cb_a_yaw_angle
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda cb_a_yaw_angle
-        jsr set_orientation_from_yaw
-
-        clc
-        lda cb_b_yaw_angle
-        adc cb_b_yaw_rate
-        sta cb_b_yaw_angle
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda cb_b_yaw_angle
-        jsr set_orientation_from_yaw
-
-        ; Advance per-ship positions. A freezes during its death flash; B is
-        ; independent and keeps moving with throttle.
-        jsr apply_speed_to_cobra_b
-        lda cb_death_flash
-        bne _ac_after_speed
-        jsr apply_speed_to_cobra        ; A's position -= current forward vector
+        ; Elite-style MVEIT physics: in-place mutation of every ship's
+        ; (camera-frame) position and orientation by the player's per-frame
+        ; alpha (cb_roll_rate) and beta (cb_pitch_rate_hi). No more world-frame
+        ; vs camera-frame split, no more accumulated cb_pangle/cb_angle.
+        jsr compute_view_trig           ; produces cb_sin/cos still used by stars
+        jsr mveit_advance
 _ac_after_speed:
         jsr cockpit_select_back_buffer
 
@@ -3606,6 +3543,445 @@ _astb_done:
 _astb_respawn:
         jmp respawn_cobra_b
 
+
+;---------------------------------------------------------------------------------------
+; mveit_advance - Elite-style per-frame physics for every ship. Replaces the
+; "build a world-frame motion delta and add it to each ship" model with
+; in-place camera-relative mutation:
+;
+;   1. position += own_nosev * own_speed     (ship's own forward velocity)
+;   2. position rotated by player roll alpha (xy plane, small angle)
+;   3. position rotated by player pitch beta (yz plane)
+;   4. position.z -= player_speed             (universe streams toward us)
+;   5. orientation vectors rotated by alpha and beta
+;
+; alpha = cb_roll_rate (8-bit two's complement -> sign-mag).
+; beta  = cb_pitch_rate_hi (high byte of the 16-bit pitch rate accumulator).
+;
+; After this routine, ship positions and orientation vectors live in the
+; player's current camera frame, so render-time camera transforms become
+; identity passes.
+;---------------------------------------------------------------------------------------
+mveit_advance:
+        ; Convert player roll rate to sign-magnitude
+        lda cb_roll_rate
+        bpl _mva_alpha_pos
+        sec
+        lda #0
+        sbc cb_roll_rate
+        sta mveit_alpha_mag
+        lda #$80
+        sta mveit_alpha_sgn
+        bra _mva_alpha_done
+_mva_alpha_pos:
+        sta mveit_alpha_mag
+        lda #0
+        sta mveit_alpha_sgn
+_mva_alpha_done:
+
+        ; Convert player pitch rate (high byte) to sign-magnitude
+        lda cb_pitch_rate_hi
+        bpl _mva_beta_pos
+        sec
+        lda #0
+        sbc cb_pitch_rate_hi
+        sta mveit_beta_mag
+        lda #$80
+        sta mveit_beta_sgn
+        bra _mva_beta_done
+_mva_beta_pos:
+        sta mveit_beta_mag
+        lda #0
+        sta mveit_beta_sgn
+_mva_beta_done:
+
+        ; B always advances (no death-flash freeze for the wingman)
+        jsr mveit_advance_b
+
+        ; A advances unless its death flash is active
+        lda cb_death_flash
+        bne _mva_done
+        jsr mveit_advance_a
+_mva_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; mveit_rotate_orient_block - rotates a 12-byte ship orientation block (3
+; vectors: nosev, roofv, sidev) by the current frame's alpha (xy) and beta
+; (yz). Caller sets orient_vec_ptr to the START of the block; the routine
+; advances through all three vectors.
+;---------------------------------------------------------------------------------------
+mveit_rotate_orient_block:
+        ; nosev (offset 0)
+        jsr _mvob_rotate_one_vector
+
+        ; roofv (offset 4)
+        clc
+        lda orient_vec_ptr
+        adc #4
+        sta orient_vec_ptr
+        bcc _mvob_skip_a
+        inc orient_vec_ptr+1
+_mvob_skip_a:
+        jsr _mvob_rotate_one_vector
+
+        ; sidev (offset 8 from base = +4 from roofv)
+        clc
+        lda orient_vec_ptr
+        adc #4
+        sta orient_vec_ptr
+        bcc _mvob_skip_b
+        inc orient_vec_ptr+1
+_mvob_skip_b:
+        jsr _mvob_rotate_one_vector
+        rts
+
+_mvob_rotate_one_vector:
+        ; xy by alpha
+        lda mveit_alpha_mag
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        sta rot_theta_sgn
+        jsr rotate_orient_xy_inplace
+        ; yz by beta
+        lda mveit_beta_mag
+        sta rot_theta_mag
+        lda mveit_beta_sgn
+        sta rot_theta_sgn
+        jsr rotate_orient_yz_inplace
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; mveit_advance_a - per-ship MVEIT physics for cobra A. cb_zdist + cb_a_z_sgn
+; together form the ship's z component (stored split because cb_zdist used to
+; be ZP-only and unsigned; the sign byte was added for the MVEIT pitch
+; rotation to track behind-camera state). z_temp_* is a contiguous scratch
+; copy used while feeding the rotation primitive.
+;---------------------------------------------------------------------------------------
+mveit_advance_a:
+        ; --- Step 1: position += nosev * own_speed -----------------------------
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda cb_a_speed
+        jsr compute_ship_velocity      ; ship_d* = nosev * speed
+
+        lda cb_a_wx_lo
+        sta ca_base_lo
+        lda cb_a_wx_hi
+        sta ca_base_hi
+        lda cb_a_wx_sgn
+        sta ca_base_sgn
+        lda ship_dx_mag
+        sta ca_delta_mag
+        lda ship_dx_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_a_wx_lo
+        lda ca_out_hi
+        sta cb_a_wx_hi
+        lda ca_out_sgn
+        sta cb_a_wx_sgn
+
+        lda cb_a_wy_lo
+        sta ca_base_lo
+        lda cb_a_wy_hi
+        sta ca_base_hi
+        lda cb_a_wy_sgn
+        sta ca_base_sgn
+        lda ship_dy_mag
+        sta ca_delta_mag
+        lda ship_dy_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_a_wy_lo
+        lda ca_out_hi
+        sta cb_a_wy_hi
+        lda ca_out_sgn
+        sta cb_a_wy_sgn
+
+        lda cb_zdist
+        sta ca_base_lo
+        lda cb_zdist+1
+        sta ca_base_hi
+        lda cb_a_z_sgn
+        sta ca_base_sgn
+        lda ship_dz_mag
+        sta ca_delta_mag
+        lda ship_dz_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_zdist
+        lda ca_out_hi
+        sta cb_zdist+1
+        lda ca_out_sgn
+        sta cb_a_z_sgn
+
+        ; --- Step 2a: rotate position by alpha (xy plane) ----------------------
+        lda mveit_alpha_mag
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        sta rot_theta_sgn
+        lda #<cb_a_wx_lo
+        sta pos_a_ptr
+        lda #>cb_a_wx_lo
+        sta pos_a_ptr+1
+        lda #<cb_a_wy_lo
+        sta pos_b_ptr
+        lda #>cb_a_wy_lo
+        sta pos_b_ptr+1
+        jsr rotate_pos_pair_inplace
+
+        ; --- Step 2b: rotate position by beta (yz plane), via z_temp ----------
+        lda cb_zdist
+        sta z_temp_lo
+        lda cb_zdist+1
+        sta z_temp_hi
+        lda cb_a_z_sgn
+        sta z_temp_sgn
+
+        lda mveit_beta_mag
+        sta rot_theta_mag
+        lda mveit_beta_sgn
+        sta rot_theta_sgn
+        lda #<cb_a_wy_lo
+        sta pos_a_ptr
+        lda #>cb_a_wy_lo
+        sta pos_a_ptr+1
+        lda #<z_temp_lo
+        sta pos_b_ptr
+        lda #>z_temp_lo
+        sta pos_b_ptr+1
+        jsr rotate_pos_pair_inplace
+
+        lda z_temp_lo
+        sta cb_zdist
+        lda z_temp_hi
+        sta cb_zdist+1
+        lda z_temp_sgn
+        sta cb_a_z_sgn
+
+        ; --- Step 3: z -= player_speed (with respawn / clamp checks) -----------
+        lda cb_a_z_sgn
+        bmi _mva_a_respawn              ; ship behind camera -> respawn
+
+        sec
+        lda cb_zdist
+        sbc player_speed
+        sta cb_zdist
+        lda cb_zdist+1
+        sbc #0
+        sta cb_zdist+1
+        bcc _mva_a_respawn              ; underflow -> ship past us
+
+        lda cb_zdist+1
+        cmp #>COBRA_Z_MIN
+        bcc _mva_a_respawn
+        bne _mva_a_z_check_max
+        lda cb_zdist
+        cmp #<COBRA_Z_MIN
+        bcc _mva_a_respawn
+_mva_a_z_check_max:
+        lda cb_zdist+1
+        cmp #>COBRA_Z_MAX
+        bcc _mva_a_orient
+        bne _mva_a_clamp_max
+        lda cb_zdist
+        cmp #<COBRA_Z_MAX
+        bcc _mva_a_orient
+_mva_a_clamp_max:
+        lda #<COBRA_Z_MAX
+        sta cb_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_zdist+1
+        bra _mva_a_orient
+
+_mva_a_respawn:
+        jsr respawn_cobra_a
+        ; Don't bother rotating orientation -- respawn reset us to identity-ish
+        rts
+
+_mva_a_orient:
+        ; --- Step 4: rotate orientation vectors by alpha and beta -------------
+        lda #<cb_a_nosev
+        sta orient_vec_ptr
+        lda #>cb_a_nosev
+        sta orient_vec_ptr+1
+        jmp mveit_rotate_orient_block   ; tail call
+
+
+;---------------------------------------------------------------------------------------
+; mveit_advance_b - same shape as mveit_advance_a, but on cobra B's storage.
+;---------------------------------------------------------------------------------------
+mveit_advance_b:
+        ; --- Step 1: position += nosev * own_speed -----------------------------
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        lda cb_b_speed
+        jsr compute_ship_velocity
+
+        lda cb_b_wx_lo
+        sta ca_base_lo
+        lda cb_b_wx_hi
+        sta ca_base_hi
+        lda cb_b_wx_sgn
+        sta ca_base_sgn
+        lda ship_dx_mag
+        sta ca_delta_mag
+        lda ship_dx_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_b_wx_lo
+        lda ca_out_hi
+        sta cb_b_wx_hi
+        lda ca_out_sgn
+        sta cb_b_wx_sgn
+
+        lda cb_b_wy_lo
+        sta ca_base_lo
+        lda cb_b_wy_hi
+        sta ca_base_hi
+        lda cb_b_wy_sgn
+        sta ca_base_sgn
+        lda ship_dy_mag
+        sta ca_delta_mag
+        lda ship_dy_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_b_wy_lo
+        lda ca_out_hi
+        sta cb_b_wy_hi
+        lda ca_out_sgn
+        sta cb_b_wy_sgn
+
+        lda cb_b_zdist
+        sta ca_base_lo
+        lda cb_b_zdist+1
+        sta ca_base_hi
+        lda cb_b_z_sgn
+        sta ca_base_sgn
+        lda ship_dz_mag
+        sta ca_delta_mag
+        lda ship_dz_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_b_zdist
+        lda ca_out_hi
+        sta cb_b_zdist+1
+        lda ca_out_sgn
+        sta cb_b_z_sgn
+
+        ; --- Step 2a: rotate position by alpha (xy plane) ----------------------
+        lda mveit_alpha_mag
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        sta rot_theta_sgn
+        lda #<cb_b_wx_lo
+        sta pos_a_ptr
+        lda #>cb_b_wx_lo
+        sta pos_a_ptr+1
+        lda #<cb_b_wy_lo
+        sta pos_b_ptr
+        lda #>cb_b_wy_lo
+        sta pos_b_ptr+1
+        jsr rotate_pos_pair_inplace
+
+        ; --- Step 2b: rotate position by beta (yz plane) ----------------------
+        lda cb_b_zdist
+        sta z_temp_lo
+        lda cb_b_zdist+1
+        sta z_temp_hi
+        lda cb_b_z_sgn
+        sta z_temp_sgn
+
+        lda mveit_beta_mag
+        sta rot_theta_mag
+        lda mveit_beta_sgn
+        sta rot_theta_sgn
+        lda #<cb_b_wy_lo
+        sta pos_a_ptr
+        lda #>cb_b_wy_lo
+        sta pos_a_ptr+1
+        lda #<z_temp_lo
+        sta pos_b_ptr
+        lda #>z_temp_lo
+        sta pos_b_ptr+1
+        jsr rotate_pos_pair_inplace
+
+        lda z_temp_lo
+        sta cb_b_zdist
+        lda z_temp_hi
+        sta cb_b_zdist+1
+        lda z_temp_sgn
+        sta cb_b_z_sgn
+
+        ; --- Step 3: z -= player_speed -----------------------------------------
+        lda cb_b_z_sgn
+        bmi _mvb_respawn
+
+        sec
+        lda cb_b_zdist
+        sbc player_speed
+        sta cb_b_zdist
+        lda cb_b_zdist+1
+        sbc #0
+        sta cb_b_zdist+1
+        bcc _mvb_respawn
+
+        lda cb_b_zdist+1
+        cmp #>COBRA_Z_MIN
+        bcc _mvb_respawn
+        bne _mvb_z_check_max
+        lda cb_b_zdist
+        cmp #<COBRA_Z_MIN
+        bcc _mvb_respawn
+_mvb_z_check_max:
+        lda cb_b_zdist+1
+        cmp #>COBRA_Z_MAX
+        bcc _mvb_orient
+        bne _mvb_clamp_max
+        lda cb_b_zdist
+        cmp #<COBRA_Z_MAX
+        bcc _mvb_orient
+_mvb_clamp_max:
+        lda #<COBRA_Z_MAX
+        sta cb_b_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_b_zdist+1
+        bra _mvb_orient
+
+_mvb_respawn:
+        jsr respawn_cobra_b
+        rts
+
+_mvb_orient:
+        lda #<cb_b_nosev
+        sta orient_vec_ptr
+        lda #>cb_b_nosev
+        sta orient_vec_ptr+1
+        jmp mveit_rotate_orient_block   ; tail call
+
+
+mveit_alpha_mag:  .byte 0
+mveit_alpha_sgn:  .byte 0
+mveit_beta_mag:   .byte 0
+mveit_beta_sgn:   .byte 0
+z_temp_lo:        .byte 0
+z_temp_hi:        .byte 0
+z_temp_sgn:       .byte 0
+
+
 motion_z_valid_or_clamp:
         lda ca_out_sgn
         bmi _mz_bad
@@ -3646,10 +4022,18 @@ respawn_cobra_a:
         sta cb_a_wy_lo
         sta cb_a_wy_hi
         sta cb_a_wy_sgn
+        sta cb_a_z_sgn                  ; z is positive after respawn (in front)
         lda #<COBRA_Z_MAX
         sta cb_zdist
         lda #>COBRA_Z_MAX
         sta cb_zdist+1
+        ; Reset orientation to identity (nose pointing at player)
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
         rts
 
 respawn_cobra_b:
@@ -3663,10 +4047,17 @@ respawn_cobra_b:
         sta cb_b_wy_lo
         sta cb_b_wy_hi
         sta cb_b_wy_sgn
+        sta cb_b_z_sgn
         lda #<COBRA_Z_MAX
         sta cb_b_zdist
         lda #>COBRA_Z_MAX
         sta cb_b_zdist+1
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        lda #32
+        jsr set_orientation_from_yaw
         rts
 
 motion_dx_mag: .byte 0
@@ -3854,6 +4245,10 @@ cb_a_wx_sgn:         .byte 0
 cb_a_wy_lo:          .byte 0
 cb_a_wy_hi:          .byte 0
 cb_a_wy_sgn:         .byte 0
+; Z sign byte for cobra A. cb_zdist (ZP) holds the 16-bit magnitude; this byte
+; tracks the sign so MVEIT pitch rotation can move ships to negative-z (which
+; we then catch in mveit_advance_a as "ship behind camera -> respawn").
+cb_a_z_sgn:          .byte 0
 ; Camera-space target centre after applying player pitch to a world-relative
 ; target position (tgt_w*). target_c[xy]_world also drive the line-of-fire hit
 ; test on whichever target was rendered last this frame.
@@ -3884,6 +4279,7 @@ cb_b_wy_lo:          .byte 0
 cb_b_wy_hi:          .byte 0
 cb_b_wy_sgn:         .byte 0
 cb_b_zdist:          .word 0
+cb_b_z_sgn:          .byte 0
 
 ; Per-ship world-frame orientation matrix (Elite-style 3 orthonormal vectors).
 ; Each ship carries:
@@ -3913,15 +4309,8 @@ cb_b_sidev:          .fill 4, 0
 cb_a_speed:          .byte 0
 cb_b_speed:          .byte 0
 
-; Per-ship yaw angle + per-frame rotation rate. Each frame the angle ticks
-; by the rate (8-bit wrap = full circle every 256 frames at rate 1) and the
-; ship's orientation matrix is rebuilt from the new angle. Lets each cobra
-; spin independently of the others -- our small step toward Elite's MVS4
-; per-frame ship rotation. Rate is signed (bit 7 = clockwise).
-cb_a_yaw_angle:      .byte 0
-cb_a_yaw_rate:       .byte 0
-cb_b_yaw_angle:      .byte 0
-cb_b_yaw_rate:       .byte 0
+; (Old cb_*_yaw_angle/rate state was removed -- per-ship rotation rates now
+; live as direct mutations of nosev/roofv/sidev in MVEIT, matching Elite.)
 
 ; Per-ship camera-space position high bytes + signs, snapshotted right after
 ; each compute_target_camera_position call in _ac_render. The radar reads
