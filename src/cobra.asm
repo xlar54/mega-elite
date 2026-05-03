@@ -57,6 +57,14 @@ cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 ; via (cur_orient_ptr),y -- so it must live in zero page.
 cur_orient_ptr = $D0                    ; word
 
+; ZP pointers used by the small-angle rotation primitives. rotate_pos_pair_inplace
+; rotates two 16-bit signed-magnitude axes (3 bytes each) referenced via
+; (pos_a_ptr),y and (pos_b_ptr),y. orient_vec_ptr addresses a 4-byte packed
+; orientation vector for the orient-rotation helpers.
+pos_a_ptr      = $D2                    ; word
+pos_b_ptr      = $D4                    ; word
+orient_vec_ptr = $D6                    ; word
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5
@@ -1138,6 +1146,378 @@ sma_b_sgn:  .byte 0
 sma_out_lo: .byte 0
 sma_out_hi: .byte 0
 sma_out_sgn:.byte 0
+
+
+;---------------------------------------------------------------------------------------
+; signed_add_sat - 8-bit sign-magnitude add with magnitude saturation at 255
+; instead of wrapping. Used by the per-frame orientation-vector rotation, where
+; the 8-bit packed storage cannot grow beyond 255 without losing the value's
+; sign (since the high bit isn't reserved). Different-sign case can never
+; overflow (it's a subtraction); only same-sign needs the clamp.
+;
+; Inputs:  sa_a_mag, sa_a_sgn, sa_b_mag, sa_b_sgn
+; Outputs: A = mag (clamped 0..255), X = sign byte
+;---------------------------------------------------------------------------------------
+signed_add_sat:
+        lda sa_a_sgn
+        eor sa_b_sgn
+        and #$80
+        beq _sas_same
+
+        ; Different signs: subtract smaller magnitude from larger (no overflow).
+        lda sa_a_mag
+        cmp sa_b_mag
+        bcs _sas_a_bigger
+        lda sa_b_mag
+        sec
+        sbc sa_a_mag
+        ldx sa_b_sgn
+        rts
+_sas_a_bigger:
+        sec
+        sbc sa_b_mag
+        ldx sa_a_sgn
+        rts
+
+_sas_same:
+        clc
+        lda sa_a_mag
+        adc sa_b_mag
+        bcc _sas_no_overflow
+        lda #255                        ; saturate
+_sas_no_overflow:
+        ldx sa_a_sgn
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; rotate_pos_pair_inplace - small-angle rotation of two 16-bit signed-magnitude
+; axes by an 8-bit signed angle (theta). Linearized rotation:
+;
+;   new_a = a + b * theta / 256
+;   new_b = b - a * theta / 256
+;
+; Used to rotate ship positions by the player's per-frame alpha (roll) and
+; beta (pitch). Reads/writes through ZP pointers so it can target any pair
+; of 3-byte (lo, hi, sgn) signed-magnitude values.
+;
+; Inputs:  pos_a_ptr -> 3 bytes (lo, hi, sgn) for axis a
+;          pos_b_ptr -> 3 bytes (lo, hi, sgn) for axis b
+;          rot_theta_mag, rot_theta_sgn (8-bit signed-magnitude)
+; Outputs: pos_a_ptr's and pos_b_ptr's bytes mutated in place.
+;---------------------------------------------------------------------------------------
+rotate_pos_pair_inplace:
+        ; --- delta_a = b * theta / 256 (16-bit signed-mag) ---
+        ldy #0
+        lda (pos_b_ptr),y
+        sta MULTINA
+        iny
+        lda (pos_b_ptr),y
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda rot_theta_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta _rp_delta_a_lo
+        lda MULTOUT+2
+        sta _rp_delta_a_hi
+        ldy #2
+        lda (pos_b_ptr),y
+        eor rot_theta_sgn
+        and #$80
+        sta _rp_delta_a_sgn
+
+        ; --- delta_b = -a * theta / 256 (16-bit signed-mag) ---
+        ldy #0
+        lda (pos_a_ptr),y
+        sta MULTINA
+        iny
+        lda (pos_a_ptr),y
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda rot_theta_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta _rp_delta_b_lo
+        lda MULTOUT+2
+        sta _rp_delta_b_hi
+        ldy #2
+        lda (pos_a_ptr),y
+        eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus
+        and #$80
+        sta _rp_delta_b_sgn
+
+        ; --- a = a + delta_a (sm16_add) ---
+        ldy #0
+        lda (pos_a_ptr),y
+        sta sma_a_lo
+        iny
+        lda (pos_a_ptr),y
+        sta sma_a_hi
+        ldy #2
+        lda (pos_a_ptr),y
+        sta sma_a_sgn
+        lda _rp_delta_a_lo
+        sta sma_b_lo
+        lda _rp_delta_a_hi
+        sta sma_b_hi
+        lda _rp_delta_a_sgn
+        sta sma_b_sgn
+        jsr sm16_add
+        ldy #0
+        lda sma_out_lo
+        sta (pos_a_ptr),y
+        iny
+        lda sma_out_hi
+        sta (pos_a_ptr),y
+        ldy #2
+        lda sma_out_sgn
+        sta (pos_a_ptr),y
+
+        ; --- b = b + delta_b (sm16_add) ---
+        ldy #0
+        lda (pos_b_ptr),y
+        sta sma_a_lo
+        iny
+        lda (pos_b_ptr),y
+        sta sma_a_hi
+        ldy #2
+        lda (pos_b_ptr),y
+        sta sma_a_sgn
+        lda _rp_delta_b_lo
+        sta sma_b_lo
+        lda _rp_delta_b_hi
+        sta sma_b_hi
+        lda _rp_delta_b_sgn
+        sta sma_b_sgn
+        jsr sm16_add
+        ldy #0
+        lda sma_out_lo
+        sta (pos_b_ptr),y
+        iny
+        lda sma_out_hi
+        sta (pos_b_ptr),y
+        ldy #2
+        lda sma_out_sgn
+        sta (pos_b_ptr),y
+        rts
+
+rot_theta_mag:   .byte 0
+rot_theta_sgn:   .byte 0
+_rp_delta_a_lo:  .byte 0
+_rp_delta_a_hi:  .byte 0
+_rp_delta_a_sgn: .byte 0
+_rp_delta_b_lo:  .byte 0
+_rp_delta_b_hi:  .byte 0
+_rp_delta_b_sgn: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; rotate_orient_xy_inplace / rotate_orient_yz_inplace - small-angle rotation
+; of an 8-bit packed orientation vector (4 bytes: xmag, ymag, zmag, sign byte
+; with bit7=sgn_x, bit6=sgn_y, bit5=sgn_z) by an 8-bit signed angle.
+;
+; XY variant rotates components x and y around the z axis (preserves z).
+; YZ variant rotates components y and z around the x axis (preserves x).
+;
+; Magnitudes saturate at 255 via signed_add_sat. With the player rate caps in
+; place this only triggers in pathological cases; small numerical drift is
+; tolerated for V1 (Elite proper periodically renormalizes; we can add that
+; later if it becomes visible).
+;
+; Inputs:  orient_vec_ptr -> 4-byte packed orientation vector
+;          rot_theta_mag, rot_theta_sgn (8-bit signed-magnitude)
+; Outputs: vector mutated in place.
+;---------------------------------------------------------------------------------------
+rotate_orient_xy_inplace:
+        ; Unpack x and y components into rot8_*
+        ldy #0
+        lda (orient_vec_ptr),y
+        sta rot8_a_mag                  ; x mag
+        iny
+        lda (orient_vec_ptr),y
+        sta rot8_b_mag                  ; y mag
+        ldy #3
+        lda (orient_vec_ptr),y
+        sta ro_packed_orig             ; preserve packed sign byte
+        and #$80
+        sta rot8_a_sgn                  ; x sign (bit 7)
+        lda ro_packed_orig
+        and #$40
+        asl                             ; bit 6 -> bit 7
+        sta rot8_b_sgn                  ; y sign
+
+        jsr rotate_8bit_pair
+
+        ; Write back x, y mags
+        ldy #0
+        lda rot8_a_mag
+        sta (orient_vec_ptr),y
+        iny
+        lda rot8_b_mag
+        sta (orient_vec_ptr),y
+
+        ; Repack sign byte: new x bit 7, new y bit 7 -> bit 6, preserve bit 5 (z)
+        lda ro_packed_orig
+        and #$20                        ; preserve bit 5
+        sta ro_repack_tmp
+        lda rot8_a_sgn
+        and #$80
+        ora ro_repack_tmp
+        sta ro_repack_tmp
+        lda rot8_b_sgn
+        and #$80
+        lsr                             ; bit 7 -> bit 6
+        ora ro_repack_tmp
+        ldy #3
+        sta (orient_vec_ptr),y
+        rts
+
+
+rotate_orient_yz_inplace:
+        ; Unpack y and z components into rot8_*
+        ldy #1
+        lda (orient_vec_ptr),y
+        sta rot8_a_mag                  ; y mag
+        iny
+        lda (orient_vec_ptr),y
+        sta rot8_b_mag                  ; z mag
+        ldy #3
+        lda (orient_vec_ptr),y
+        sta ro_packed_orig
+        and #$40
+        asl                             ; bit 6 -> bit 7 = y sign
+        sta rot8_a_sgn
+        lda ro_packed_orig
+        and #$20
+        asl
+        asl                             ; bit 5 -> bit 7 = z sign
+        sta rot8_b_sgn
+
+        jsr rotate_8bit_pair
+
+        ; Write back y, z mags
+        ldy #1
+        lda rot8_a_mag
+        sta (orient_vec_ptr),y
+        iny
+        lda rot8_b_mag
+        sta (orient_vec_ptr),y
+
+        ; Repack sign byte: preserve bit 7 (x), new y -> bit 6, new z -> bit 5
+        lda ro_packed_orig
+        and #$80                        ; preserve bit 7 (x sign)
+        sta ro_repack_tmp
+        lda rot8_a_sgn
+        and #$80
+        lsr                             ; bit 7 -> bit 6 (y)
+        ora ro_repack_tmp
+        sta ro_repack_tmp
+        lda rot8_b_sgn
+        and #$80
+        lsr
+        lsr                             ; bit 7 -> bit 5 (z)
+        ora ro_repack_tmp
+        ldy #3
+        sta (orient_vec_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; rotate_8bit_pair - common back-end for the orient_*_inplace helpers above.
+; Rotates two 8-bit signed-magnitude scalars by an 8-bit signed angle:
+;
+;   new_a = a + b * theta / 256
+;   new_b = b - a * theta / 256
+;
+; Inputs/Outputs: rot8_a_mag/sgn, rot8_b_mag/sgn (mutated in place)
+; Inputs:         rot_theta_mag, rot_theta_sgn (read only)
+;
+; Uses signed_add_sat so growing magnitudes clamp at 255 instead of wrapping.
+;---------------------------------------------------------------------------------------
+rotate_8bit_pair:
+        ; Stash old a (delta_b needs the original a).
+        lda rot8_a_mag
+        sta _r8_a_mag_orig
+        lda rot8_a_sgn
+        sta _r8_a_sgn_orig
+
+        ; delta_a = b * theta / 256, sign = b_sgn ^ theta_sgn
+        lda rot8_b_mag
+        sta em_Q
+        lda rot_theta_mag
+        jsr elite_fmltu
+        sta _r8_delta_a_mag
+        lda rot8_b_sgn
+        eor rot_theta_sgn
+        and #$80
+        sta _r8_delta_a_sgn
+
+        ; delta_b = -a * theta / 256, sign = a_sgn ^ theta_sgn ^ #$80
+        lda _r8_a_mag_orig
+        sta em_Q
+        lda rot_theta_mag
+        jsr elite_fmltu
+        sta _r8_delta_b_mag
+        lda _r8_a_sgn_orig
+        eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus
+        and #$80
+        sta _r8_delta_b_sgn
+
+        ; new_a = a + delta_a (saturating)
+        lda rot8_a_mag
+        sta sa_a_mag
+        lda rot8_a_sgn
+        sta sa_a_sgn
+        lda _r8_delta_a_mag
+        sta sa_b_mag
+        lda _r8_delta_a_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+        sta rot8_a_mag
+        stx rot8_a_sgn
+
+        ; new_b = b + delta_b (saturating)
+        lda rot8_b_mag
+        sta sa_a_mag
+        lda rot8_b_sgn
+        sta sa_a_sgn
+        lda _r8_delta_b_mag
+        sta sa_b_mag
+        lda _r8_delta_b_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+        sta rot8_b_mag
+        stx rot8_b_sgn
+        rts
+
+
+rot8_a_mag:        .byte 0
+rot8_a_sgn:        .byte 0
+rot8_b_mag:        .byte 0
+rot8_b_sgn:        .byte 0
+_r8_a_mag_orig:    .byte 0
+_r8_a_sgn_orig:    .byte 0
+_r8_delta_a_mag:   .byte 0
+_r8_delta_a_sgn:   .byte 0
+_r8_delta_b_mag:   .byte 0
+_r8_delta_b_sgn:   .byte 0
+ro_packed_orig:   .byte 0
+ro_repack_tmp:    .byte 0
 
 
 ;---------------------------------------------------------------------------------------
