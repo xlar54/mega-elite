@@ -2540,33 +2540,244 @@ tidy_tick:        .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; tidy_ship - simplified TIDY pass. Restores sidev = nosev x roofv (right-hand
-; cross product) so sidev is perpendicular to the other two axis vectors.
-; Doesn't normalize magnitudes the way Elite's full TIDY does, but with our
-; small per-frame rotation rates the magnitudes stay close to unit length on
-; their own. Visible drift caught in practice tests can be addressed later
-; with proper NORM (sqrt-based normalization).
+; project_roofv_perp_nosev - subtract the parallel-to-nosev component out of
+; roofv, leaving only the perpendicular component. Gram-Schmidt step 2:
 ;
-; Full TIDY now does:
-;   1. NORM(nosev)            -- rescale to unit length
-;   2. NORM(roofv)            -- rescale to unit length
-;   3. sidev = nosev x roofv  -- recover orthogonality of sidev
+;   dot = roofv . nosev = nx*rx + ny*ry + nz*rz   (8-bit signed-mag scalar)
+;   roofv -= dot * nosev                           (per-component)
 ;
-; Math for cross product:
+; Caller must have already normalized nosev (so |nosev| ~ 1) for this to
+; produce a sensible perpendicular roofv. After this call roofv is
+; perpendicular to nosev but no longer unit length; tidy_ship's NORM(roofv)
+; restores the magnitude.
+;
+; Inputs:  cur_orient_ptr -> 12-byte orientation block (nosev at +0..+3,
+;          roofv at +4..+7)
+; Outputs: roofv (offset 4..7) mutated in place.
+;---------------------------------------------------------------------------------------
+project_roofv_perp_nosev:
+        ; Unpack nosev components and signs
+        ldy #0
+        lda (cur_orient_ptr),y
+        sta proj_nx
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_ny
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_nz
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_packed
+        and #$80
+        sta proj_nx_sgn
+        lda proj_packed
+        and #$40
+        asl
+        sta proj_ny_sgn
+        lda proj_packed
+        and #$20
+        asl
+        asl
+        sta proj_nz_sgn
+
+        ; Unpack roofv components and signs
+        ldy #4
+        lda (cur_orient_ptr),y
+        sta proj_rx
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_ry
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_rz
+        iny
+        lda (cur_orient_ptr),y
+        sta proj_packed
+        and #$80
+        sta proj_rx_sgn
+        lda proj_packed
+        and #$40
+        asl
+        sta proj_ry_sgn
+        lda proj_packed
+        and #$20
+        asl
+        asl
+        sta proj_rz_sgn
+
+        ; --- dot = nx*rx + ny*ry + nz*rz (signed-mag 8-bit) ---
+        lda proj_nx
+        sta em_Q
+        lda proj_rx
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda proj_nx_sgn
+        eor proj_rx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda proj_ny
+        sta em_Q
+        lda proj_ry
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda proj_ny_sgn
+        eor proj_ry_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda proj_nz
+        sta em_Q
+        lda proj_rz
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda proj_nz_sgn
+        eor proj_rz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta proj_dot_mag
+        stx proj_dot_sgn
+
+        ; --- new_rx = rx - dot * nx (signed_add with negated delta) ---
+        lda proj_dot_mag
+        sta em_Q
+        lda proj_nx
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda proj_dot_sgn
+        eor proj_nx_sgn
+        eor #$80                        ; flip for the leading minus on -dot*nx
+        and #$80
+        sta sa_b_sgn
+        lda proj_rx
+        sta sa_a_mag
+        lda proj_rx_sgn
+        sta sa_a_sgn
+        jsr signed_add
+        sta proj_rx
+        stx proj_rx_sgn
+
+        ; --- new_ry = ry - dot * ny ---
+        lda proj_dot_mag
+        sta em_Q
+        lda proj_ny
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda proj_dot_sgn
+        eor proj_ny_sgn
+        eor #$80
+        and #$80
+        sta sa_b_sgn
+        lda proj_ry
+        sta sa_a_mag
+        lda proj_ry_sgn
+        sta sa_a_sgn
+        jsr signed_add
+        sta proj_ry
+        stx proj_ry_sgn
+
+        ; --- new_rz = rz - dot * nz ---
+        lda proj_dot_mag
+        sta em_Q
+        lda proj_nz
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda proj_dot_sgn
+        eor proj_nz_sgn
+        eor #$80
+        and #$80
+        sta sa_b_sgn
+        lda proj_rz
+        sta sa_a_mag
+        lda proj_rz_sgn
+        sta sa_a_sgn
+        jsr signed_add
+        sta proj_rz
+        stx proj_rz_sgn
+
+        ; --- Write back to roofv (offset 4..7), repacking signs ---
+        ldy #4
+        lda proj_rx
+        sta (cur_orient_ptr),y
+        iny
+        lda proj_ry
+        sta (cur_orient_ptr),y
+        iny
+        lda proj_rz
+        sta (cur_orient_ptr),y
+        iny
+
+        lda proj_rx_sgn
+        and #$80
+        sta proj_packed
+        lda proj_ry_sgn
+        and #$80
+        lsr                             ; bit 7 -> bit 6
+        ora proj_packed
+        sta proj_packed
+        lda proj_rz_sgn
+        and #$80
+        lsr
+        lsr                             ; bit 7 -> bit 5
+        ora proj_packed
+        sta (cur_orient_ptr),y
+        rts
+
+
+proj_nx:        .byte 0
+proj_ny:        .byte 0
+proj_nz:        .byte 0
+proj_nx_sgn:    .byte 0
+proj_ny_sgn:    .byte 0
+proj_nz_sgn:    .byte 0
+proj_rx:        .byte 0
+proj_ry:        .byte 0
+proj_rz:        .byte 0
+proj_rx_sgn:    .byte 0
+proj_ry_sgn:    .byte 0
+proj_rz_sgn:    .byte 0
+proj_dot_mag:   .byte 0
+proj_dot_sgn:   .byte 0
+proj_packed:    .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; tidy_ship - Elite-style TIDY: orthonormalize the ship's three orientation
+; vectors via Gram-Schmidt + cross product, called periodically by
+; mveit_advance to undo magnitude / orthogonality drift introduced by the
+; small-angle linearized rotation primitive.
+;
+; Full Gram-Schmidt orthonormalization, matching Elite TIDY's intent:
+;   1. NORM(nosev)            -- rescale nosev to unit length
+;   2. roofv -= (roofv . nosev) * nosev  -- project roofv perpendicular to nosev
+;   3. NORM(roofv)            -- rescale the now-perpendicular roofv to unit length
+;   4. sidev = nosev x roofv  -- cross product gives orthonormal sidev
+;
+; Cross product math (step 4):
 ;   sidev_x = nosev_y * roofv_z - nosev_z * roofv_y
 ;   sidev_y = nosev_z * roofv_x - nosev_x * roofv_z
 ;   sidev_z = nosev_x * roofv_y - nosev_y * roofv_x
 ;
 ; Inputs:  cur_orient_ptr -> 12-byte orientation block
-; Outputs: nosev / roofv normalised, sidev (offset 8..11) recomputed as cross
-;          product of those two.
+; Outputs: all three orientation vectors orthonormalized in place.
 ;---------------------------------------------------------------------------------------
 tidy_ship:
-        ; --- NORM nosev and roofv first ---
-        lda #0                          ; nosev offset
+        ; --- 1. NORM(nosev) ---
+        lda #0
         jsr normalize_orient_axis_inplace
-        lda #4                          ; roofv offset
+        ; --- 2. project roofv perpendicular to nosev ---
+        jsr project_roofv_perp_nosev
+        ; --- 3. NORM(roofv) ---
+        lda #4
         jsr normalize_orient_axis_inplace
+        ; --- 4. sidev = nosev x roofv (falls through into the existing code) ---
         ; --- Unpack nosev (offset 0..3) ---
         ldy #0
         lda (cur_orient_ptr),y
