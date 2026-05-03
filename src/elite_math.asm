@@ -28,6 +28,7 @@ em_P            = $90           ; em_P+1 also used; together they're a 16-bit sl
 em_Q            = $92           ; multiplicand / divisor
 em_R            = $93           ; sign-bearing high byte of (A P+1 P) on entry to MULT3
 em_T            = $94           ; scratch (sign holder for arctan, etc.)
+em_S            = $95           ; scratch dividend low byte for elite_ll5 sqrt
 em_K            = $A0           ; em_K, em_K+1, em_K+2, em_K+3 -- 32-bit signed result
 em_x            = $A4           ; MAS3 inputs (x_hi, y_hi, z_hi)
 em_y            = $A5
@@ -374,4 +375,67 @@ _arctan_lookup:
         lsr                             ; A = R/8 -> 0..31 ACT index
         tax
         lda act_table,x
+        rts
+
+
+;=======================================================================================
+; elite_ll5 - em_Q = sqrt((em_R em_Q))  (16-bit unsigned input -> 8-bit unsigned output)
+;
+; Standard shift-and-subtract integer square root, ported from Elite LL5
+; (elite-source.asm:37134). Used by tidy_ship to compute |v| for orientation
+; vector normalization. Loop-invariant: at each iteration we have
+;   (em_R em_Q) = (X em_Q^2) + Y where X is the remainder, em_Q is the
+; result-so-far (1 bit per iteration), and Y is the dividend-so-far.
+;
+; Inputs : (em_R em_Q) = 16-bit value to sqrt.
+; Outputs: em_Q = floor(sqrt(input))  (0..255)
+; Clobbers: A, X, Y, em_S, em_T
+;=======================================================================================
+elite_ll5:
+        ldy em_R
+        lda em_Q
+        sta em_S                        ; (Y em_S) = (em_R em_Q) -- working dividend
+
+        ldx #0                          ; X = remainder
+        stx em_Q                        ; em_Q = result accumulator
+
+        lda #8                          ; 8 iterations for 8-bit output
+        sta em_T
+
+_ll5_loop:
+        cpx em_Q                        ; if X < em_Q, skip the trial subtraction
+        bcc _ll5_shift
+        bne _ll5_subtract               ; if X > em_Q, take the subtraction
+        cpy #64                         ; X == em_Q: only subtract if Y >= 64
+        bcc _ll5_shift
+
+_ll5_subtract:
+        tya
+        sbc #64                         ; Y -= 64 (C still set from comparisons above)
+        tay
+        txa
+        sbc em_Q                        ; X -= em_Q
+        tax
+
+_ll5_shift:
+        rol em_Q                        ; shift result left, catching the carry as the new bit
+
+        asl em_S                        ; shift dividend (Y em_S) left, twice
+        tya
+        rol
+        tay
+        txa                             ; shift remainder X left
+        rol
+        tax
+
+        asl em_S
+        tya
+        rol
+        tay
+        txa
+        rol
+        tax
+
+        dec em_T
+        bne _ll5_loop
         rts

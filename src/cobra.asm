@@ -1877,12 +1877,13 @@ animate_cobra:
         lda #32                         ; B starts at ~45deg yaw
         jsr set_orientation_from_yaw
 
-        ; Per-ship forward speed. Cobra A is stationary (the player chases it,
-        ; matching Elite's idle-target convention). Cobra B drifts gently along
-        ; its own nosev so per-ship velocity is visible without dominating play.
+        ; Per-ship forward speed (Elite-equivalent INWK+27 range, ~0..40).
+        ; Cobra A is stationary; B drifts gently along its own nosev. The /64
+        ; scaling in compute_ship_velocity makes 1 unit a small per-frame
+        ; nudge -- for reference, a Cobra Mk III at full Elite speed = 28.
         lda #0
         sta cb_a_speed
-        lda #4
+        lda #1
         sta cb_b_speed
 
         ; Drain any stale keys queued from the previous screens.
@@ -2389,7 +2390,16 @@ compute_ship_velocity:
         rts
 
 _csv_compute:
-        ; ship_dx = nosev_xmag * speed / 256, sign from nosev sign-byte bit 7
+        ; Match Elite's /64 effective scaling for ship-own speed (MVEIT Part
+        ; 3, elite-source.asm:41095): pre-shift speed *= 4 so the FMLTU /256
+        ; below ends up giving nosev * speed / 64. Caps at 64*4 = 256 max
+        ; before fmltu so 8-bit fits as long as speed <= 64 (Elite ships top
+        ; out at ~40, so we have headroom).
+        asl _csv_speed
+        asl _csv_speed
+
+        ; ship_dx = nosev_xmag * (speed*4) / 256 = nosev_xmag * speed / 64
+        ; Sign from nosev sign-byte bit 7.
         ldy #0
         lda (cur_orient_ptr),y
         sta em_Q
@@ -2537,15 +2547,26 @@ tidy_tick:        .byte 0
 ; their own. Visible drift caught in practice tests can be addressed later
 ; with proper NORM (sqrt-based normalization).
 ;
-; Math: sidev = nosev x roofv
+; Full TIDY now does:
+;   1. NORM(nosev)            -- rescale to unit length
+;   2. NORM(roofv)            -- rescale to unit length
+;   3. sidev = nosev x roofv  -- recover orthogonality of sidev
+;
+; Math for cross product:
 ;   sidev_x = nosev_y * roofv_z - nosev_z * roofv_y
 ;   sidev_y = nosev_z * roofv_x - nosev_x * roofv_z
 ;   sidev_z = nosev_x * roofv_y - nosev_y * roofv_x
 ;
 ; Inputs:  cur_orient_ptr -> 12-byte orientation block
-; Outputs: sidev (offset 8..11) replaced with the cross product
+; Outputs: nosev / roofv normalised, sidev (offset 8..11) recomputed as cross
+;          product of those two.
 ;---------------------------------------------------------------------------------------
 tidy_ship:
+        ; --- NORM nosev and roofv first ---
+        lda #0                          ; nosev offset
+        jsr normalize_orient_axis_inplace
+        lda #4                          ; roofv offset
+        jsr normalize_orient_axis_inplace
         ; --- Unpack nosev (offset 0..3) ---
         ldy #0
         lda (cur_orient_ptr),y
@@ -2722,6 +2743,161 @@ tidy_sy_sgn:    .byte 0
 tidy_sz:        .byte 0
 tidy_sz_sgn:    .byte 0
 tidy_packed:    .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; normalize_orient_axis_inplace - rescale one of a ship's orientation vectors
+; to unit length (so |v| ~ 255). Compensates for magnitude drift introduced
+; by the small-angle rotation linearization in mveit_advance.
+;
+; Math:
+;   sum = (x*x + y*y + z*z) / 256          (sum of squares via FMLTU)
+;   |v| = sqrt(sum) * 16 (approximately, in our 0..255 unit-length convention)
+;   new_a = a * 16 / sqrt(sum)             for each component a
+;
+; The HW divider returns the integer quotient at DIVOUT+4 (low byte) and
+; DIVOUT+5 (high byte). For a heavily shrunk vector the quotient may overflow
+; 8 bits, in which case we clamp the magnitude to 255.
+;
+; Inputs:  cur_orient_ptr -> 12-byte orientation block
+;          A = byte offset of the axis to normalize (0=nosev, 4=roofv,
+;          8=sidev). Sign byte at offset+3 is preserved.
+; Outputs: that axis's three magnitude bytes mutated in place
+;---------------------------------------------------------------------------------------
+normalize_orient_axis_inplace:
+        sta norm_offset
+        tay
+        lda (cur_orient_ptr),y
+        sta norm_x
+        iny
+        lda (cur_orient_ptr),y
+        sta norm_y
+        iny
+        lda (cur_orient_ptr),y
+        sta norm_z
+
+        ; sum_lo = x*x/256, then accumulate y*y/256 and z*z/256 with carry
+        ; into sum_hi to keep the 16-bit total.
+        lda norm_x
+        sta em_Q
+        jsr elite_fmltu                 ; A = x*x/256
+        sta norm_sum_lo
+        lda #0
+        sta norm_sum_hi
+
+        lda norm_y
+        sta em_Q
+        jsr elite_fmltu
+        clc
+        adc norm_sum_lo
+        sta norm_sum_lo
+        bcc _norm_no_y_carry
+        inc norm_sum_hi
+_norm_no_y_carry:
+
+        lda norm_z
+        sta em_Q
+        jsr elite_fmltu
+        clc
+        adc norm_sum_lo
+        sta norm_sum_lo
+        bcc _norm_no_z_carry
+        inc norm_sum_hi
+_norm_no_z_carry:
+
+        ; em_Q = sqrt(sum_hi:sum_lo)
+        lda norm_sum_lo
+        sta em_Q
+        lda norm_sum_hi
+        sta em_R
+        jsr elite_ll5
+
+        ; Skip if |v| = 0 (degenerate axis -- leave magnitudes alone).
+        lda em_Q
+        bne _norm_div_setup
+        rts
+
+_norm_div_setup:
+        ; Set the divider's denominator to sqrt(sum). Each axis only updates
+        ; MULTINA (the numerator), so the divisor stays put across all three
+        ; divides.
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda norm_x
+        jsr _norm_divide
+        sta norm_x
+
+        lda norm_y
+        jsr _norm_divide
+        sta norm_y
+
+        lda norm_z
+        jsr _norm_divide
+        sta norm_z
+
+        ; Write back the three normalized magnitudes
+        ldy norm_offset
+        lda norm_x
+        sta (cur_orient_ptr),y
+        iny
+        lda norm_y
+        sta (cur_orient_ptr),y
+        iny
+        lda norm_z
+        sta (cur_orient_ptr),y
+        rts
+
+
+_norm_divide:
+        ; Input: A = component magnitude (0..255). Divisor preset in MULTINB.
+        ; Output: A = component * 16 / divisor, clamped to 255 on overflow.
+        sta norm_num_lo
+        lda #0
+        sta norm_num_hi
+
+        ; Numerator = A << 4 (in (norm_num_lo, norm_num_hi))
+        asl norm_num_lo
+        rol norm_num_hi
+        asl norm_num_lo
+        rol norm_num_hi
+        asl norm_num_lo
+        rol norm_num_hi
+        asl norm_num_lo
+        rol norm_num_hi
+
+        lda norm_num_lo
+        sta MULTINA
+        lda norm_num_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+
+_norm_div_wait:
+        bit DIVBUSY
+        bmi _norm_div_wait
+
+        lda DIVOUT+5                    ; high byte of integer quotient
+        beq _norm_div_ok
+        lda #255                        ; overflow -> saturate magnitude
+        rts
+_norm_div_ok:
+        lda DIVOUT+4
+        rts
+
+
+norm_offset:    .byte 0
+norm_x:         .byte 0
+norm_y:         .byte 0
+norm_z:         .byte 0
+norm_sum_lo:    .byte 0
+norm_sum_hi:    .byte 0
+norm_num_lo:    .byte 0
+norm_num_hi:    .byte 0
 
 
 ;---------------------------------------------------------------------------------------
