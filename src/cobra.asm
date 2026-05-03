@@ -2355,6 +2355,14 @@ animate_cobra:
         lda #32
         jsr set_orientation_from_yaw
 
+        ; Per-ship forward speed. Cobra A is stationary (the player chases it,
+        ; matching Elite's idle-target convention). Cobra B drifts gently along
+        ; its own nosev so per-ship velocity is visible without dominating play.
+        lda #0
+        sta cb_a_speed
+        lda #4
+        sta cb_b_speed
+
         ; Drain any stale keys queued from the previous screens.
         lda #0
         sta $D610
@@ -2878,13 +2886,151 @@ _cmd_done:
 
 
 ;---------------------------------------------------------------------------------------
+; compute_ship_velocity - given a ship's orientation block (via cur_orient_ptr)
+; and a forward speed in A, compute the ship's per-frame world-space velocity
+; vector and store in ship_d[xyz]_mag/sgn:
+;
+;   ship_dx = nosev_x * speed / 256, sign = sgn_x of nosev
+;   ship_dy = nosev_y * speed / 256, sign = sgn_y of nosev
+;   ship_dz = nosev_z * speed / 256, sign = sgn_z of nosev
+;
+; This is the symmetric counterpart of compute_motion_delta: that one builds
+; the player's "obj relative to player" delta, this one builds the ship's
+; "I'm moving along my own nose" delta. apply_speed_to_cobra* sums them.
+;
+; Inputs:  cur_orient_ptr -> 12-byte orientation block (nosev at offset 0..3)
+;          A = forward speed (0..255)
+; Outputs: ship_d[xyz]_mag/sgn (zeroed if speed = 0)
+;---------------------------------------------------------------------------------------
+compute_ship_velocity:
+        sta _csv_speed
+        bne _csv_compute
+        sta ship_dx_mag
+        sta ship_dx_sgn
+        sta ship_dy_mag
+        sta ship_dy_sgn
+        sta ship_dz_mag
+        sta ship_dz_sgn
+        rts
+
+_csv_compute:
+        ; ship_dx = nosev_xmag * speed / 256, sign from nosev sign-byte bit 7
+        ldy #0
+        lda (cur_orient_ptr),y
+        sta em_Q
+        lda _csv_speed
+        jsr elite_fmltu
+        sta ship_dx_mag
+        ldy #3
+        lda (cur_orient_ptr),y
+        and #$80
+        sta ship_dx_sgn
+
+        ; ship_dy = nosev_ymag * speed / 256, sign from bit 6 -> bit 7
+        ldy #1
+        lda (cur_orient_ptr),y
+        sta em_Q
+        lda _csv_speed
+        jsr elite_fmltu
+        sta ship_dy_mag
+        ldy #3
+        lda (cur_orient_ptr),y
+        and #$40
+        asl
+        sta ship_dy_sgn
+
+        ; ship_dz = nosev_zmag * speed / 256, sign from bit 5 -> bit 7
+        ldy #2
+        lda (cur_orient_ptr),y
+        sta em_Q
+        lda _csv_speed
+        jsr elite_fmltu
+        sta ship_dz_mag
+        ldy #3
+        lda (cur_orient_ptr),y
+        and #$20
+        asl
+        asl
+        sta ship_dz_sgn
+        rts
+
+_csv_speed:    .byte 0
+ship_dx_mag:   .byte 0
+ship_dx_sgn:   .byte 0
+ship_dy_mag:   .byte 0
+ship_dy_sgn:   .byte 0
+ship_dz_mag:   .byte 0
+ship_dz_sgn:   .byte 0
+total_dx_mag:  .byte 0
+total_dx_sgn:  .byte 0
+total_dy_mag:  .byte 0
+total_dy_sgn:  .byte 0
+total_dz_mag:  .byte 0
+total_dz_sgn:  .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; sum_motion_and_ship_deltas - combine motion_d* (player-induced) + ship_d*
+; (ship's own forward velocity) into total_d* per axis. 8-bit signed-magnitude
+; add per axis. Each magnitude is small (< 50 in normal play) so the sum
+; safely fits in 8-bit signed-magnitude.
+;---------------------------------------------------------------------------------------
+sum_motion_and_ship_deltas:
+        lda motion_dx_mag
+        sta sa_a_mag
+        lda motion_dx_sgn
+        sta sa_a_sgn
+        lda ship_dx_mag
+        sta sa_b_mag
+        lda ship_dx_sgn
+        sta sa_b_sgn
+        jsr signed_add
+        sta total_dx_mag
+        stx total_dx_sgn
+
+        lda motion_dy_mag
+        sta sa_a_mag
+        lda motion_dy_sgn
+        sta sa_a_sgn
+        lda ship_dy_mag
+        sta sa_b_mag
+        lda ship_dy_sgn
+        sta sa_b_sgn
+        jsr signed_add
+        sta total_dy_mag
+        stx total_dy_sgn
+
+        lda motion_dz_mag
+        sta sa_a_mag
+        lda motion_dz_sgn
+        sta sa_a_sgn
+        lda ship_dz_mag
+        sta sa_b_mag
+        lda ship_dz_sgn
+        sta sa_b_sgn
+        jsr signed_add
+        sta total_dz_mag
+        stx total_dz_sgn
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; apply_speed_to_cobra / apply_speed_to_cobra_b - advance each target's full
-; world-relative position using motion_d[xyz]. If a target crosses the near
-; z-plane, respawn it far ahead on its canonical lane.
+; world-relative position using the combined player-motion + ship-velocity
+; delta. If a target crosses the near z-plane, respawn it far ahead.
 ;---------------------------------------------------------------------------------------
 apply_speed_to_cobra:
         lda player_speed
-        beq _astc_done
+        ora cb_a_speed
+        beq _astc_done                  ; nothing moving in either frame
+
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda cb_a_speed
+        jsr compute_ship_velocity
+        jsr sum_motion_and_ship_deltas
 
         lda cb_a_wx_lo
         sta ca_base_lo
@@ -2892,9 +3038,9 @@ apply_speed_to_cobra:
         sta ca_base_hi
         lda cb_a_wx_sgn
         sta ca_base_sgn
-        lda motion_dx_mag
+        lda total_dx_mag
         sta ca_delta_mag
-        lda motion_dx_sgn
+        lda total_dx_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         lda ca_out_lo
@@ -2910,9 +3056,9 @@ apply_speed_to_cobra:
         sta ca_base_hi
         lda cb_a_wy_sgn
         sta ca_base_sgn
-        lda motion_dy_mag
+        lda total_dy_mag
         sta ca_delta_mag
-        lda motion_dy_sgn
+        lda total_dy_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         lda ca_out_lo
@@ -2928,9 +3074,9 @@ apply_speed_to_cobra:
         sta ca_base_hi
         lda #0
         sta ca_base_sgn
-        lda motion_dz_mag
+        lda total_dz_mag
         sta ca_delta_mag
-        lda motion_dz_sgn
+        lda total_dz_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         jsr motion_z_valid_or_clamp
@@ -2946,7 +3092,16 @@ _astc_respawn:
 
 apply_speed_to_cobra_b:
         lda player_speed
+        ora cb_b_speed
         beq _astb_done
+
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        lda cb_b_speed
+        jsr compute_ship_velocity
+        jsr sum_motion_and_ship_deltas
 
         lda cb_b_wx_lo
         sta ca_base_lo
@@ -2954,9 +3109,9 @@ apply_speed_to_cobra_b:
         sta ca_base_hi
         lda cb_b_wx_sgn
         sta ca_base_sgn
-        lda motion_dx_mag
+        lda total_dx_mag
         sta ca_delta_mag
-        lda motion_dx_sgn
+        lda total_dx_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         lda ca_out_lo
@@ -2972,9 +3127,9 @@ apply_speed_to_cobra_b:
         sta ca_base_hi
         lda cb_b_wy_sgn
         sta ca_base_sgn
-        lda motion_dy_mag
+        lda total_dy_mag
         sta ca_delta_mag
-        lda motion_dy_sgn
+        lda total_dy_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         lda ca_out_lo
@@ -2990,9 +3145,9 @@ apply_speed_to_cobra_b:
         sta ca_base_hi
         lda #0
         sta ca_base_sgn
-        lda motion_dz_mag
+        lda total_dz_mag
         sta ca_delta_mag
-        lda motion_dz_sgn
+        lda total_dz_sgn
         sta ca_delta_sgn
         jsr camera_axis_add
         jsr motion_z_valid_or_clamp
@@ -3306,6 +3461,12 @@ cb_a_sidev:          .fill 4, 0
 cb_b_nosev:          .fill 4, 0
 cb_b_roofv:          .fill 4, 0
 cb_b_sidev:          .fill 4, 0
+
+; Per-ship forward speed (8-bit unsigned). Each frame, ship.position +=
+; ship.nosev * ship.speed (in world frame), giving each cobra independent
+; motion along its own facing. See compute_ship_velocity.
+cb_a_speed:          .byte 0
+cb_b_speed:          .byte 0
 
 ; Effective orientation = R_camera * ship_orientation. Computed once per ship
 ; per frame (compute_effective_orientation) and read 9 times per vertex inside
