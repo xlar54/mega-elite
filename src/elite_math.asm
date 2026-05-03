@@ -1,0 +1,377 @@
+;=======================================================================================
+; elite_math.asm - native MEGA65 implementations of Elite's core math primitives.
+;
+; The C64 originals are pure 6502 shift-and-add / shift-and-subtract loops
+; (MULT3, MULTU, DVID4 in elite-source.asm). On the MEGA65 we have the 32x32
+; hardware multiplier / divider at $D770-$D77F, so these are re-implemented
+; using the hardware. Calling-convention-compatible with the originals --
+; same input / output zero-page slots, same sign-magnitude conventions --
+; so any cherry-picked Elite code that calls them works unmodified.
+;
+;   $D770-$D773  MULTINA (32-bit operand A, low->high)
+;   $D774-$D777  MULTINB (32-bit operand B)
+;   $D778-$D77F  MULTOUT (64-bit product)
+;   $D768-$D76B  DIVOUT  fractional part (remainder * 2^32 / divisor)
+;   $D76C-$D76F  DIVOUT  whole part      (integer quotient)
+;   $D70F bit 7  DIVBUSY (divider not yet settled while set)
+;
+; Multiplier is combinatorial -- result is valid the same instruction it's read.
+; Divider takes a few cycles; we poll DIVBUSY before reading the quotient.
+;=======================================================================================
+
+;---------------------------------------------------------------------------------------
+; Cherry-picked ZP slots, matching the original Elite layout where it matters
+; for callers that read these directly. P, Q and R are real Elite labels;
+; em_K(0..3) is our 32-bit accumulator that maps to Elite's K(3 2 1 0).
+;---------------------------------------------------------------------------------------
+em_P            = $90           ; em_P+1 also used; together they're a 16-bit slot
+em_Q            = $92           ; multiplicand / divisor
+em_R            = $93           ; sign-bearing high byte of (A P+1 P) on entry to MULT3
+em_T            = $94           ; scratch (sign holder for arctan, etc.)
+em_K            = $A0           ; em_K, em_K+1, em_K+2, em_K+3 -- 32-bit signed result
+em_x            = $A4           ; MAS3 inputs (x_hi, y_hi, z_hi)
+em_y            = $A5
+em_z            = $A6
+
+;=======================================================================================
+; elite_multu - (A em_P) = em_P * em_Q  (unsigned 8x8 -> 16-bit)
+;
+; Inputs : em_P, em_Q   (zero page)
+; Outputs: A = high byte of product, em_P = low byte of product
+; Source : C64 Elite MULTU/MU11 (shift-and-add unrolled). Re-implemented here
+;          in 18 instructions via the MEGA65 HW multiplier.
+;=======================================================================================
+elite_multu:
+        lda em_P
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda em_Q
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda MULTOUT
+        sta em_P                        ; low byte
+        lda MULTOUT+1                   ; high byte returned in A
+        rts
+
+;=======================================================================================
+; elite_mult3 - K(3 2 1 0) = (A P+1 P) * Q
+;               24-bit signed * 8-bit signed -> 32-bit signed (sign-magnitude).
+;
+; Sign-magnitude convention: bit 7 of the high byte is the sign, bits 0-6 of
+; the high byte plus the lower bytes are the unsigned magnitude.
+;
+; Inputs : A           = high byte of (A P+1 P) (sign-magnitude)
+;          em_P+1, em_P = mid + low bytes of (A P+1 P) magnitude
+;          em_Q        = signed 8-bit multiplier (sign-magnitude)
+; Outputs: em_K(3 2 1 0) = signed 32-bit product
+;          em_R          = original A (matches the C64 original's side effect)
+;          C flag cleared
+;
+; The C64 original sign-handles each operand, then runs an unrolled shift-add
+; loop. We do the same sign handling but use the HW multiplier on the magnitudes.
+;=======================================================================================
+elite_mult3:
+        sta em_R                        ; preserve original A in R (compat)
+
+        ; Build MULTINA = | (A P+1 P) | as a 32-bit unsigned magnitude.
+        lda em_P
+        sta MULTINA
+        lda em_P+1
+        sta MULTINA+1
+        lda em_R
+        and #$7F                        ; |high byte|
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+
+        ; Build MULTINB = |Q|.
+        lda em_Q
+        and #$7F
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        ; 24x8 -> at most 31 bits, so K+3 bit 7 is free for the sign.
+        lda MULTOUT
+        sta em_K
+        lda MULTOUT+1
+        sta em_K+1
+        lda MULTOUT+2
+        sta em_K+2
+        lda MULTOUT+3
+        sta em_K+3
+
+        ; Compose the result sign = sign(A) XOR sign(Q), OR'd into K+3 bit 7.
+        lda em_R
+        eor em_Q
+        and #$80
+        ora em_K+3
+        sta em_K+3
+
+        clc
+        rts
+
+;=======================================================================================
+; elite_dvid4 - (em_P em_R_remainder) = 256 * A / em_Q
+;               8-bit dividend / 8-bit divisor -> 8-bit quotient + 8-bit
+;               remainder-as-fraction-of-divisor (Elite convention: 255 = 1.0).
+;
+; Inputs : A    = dividend
+;          em_Q = divisor
+; Outputs: em_P = integer quotient (= (A * 256) / em_Q)
+;          A     = remainder expressed as a fraction of em_Q where $FF = 1.0
+;          C flag cleared
+;
+; HW divider quirk: it computes (numerator / denominator) as a 64-bit fixed-point
+; result -- bytes 0-3 are (remainder * 2^32 / divisor), bytes 4-7 are the whole
+; quotient. We feed numerator = A * 256 (zero in low byte, A in high), divisor
+; = em_Q. The integer quotient appears at $D76C and the fraction we want for
+; Elite's R appears at $D76B (= remainder * 256 / divisor, top byte of frac).
+;=======================================================================================
+elite_dvid4:
+        ; MULTINA = A << 8 -- numerator
+        ldx #0
+        stx MULTINA
+        sta MULTINA+1
+        stx MULTINA+2
+        stx MULTINA+3
+
+        ; MULTINB = em_Q -- denominator
+        lda em_Q
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        ; Divider takes a few cycles to settle; poll DIVBUSY.
+_dv4_wait:
+        bit DIVBUSY
+        bmi _dv4_wait
+
+        ; The HW divider returns the integer quotient little-endian at DIVOUT+4..
+        ; For our 8/8 -> 16-bit case ($A * 256 / Q fits in 16 bits), the
+        ; meaningful bytes are DIVOUT+5 (high) and DIVOUT+4 (low) of the
+        ; integer part. Elite's (P R) = 256*A/Q convention puts the high
+        ; byte in P and the low byte in R.
+        lda DIVOUT+5                    ; high byte of 16-bit quotient = P
+        sta em_P
+        lda DIVOUT+4                    ; low byte of 16-bit quotient = R
+        clc
+        rts
+
+;=======================================================================================
+; elite_fmltu - A = A * em_Q / 256  (high byte of unsigned 8x8 product).
+;
+; Inputs : A, em_Q
+; Outputs: A = high byte of (A * em_Q); C clear if A was 0 on entry
+; Source : C64 Elite FMLTU. The original walks logarithm tables; on MEGA65
+;          the HW multiplier produces the same answer in fewer cycles.
+;=======================================================================================
+elite_fmltu:
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda em_Q
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda MULTOUT+1                   ; high byte of 16-bit product
+        rts
+
+;=======================================================================================
+; elite_fmltu2 - A = em_K * sin(A)
+;
+; Inputs : A    = angle index 0..31 (only low 5 bits used)
+;          em_K = radius
+; Outputs: A    = em_K * sin(A) (8-bit truncation of the product / 256)
+; Source : C64 Elite FMLTU2 -- masks A, looks up SNE[A], falls into FMLTU.
+;          Caller must have provided sne_table at link time (defined in main.asm
+;          as a slice of LODATA.bin).
+;=======================================================================================
+elite_fmltu2:
+        and #$1F                        ; A in 0..31
+        tax
+        lda sne_table,x
+        sta em_Q
+        lda em_K
+        jmp elite_fmltu                 ; tail call: A = K * Q / 256 = K * sin(A)
+
+;=======================================================================================
+; elite_squa - (A em_P) = A * A  (signed; bit 7 of A cleared first)
+;
+; Inputs : A
+; Outputs: A = high byte, em_P = low byte. C cleared.
+; Source : C64 Elite SQUA + SQUA2 + MU11. Implementation collapsed to a few
+;          HW-multiplier writes.
+;=======================================================================================
+elite_squa:
+        and #$7F                        ; clear sign bit (the original masks)
+elite_squa2:
+        sta MULTINA                     ; |A| -> A
+        sta MULTINB                     ; |A| -> B
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta em_P
+        lda MULTOUT+1                   ; high byte of A * A
+        clc
+        rts
+
+;=======================================================================================
+; elite_mas3 - A = (em_x^2 + em_y^2 + em_z^2) >> 8, saturated to $FF on overflow.
+;
+; The C64 original reads ship-data bytes from K%+1,Y / K%+4,Y / K%+7,Y. We
+; abstract over the storage by taking three 8-bit (sign-magnitude) inputs in
+; em_x / em_y / em_z, since cherry-picked code may not have a K% workspace.
+;
+; Used as a quick rough-distance metric when triangulating between ships.
+;
+; Inputs : em_x, em_y, em_z (sign-magnitude bytes -- bit 7 ignored)
+; Outputs: A = high byte of |x|^2 + |y|^2 + |z|^2, or $FF on byte overflow
+;=======================================================================================
+elite_mas3:
+        ; |x|^2 -> em_R (high byte only)
+        lda em_x
+        and #$7F
+        sta MULTINA
+        sta MULTINB
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta em_R
+
+        ; running total += |y|^2 high byte
+        lda em_y
+        and #$7F
+        sta MULTINA
+        sta MULTINB
+        lda MULTOUT+1
+        clc
+        adc em_R
+        bcs _mas3_overflow
+        sta em_R
+
+        ; running total += |z|^2 high byte
+        lda em_z
+        and #$7F
+        sta MULTINA
+        sta MULTINB
+        lda MULTOUT+1
+        clc
+        adc em_R
+        bcs _mas3_overflow
+        rts
+
+_mas3_overflow:
+        lda #$FF
+        rts
+
+;=======================================================================================
+; elite_arctan - A = arctan(em_P / em_Q), result in 0..128 (= 0..pi radians).
+;
+; Sign of result follows the sign of P*Q (negative if P and Q have opposite
+; sign bits). Quadrant follows the relative magnitudes of P and Q.
+;
+; We use elite_dvid4 to scale and the ACT table (sliced from LODATA.bin) for
+; the small-angle lookup, then apply the quadrant fixups from the C64
+; original (AR1 / AR3 / AR4).
+;
+; Inputs : em_P (sign-magnitude), em_Q (sign-magnitude)
+; Outputs: A = angle in 0..128
+;=======================================================================================
+elite_arctan:
+        lda em_P
+        eor em_Q                        ; sign of result = sign of P*Q
+        sta em_T                        ; stash it (T = sign-bit of result in bit 7)
+
+        lda em_Q
+        beq _arctan_right_angle         ; Q = 0 -> arctan = 90 deg = $40
+
+        ; Set Q = |Q| * 2 (clear sign by shifting up; we only use this scaled
+        ; value below, so we don't need to undo the shift).
+        asl
+        sta em_Q
+
+        lda em_P                        ; A = |P| * 2 (clear sign similarly)
+        asl
+
+        cmp em_Q
+        bcs _arctan_swap                ; |P| >= |Q| -> swap so we stay in first octant
+
+        jsr _arctan_lookup              ; A = arctan(|P|/|Q|) in 0..31
+        sec
+        jmp _arctan_apply_sign
+
+_arctan_swap:
+        ; |P|>=|Q|, so the angle is in the second octant: arctan(|P|/|Q|)
+        ; = 64 - arctan(|Q|/|P|). Compute the lookup with arguments swapped
+        ; (we need to feed dvid4 with A < em_Q to keep within 8.8).
+        ldx em_Q                        ; save current scaled Q
+        sta em_Q                        ; em_Q = old |P|*2 (becomes new denominator)
+        txa                             ; A = old |Q|*2 (becomes new numerator)
+        jsr _arctan_lookup              ; A = arctan(|Q|/|P|)
+        sta em_R
+        lda #64
+        sec
+        sbc em_R                        ; A = 64 - arctan(|Q|/|P|)
+
+_arctan_apply_sign:
+        ldx em_T
+        bmi _arctan_negate              ; if sign(P*Q) negative, return -A
+        rts
+
+_arctan_negate:
+        ; A = 128 - A, returning the supplementary angle (PI - small angle).
+        sta em_R
+        sec
+        lda #128
+        sbc em_R
+        rts
+
+_arctan_right_angle:
+        lda #63                         ; matches C64 original AR2 (right angle = 63)
+        rts
+
+;---------------------------------------------------------------------------------------
+; _arctan_lookup - A = arctan(A / em_Q), with both inputs as |x|*2.
+; Mirrors C64 Elite ARS1: divide, take top 5 bits of the fractional part as
+; a 0..31 index into ACT, return ACT[index].
+;---------------------------------------------------------------------------------------
+_arctan_lookup:
+        ; (em_P, R-as-A) = 256 * A / em_Q via elite_dvid4.
+        ; We discard em_P (always 0 here since A < em_Q on entry) and use the
+        ; fractional R as the index source.
+        jsr elite_dvid4                 ; A = R = (A * 256) mod em_Q -- low byte of (A*256)/Q
+        lsr
+        lsr
+        lsr                             ; A = R/8 -> 0..31 ACT index
+        tax
+        lda act_table,x
+        rts

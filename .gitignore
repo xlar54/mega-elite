@@ -1,0 +1,7 @@
+*.lbl
+*.lst
+target/
+temp_c64_elite/
+src/generated/
+__pycache__/
+.claude/
