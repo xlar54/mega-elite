@@ -2495,10 +2495,233 @@ _mva_beta_done:
 
         ; A advances unless its death flash is active
         lda cb_death_flash
-        bne _mva_done
+        bne _mva_after_advance
         jsr mveit_advance_a
+_mva_after_advance:
+
+        ; Periodic TIDY -- every TIDY_PERIOD frames, restore sidev = nosev x roofv
+        ; for both ships to keep the orientation matrix from drifting out of
+        ; orthogonality due to the small-angle rotation approximation.
+        inc tidy_tick
+        lda tidy_tick
+        cmp #TIDY_PERIOD
+        bcc _mva_done
+        lda #0
+        sta tidy_tick
+
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
+
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
 _mva_done:
         rts
+
+
+TIDY_PERIOD = 16
+
+tidy_tick:        .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; tidy_ship - simplified TIDY pass. Restores sidev = nosev x roofv (right-hand
+; cross product) so sidev is perpendicular to the other two axis vectors.
+; Doesn't normalize magnitudes the way Elite's full TIDY does, but with our
+; small per-frame rotation rates the magnitudes stay close to unit length on
+; their own. Visible drift caught in practice tests can be addressed later
+; with proper NORM (sqrt-based normalization).
+;
+; Math: sidev = nosev x roofv
+;   sidev_x = nosev_y * roofv_z - nosev_z * roofv_y
+;   sidev_y = nosev_z * roofv_x - nosev_x * roofv_z
+;   sidev_z = nosev_x * roofv_y - nosev_y * roofv_x
+;
+; Inputs:  cur_orient_ptr -> 12-byte orientation block
+; Outputs: sidev (offset 8..11) replaced with the cross product
+;---------------------------------------------------------------------------------------
+tidy_ship:
+        ; --- Unpack nosev (offset 0..3) ---
+        ldy #0
+        lda (cur_orient_ptr),y
+        sta tidy_nx
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_ny
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_nz
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_packed
+        and #$80
+        sta tidy_nx_sgn
+        lda tidy_packed
+        and #$40
+        asl
+        sta tidy_ny_sgn
+        lda tidy_packed
+        and #$20
+        asl
+        asl
+        sta tidy_nz_sgn
+
+        ; --- Unpack roofv (offset 4..7) ---
+        ldy #4
+        lda (cur_orient_ptr),y
+        sta tidy_rx
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_ry
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_rz
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_packed
+        and #$80
+        sta tidy_rx_sgn
+        lda tidy_packed
+        and #$40
+        asl
+        sta tidy_ry_sgn
+        lda tidy_packed
+        and #$20
+        asl
+        asl
+        sta tidy_rz_sgn
+
+        ; --- sidev_x = ny*rz - nz*ry ---
+        lda tidy_ny
+        sta em_Q
+        lda tidy_rz
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda tidy_ny_sgn
+        eor tidy_rz_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda tidy_nz
+        sta em_Q
+        lda tidy_ry
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda tidy_nz_sgn
+        eor tidy_ry_sgn
+        eor #$80                        ; flip for the leading minus
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta tidy_sx
+        stx tidy_sx_sgn
+
+        ; --- sidev_y = nz*rx - nx*rz ---
+        lda tidy_nz
+        sta em_Q
+        lda tidy_rx
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda tidy_nz_sgn
+        eor tidy_rx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda tidy_nx
+        sta em_Q
+        lda tidy_rz
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda tidy_nx_sgn
+        eor tidy_rz_sgn
+        eor #$80
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta tidy_sy
+        stx tidy_sy_sgn
+
+        ; --- sidev_z = nx*ry - ny*rx ---
+        lda tidy_nx
+        sta em_Q
+        lda tidy_ry
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda tidy_nx_sgn
+        eor tidy_ry_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda tidy_ny
+        sta em_Q
+        lda tidy_rx
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda tidy_ny_sgn
+        eor tidy_rx_sgn
+        eor #$80
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta tidy_sz
+        stx tidy_sz_sgn
+
+        ; --- Write sidev (offset 8..11), repacking signs ---
+        ldy #8
+        lda tidy_sx
+        sta (cur_orient_ptr),y
+        iny
+        lda tidy_sy
+        sta (cur_orient_ptr),y
+        iny
+        lda tidy_sz
+        sta (cur_orient_ptr),y
+        iny
+
+        lda tidy_sx_sgn
+        and #$80
+        sta tidy_packed
+        lda tidy_sy_sgn
+        and #$80
+        lsr                             ; bit 7 -> bit 6
+        ora tidy_packed
+        sta tidy_packed
+        lda tidy_sz_sgn
+        and #$80
+        lsr
+        lsr                             ; bit 7 -> bit 5
+        ora tidy_packed
+        sta (cur_orient_ptr),y
+        rts
+
+
+tidy_nx:        .byte 0
+tidy_ny:        .byte 0
+tidy_nz:        .byte 0
+tidy_nx_sgn:    .byte 0
+tidy_ny_sgn:    .byte 0
+tidy_nz_sgn:    .byte 0
+tidy_rx:        .byte 0
+tidy_ry:        .byte 0
+tidy_rz:        .byte 0
+tidy_rx_sgn:    .byte 0
+tidy_ry_sgn:    .byte 0
+tidy_rz_sgn:    .byte 0
+tidy_sx:        .byte 0
+tidy_sx_sgn:    .byte 0
+tidy_sy:        .byte 0
+tidy_sy_sgn:    .byte 0
+tidy_sz:        .byte 0
+tidy_sz_sgn:    .byte 0
+tidy_packed:    .byte 0
 
 
 ;---------------------------------------------------------------------------------------
