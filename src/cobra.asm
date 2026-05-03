@@ -831,15 +831,17 @@ _sas_no_overflow:
 
 ;---------------------------------------------------------------------------------------
 ; rotate_pos_pair_inplace - small-angle rotation of two 16-bit signed-magnitude
-; axes by an 8-bit signed angle (theta). Linearized rotation, matching Elite's
-; MVS4 convention (y = y - beta*z, z = z + beta*y for pitch):
+; axes by an 8-bit signed angle (theta), Minsky form:
 ;
-;   new_a = a - b * theta / 256
-;   new_b = b + a * theta / 256
+;   step 1: new_a = a - b * theta / 256       (uses OLD b)
+;   step 2: new_b = b + new_a * theta / 256   (uses just-updated a)
 ;
-; Used to rotate ship positions by the player's per-frame alpha (roll) and
-; beta (pitch). Reads/writes through ZP pointers so it can target any pair
-; of 3-byte (lo, hi, sgn) signed-magnitude values.
+; This matches Elite's MVEIT Part 5 sequence (elite-source.asm:41212), which
+; interleaves alpha and beta rotations using the latest value at each step.
+; The Minsky reordering -- apply delta_a before computing delta_b -- is
+; area-preserving to second order in theta, so position magnitudes don't
+; drift the way standard linearized rotation (compute both deltas from old
+; values, then apply) does. Reduces the cleanup work TIDY has to do later.
 ;
 ; Inputs:  pos_a_ptr -> 3 bytes (lo, hi, sgn) for axis a
 ;          pos_b_ptr -> 3 bytes (lo, hi, sgn) for axis b
@@ -847,7 +849,7 @@ _sas_no_overflow:
 ; Outputs: pos_a_ptr's and pos_b_ptr's bytes mutated in place.
 ;---------------------------------------------------------------------------------------
 rotate_pos_pair_inplace:
-        ; --- delta_a = -b * theta / 256 (16-bit signed-mag, sign flipped) ---
+        ; --- delta_a = -b * theta / 256 (16-bit signed-mag, sign flipped, OLD b) ---
         ldy #0
         lda (pos_b_ptr),y
         sta MULTINA
@@ -874,33 +876,7 @@ rotate_pos_pair_inplace:
         and #$80
         sta _rp_delta_a_sgn
 
-        ; --- delta_b = +a * theta / 256 (16-bit signed-mag) ---
-        ldy #0
-        lda (pos_a_ptr),y
-        sta MULTINA
-        iny
-        lda (pos_a_ptr),y
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda rot_theta_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT+1
-        sta _rp_delta_b_lo
-        lda MULTOUT+2
-        sta _rp_delta_b_hi
-        ldy #2
-        lda (pos_a_ptr),y
-        eor rot_theta_sgn
-        and #$80
-        sta _rp_delta_b_sgn
-
-        ; --- a = a + delta_a (sm16_add) ---
+        ; --- a = a + delta_a (sm16_add) -- apply NOW so step 2 sees new a ---
         ldy #0
         lda (pos_a_ptr),y
         sta sma_a_lo
@@ -926,6 +902,32 @@ rotate_pos_pair_inplace:
         ldy #2
         lda sma_out_sgn
         sta (pos_a_ptr),y
+
+        ; --- delta_b = +a_NEW * theta / 256 (Minsky: uses just-updated a) ---
+        ldy #0
+        lda (pos_a_ptr),y
+        sta MULTINA
+        iny
+        lda (pos_a_ptr),y
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda rot_theta_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta _rp_delta_b_lo
+        lda MULTOUT+2
+        sta _rp_delta_b_hi
+        ldy #2
+        lda (pos_a_ptr),y
+        eor rot_theta_sgn
+        and #$80
+        sta _rp_delta_b_sgn
 
         ; --- b = b + delta_b (sm16_add) ---
         ldy #0
@@ -1089,16 +1091,13 @@ rotate_orient_yz_inplace:
 ; Uses signed_add_sat so growing magnitudes clamp at 255 instead of wrapping.
 ;---------------------------------------------------------------------------------------
 rotate_8bit_pair:
-        ; Stash old a (delta_b needs the original a).
-        lda rot8_a_mag
-        sta _r8_a_mag_orig
-        lda rot8_a_sgn
-        sta _r8_a_sgn_orig
+        ; Minsky form: apply delta_a immediately so the delta_b computation
+        ; reads the just-updated a. No need to stash the original a.
+        ;
+        ;   step 1: new_a = a - b * theta / 256       (uses OLD b)
+        ;   step 2: new_b = b + new_a * theta / 256   (uses NEW a)
 
-        ; delta_a = -b * theta / 256, sign = b_sgn ^ theta_sgn ^ #$80
-        ; (Elite MVS4 convention: y' = y - beta*z, z' = z + beta*y. We use
-        ; new_a = a - b*theta, new_b = b + a*theta -- so delta_a is negated
-        ; and delta_b is positive.)
+        ; delta_a = -b * theta / 256 (sign flipped for the leading minus)
         lda rot8_b_mag
         sta em_Q
         lda rot_theta_mag
@@ -1106,22 +1105,11 @@ rotate_8bit_pair:
         sta _r8_delta_a_mag
         lda rot8_b_sgn
         eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus on delta_a
+        eor #$80
         and #$80
         sta _r8_delta_a_sgn
 
-        ; delta_b = +a * theta / 256, sign = a_sgn ^ theta_sgn
-        lda _r8_a_mag_orig
-        sta em_Q
-        lda rot_theta_mag
-        jsr elite_fmltu
-        sta _r8_delta_b_mag
-        lda _r8_a_sgn_orig
-        eor rot_theta_sgn
-        and #$80
-        sta _r8_delta_b_sgn
-
-        ; new_a = a + delta_a (saturating)
+        ; new_a = a + delta_a (saturating); applies delta_a NOW
         lda rot8_a_mag
         sta sa_a_mag
         lda rot8_a_sgn
@@ -1133,6 +1121,17 @@ rotate_8bit_pair:
         jsr signed_add_sat
         sta rot8_a_mag
         stx rot8_a_sgn
+
+        ; delta_b = +a_NEW * theta / 256 (Minsky: uses just-updated a)
+        lda rot8_a_mag
+        sta em_Q
+        lda rot_theta_mag
+        jsr elite_fmltu
+        sta _r8_delta_b_mag
+        lda rot8_a_sgn
+        eor rot_theta_sgn
+        and #$80
+        sta _r8_delta_b_sgn
 
         ; new_b = b + delta_b (saturating)
         lda rot8_b_mag
@@ -1153,8 +1152,6 @@ rot8_a_mag:        .byte 0
 rot8_a_sgn:        .byte 0
 rot8_b_mag:        .byte 0
 rot8_b_sgn:        .byte 0
-_r8_a_mag_orig:    .byte 0
-_r8_a_sgn_orig:    .byte 0
 _r8_delta_a_mag:   .byte 0
 _r8_delta_a_sgn:   .byte 0
 _r8_delta_b_mag:   .byte 0
