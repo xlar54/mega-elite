@@ -127,17 +127,16 @@ _ss_neg:
 ;---------------------------------------------------------------------------------------
 ; smooth_signed_sin(angle in A) - same contract as signed_sin (A=mag, X=sgn) but
 ; linearly interpolates between SNE entries so sin changes by ~3-6 per angle
-; step instead of stepping by 12-25 every 4 angles. Used by compute_view_trig
-; for the pitch (and roll) trig snapshot, which makes the cobra translate as a
-; smooth slide instead of in 4-frame quanta.
+; step instead of stepping by 12-25 every 4 angles. Used by
+; set_orientation_from_yaw to seed each ship's initial orientation block.
 ;
 ; interpolation: i = (a' & 31), frac = (a' & 3) where a' is the angle reduced
 ; to [0,127]; result = SNE[i] + frac * (SNE[i+1] - SNE[i]) / 4. SNE[32] is
 ; treated as 0 (sin(pi) = 0) so the curve closes cleanly.
 ;
-; Uses the hardware multiplier; safe to call between any precompute_composites
-; / project_rotated invocations because each routine writes all MULTINA/MULTINB
-; bytes before reading MULTOUT.
+; Uses the hardware multiplier; safe to call between any project_rotated
+; invocations because each routine writes all MULTINA/MULTINB bytes before
+; reading MULTOUT.
 ;---------------------------------------------------------------------------------------
 smooth_signed_sin:
         cmp #128
@@ -470,25 +469,6 @@ compute_effective_orientation:
 ceo_packed: .byte 0
 
 
-;---------------------------------------------------------------------------------------
-; rotate_vertex_combined - apply ship yaw, then rotate the ship into cockpit
-; camera space: roll first, then pitch in cockpit vertical. With this convention
-; a target straight ahead still moves up/down when pitching after a 90-degree
-; roll, matching the cockpit/starfield behaviour.
-;
-;   v''_x =  vx*cr      - vy*sr
-;   v''_y =  vx*(cp*sr) + vy*(cp*cr) - vz*sp
-;   v''_z =  vx*(sp*sr) + vy*(sp*cr) + vz*cp
-;
-; All eight scalar multiplies use sign-magnitude FMLTU; signs are XORed bit 7s
-; with the appropriate vertex axis sign (extracted from cb_sign byte: bit7=sgn_x,
-; bit6=sgn_y, bit5=sgn_z). One signed_add sums x, two sum y, and two sum z.
-;
-; Inputs (globals): cb_vptr, cb_sin_*, cb_cos_*, cb_psin_*, cb_pcos_*, plus the
-;                   four composites cb_*p*y_*. Caller must have called
-;                   precompute_composites this frame.
-; Outputs: rx_mag/sgn, ry_mag/sgn, rz_mag/sgn, cb_sign (raw vertex sign byte).
-;---------------------------------------------------------------------------------------
 ;---------------------------------------------------------------------------------------
 ; rotate_vertex_combined / rotate_loaded_vector_combined - apply the active
 ; ship's effective orientation matrix (camera-rotated nosev/roofv/sidev) to
@@ -851,10 +831,11 @@ _sas_no_overflow:
 
 ;---------------------------------------------------------------------------------------
 ; rotate_pos_pair_inplace - small-angle rotation of two 16-bit signed-magnitude
-; axes by an 8-bit signed angle (theta). Linearized rotation:
+; axes by an 8-bit signed angle (theta). Linearized rotation, matching Elite's
+; MVS4 convention (y = y - beta*z, z = z + beta*y for pitch):
 ;
-;   new_a = a + b * theta / 256
-;   new_b = b - a * theta / 256
+;   new_a = a - b * theta / 256
+;   new_b = b + a * theta / 256
 ;
 ; Used to rotate ship positions by the player's per-frame alpha (roll) and
 ; beta (pitch). Reads/writes through ZP pointers so it can target any pair
@@ -866,7 +847,7 @@ _sas_no_overflow:
 ; Outputs: pos_a_ptr's and pos_b_ptr's bytes mutated in place.
 ;---------------------------------------------------------------------------------------
 rotate_pos_pair_inplace:
-        ; --- delta_a = b * theta / 256 (16-bit signed-mag) ---
+        ; --- delta_a = -b * theta / 256 (16-bit signed-mag, sign flipped) ---
         ldy #0
         lda (pos_b_ptr),y
         sta MULTINA
@@ -889,10 +870,11 @@ rotate_pos_pair_inplace:
         ldy #2
         lda (pos_b_ptr),y
         eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus on delta_a
         and #$80
         sta _rp_delta_a_sgn
 
-        ; --- delta_b = -a * theta / 256 (16-bit signed-mag) ---
+        ; --- delta_b = +a * theta / 256 (16-bit signed-mag) ---
         ldy #0
         lda (pos_a_ptr),y
         sta MULTINA
@@ -915,7 +897,6 @@ rotate_pos_pair_inplace:
         ldy #2
         lda (pos_a_ptr),y
         eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus
         and #$80
         sta _rp_delta_b_sgn
 
@@ -1114,7 +1095,10 @@ rotate_8bit_pair:
         lda rot8_a_sgn
         sta _r8_a_sgn_orig
 
-        ; delta_a = b * theta / 256, sign = b_sgn ^ theta_sgn
+        ; delta_a = -b * theta / 256, sign = b_sgn ^ theta_sgn ^ #$80
+        ; (Elite MVS4 convention: y' = y - beta*z, z' = z + beta*y. We use
+        ; new_a = a - b*theta, new_b = b + a*theta -- so delta_a is negated
+        ; and delta_b is positive.)
         lda rot8_b_mag
         sta em_Q
         lda rot_theta_mag
@@ -1122,10 +1106,11 @@ rotate_8bit_pair:
         sta _r8_delta_a_mag
         lda rot8_b_sgn
         eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus on delta_a
         and #$80
         sta _r8_delta_a_sgn
 
-        ; delta_b = -a * theta / 256, sign = a_sgn ^ theta_sgn ^ #$80
+        ; delta_b = +a * theta / 256, sign = a_sgn ^ theta_sgn
         lda _r8_a_mag_orig
         sta em_Q
         lda rot_theta_mag
@@ -1133,7 +1118,6 @@ rotate_8bit_pair:
         sta _r8_delta_b_mag
         lda _r8_a_sgn_orig
         eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus
         and #$80
         sta _r8_delta_b_sgn
 
@@ -1742,13 +1726,14 @@ _dc_skip:
 ; clear_bitmap wipes pixel data without disturbing the screen-RAM char codes that
 ; hold the title/prompt text, so labels stay put while the ship spins underneath.
 ;---------------------------------------------------------------------------------------
-; Real Elite stores ALP1/ALP2 (roll rate) and BET1/BET2 (pitch rate) -- the
-; <,>/S,X keys nudge the rate, the rate is applied to the angle every frame,
-; and to stop you have to press the opposite key. We do the same: each tap
-; bumps the rate by 1 (capped at +/-RATE_MAX), and animate_cobra advances
-; cb_angle/cb_pangle by the rate every frame.
-RATE_MAX        = 8                     ; max alpha/beta -- enough so roll stays
-RATE_MIN        = $F8                   ; visible against perspective expansion at top speed
+; Roll rate (alpha) and pitch rate (beta) follow Elite's ALPHA/BETA model:
+; each frame the rate value is applied directly as a small-angle rotation to
+; every ship's position and orientation vectors (mveit_advance). Tapping
+; <,>/S,X nudges the rate by INC; the rate persists until the player taps
+; the opposite direction. cb_pitch_rate is 16-bit so we can ramp through a
+; wider range than ALPHA's 8-bit ALP1/ALP2.
+RATE_MAX        = 8                     ; max alpha (per-frame roll, signed)
+RATE_MIN        = $F8                   ; -8 in 2's complement
 
 ; Throttle model: A increments player_speed (capped at MAX_SPEED), Z decrements
 ; (capped at MIN_SPEED). Each frame, target positions move opposite the current
@@ -1805,30 +1790,25 @@ LASER_TIP_X     = COBRA_CX
 LASER_TIP_Y     = COBRA_CY
 
 
-; Pitch is integrated through a 16-bit fractional accumulator (cb_pangle is the
-; high byte, cb_pangle_lo is the low byte). cb_pitch_rate is *also* 16-bit
-; (cb_pitch_rate low + cb_pitch_rate_hi), and gets added to the full accumulator
-; each frame -- so the per-frame angular step is always smooth, and tap-vs-hold
-; gives a real ramp instead of the binary on/off you get with a single-step-cap
-; rate.
+; cb_pitch_rate is 16-bit signed (low + hi), capped at +/- PITCH_RATE_MAX.
+; Each tap of S/X nudges the rate by INC; mveit_advance reads the high byte
+; (cb_pitch_rate_hi) as beta -- the per-frame small-angle pitch applied to
+; every ship. The 16-bit width gives sub-degree precision while ramping
+; the rate up so tap-vs-hold has a real ramp instead of binary on/off.
 ;
 ; PITCH_RATE_MAX picks the top angular velocity at full ramp:
-;   max_angles_per_sec = MAX/256 * 50fps = MAX * 0.195
-;   max_pixels_per_frame ~= MAX/41
+;   max_pitch_units_per_frame = MAX/256 ~= 12 at MAX=3280
+;   per_frame_angle = beta/256 of a radian ~= 2.7deg max
 ; INC is the per-tap acceleration/deceleration step, including the first tap
 ; from rest. That keeps startup easing symmetrical with the nice gradual
 ; slowdown from opposite-direction input.
-; MAX/INC are deliberately modest so both visible and off-screen pitch motion
-; stays gradual. Halving INC/MAX halves the step-1 pitch speed and the held-key
-; top speed together.
 PITCH_RATE_MAX       = 3280
 PITCH_RATE_MIN       = -3280
 PITCH_RATE_INC       = 128
-; Deadzone: when |cb_pitch_rate| < this, snap to 0 before integrating into the
-; pitch accumulator. Without it, decelerating with the opposite key can leave a
-; tiny residual rate (the stars' /256 shift rounds it to 0 so they look stopped,
-; but the cobra's fractional accumulator keeps advancing and the target slides).
-; Keep this equal to INC so the first pitch step survives the snap-to-zero test.
+; Deadzone: when |cb_pitch_rate| < this, snap to 0. Without it, decelerating
+; with the opposite key can leave a tiny residual rate that keeps the world
+; slowly drifting after the player has stopped tapping. Keep this equal to
+; INC so the first pitch step survives the snap-to-zero test.
 PITCH_RATE_DEADZONE  = 128
 
 
@@ -2388,9 +2368,10 @@ _dl_done:
 ;   ship_dy = nosev_y * speed / 256, sign = sgn_y of nosev
 ;   ship_dz = nosev_z * speed / 256, sign = sgn_z of nosev
 ;
-; This is the symmetric counterpart of compute_motion_delta: that one builds
-; the player's "obj relative to player" delta, this one builds the ship's
-; "I'm moving along my own nose" delta. apply_speed_to_cobra* sums them.
+; mveit_advance applies this delta directly to the ship's camera-frame
+; (wx, wy, z) at the start of each per-frame physics pass -- "ship moves
+; along its own nose" -- before applying player view rotation and
+; player_speed.
 ;
 ; Inputs:  cur_orient_ptr -> 12-byte orientation block (nosev at offset 0..3)
 ;          A = forward speed (0..255)
@@ -2460,9 +2441,8 @@ ship_dz_sgn:   .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_advance - Elite-style per-frame physics for every ship. Replaces the
-; "build a world-frame motion delta and add it to each ship" model with
-; in-place camera-relative mutation:
+; mveit_advance - Elite-style per-frame physics for every ship. Each frame
+; the ship's camera-frame position and orientation are mutated in place:
 ;
 ;   1. position += own_nosev * own_speed     (ship's own forward velocity)
 ;   2. position rotated by player roll alpha (xy plane, small angle)
