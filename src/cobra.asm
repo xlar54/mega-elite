@@ -52,6 +52,11 @@ cb_cp_cy_sgn  = $CC
 cb_zdist      = $CD                     ; Cobra A world-relative z (16-bit)
 cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 
+; ZP pointer to the active ship's orientation block (12 bytes, packed).
+; Read by compute_effective_orientation and set_orientation_from_yaw, both
+; via (cur_orient_ptr),y -- so it must live in zero page.
+cur_orient_ptr = $D0                    ; word
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5
@@ -449,129 +454,205 @@ precompute_composites:
 
 
 ;---------------------------------------------------------------------------------------
-; set_yaw_trig - take an 8-bit yaw angle (0..255 = 0..2pi) in A and populate
-; yaw_sin_mag/sgn, yaw_cos_mag/sgn. Used per-ship before draw_cobra_at so the
-; ship's world-frame yaw is in scope for yaw_xz_inplace.
+; set_orientation_from_yaw - fill the 12-byte orientation block at
+; cur_orient_ptr with the nosev/roofv/sidev triple corresponding to a pure yaw
+; rotation around world Y axis. Used at setup time (and any time we want to
+; reset a ship's facing from a single angle).
+;
+; Inputs:  cur_orient_ptr -> destination 12-byte block
+;          A = yaw angle (0..255 = 0..2pi)
+;
+; Output vectors (each 4 bytes: xmag, ymag, zmag, packed sign byte):
+;   nosev = ( sin(y),   0,    cos(y))
+;   roofv = ( 0,      127,    0      )
+;   sidev = ( cos(y),   0,   -sin(y))
+;
+; |sin| and |cos| are 0..127 (SNE table units); the 127 in roofv approximates
+; identity Y. Sign packing matches cobra blueprint format: bit7=sgn_x,
+; bit6=sgn_y, bit5=sgn_z.
 ;---------------------------------------------------------------------------------------
-set_yaw_trig:
+set_orientation_from_yaw:
         pha
         jsr smooth_signed_sin
-        sta yaw_sin_mag
-        stx yaw_sin_sgn
+        sta _sof_sin_mag
+        stx _sof_sin_sgn
         pla
         clc
-        adc #64                         ; cos(t) = sin(t + pi/2)
+        adc #64                         ; cos(y) = sin(y + pi/2)
         jsr smooth_signed_sin
-        sta yaw_cos_mag
-        stx yaw_cos_sgn
-        rts
+        sta _sof_cos_mag
+        stx _sof_cos_sgn
 
-
-;---------------------------------------------------------------------------------------
-; yaw_xz_inplace - rotate the (x, z) components of a sign-magnitude vector by
-; the active ship yaw angle (yaw_sin/yaw_cos). Y is unaffected.
-;
-; Inputs:  rv_xmag, rv_zmag                       (|vx|, |vz| pre-yaw)
-;          cb_sign bit7 = sgn_x, bit6 = sgn_y, bit5 = sgn_z
-;          yaw_sin_mag/sgn, yaw_cos_mag/sgn         (set per ship via set_yaw_trig)
-;
-; Outputs: rv_xmag, rv_zmag                       (|vx'|, |vz'| post-yaw)
-;          cb_sign bit7, bit5 updated; bit6 (sgn_y) preserved; low bits clobbered
-;
-; Math:
-;   v_x' =  vx*cos_y + vz*sin_y
-;   v_z' = -vx*sin_y + vz*cos_y
-;---------------------------------------------------------------------------------------
-yaw_xz_inplace:
-        ; Stash the original |vx| -- computing |vz'| later still needs it.
-        lda rv_xmag
-        sta _yv_xin
-
-        ; --- |vx'| = signed_sum(vx*cy, vz*sy) ---
-        lda yaw_cos_mag                 ; p1 = vx * cos_y
-        sta em_Q
-        lda _yv_xin
-        jsr elite_fmltu
-        sta sa_a_mag
-        lda cb_sign                     ; sgn_x in bit 7
-        eor yaw_cos_sgn
+        ; --- nosev = (sin, 0, cos) ---
+        ldy #0
+        lda _sof_sin_mag
+        sta (cur_orient_ptr),y
+        iny
+        lda #0
+        sta (cur_orient_ptr),y          ; nosev_ymag = 0
+        iny
+        lda _sof_cos_mag
+        sta (cur_orient_ptr),y
+        iny
+        ; sign byte: bit7 = sgn_x (sin sign), bit5 = sgn_z (cos sign)
+        lda _sof_sin_sgn
         and #$80
-        sta sa_a_sgn
-
-        lda yaw_sin_mag                 ; p2 = vz * sin_y
-        sta em_Q
-        lda rv_zmag
-        jsr elite_fmltu
-        sta sa_b_mag
-        lda cb_sign                     ; sgn_z bit 5 -> bit 7
-        and #$20
-        asl
-        asl
-        eor yaw_sin_sgn
-        and #$80
-        sta sa_b_sgn
-
-        jsr signed_add
-        sta _yv_xnew
-        stx _yv_xnew_sgn
-
-        ; --- |vz'| = signed_sum(-vx*sy, vz*cy) ---
-        lda yaw_sin_mag                 ; p3 = -vx * sin_y
-        sta em_Q
-        lda _yv_xin
-        jsr elite_fmltu
-        sta sa_a_mag
-        lda cb_sign                     ; sgn_x bit 7
-        eor yaw_sin_sgn
-        eor #$80                        ; flip for the leading minus
-        and #$80
-        sta sa_a_sgn
-
-        lda yaw_cos_mag                 ; p4 = vz * cos_y
-        sta em_Q
-        lda rv_zmag
-        jsr elite_fmltu
-        sta sa_b_mag
-        lda cb_sign                     ; sgn_z bit 5 -> bit 7
-        and #$20
-        asl
-        asl
-        eor yaw_cos_sgn
-        and #$80
-        sta sa_b_sgn
-
-        jsr signed_add
-        sta rv_zmag                    ; new |vz'| in place
-        stx _yv_znew_sgn
-
-        ; Copy yawed |vx'| into rv_xmag (overwriting the original).
-        lda _yv_xnew
-        sta rv_xmag
-
-        ; Repack cb_sign: bit7 = new sgn_x, bit6 = old sgn_y, bit5 = new sgn_z.
-        lda cb_sign
-        and #$40                        ; preserve sgn_y only
-        sta _yv_tmp_sgn
-
-        lda _yv_xnew_sgn
-        and #$80                        ; bit 7 = new sgn_x
-        ora _yv_tmp_sgn
-        sta _yv_tmp_sgn
-
-        lda _yv_znew_sgn
+        sta cb_tmp
+        lda _sof_cos_sgn
         and #$80
         lsr
-        lsr                             ; bit 7 -> bit 5 = new sgn_z
-        ora _yv_tmp_sgn
+        lsr                             ; bit 7 -> bit 5
+        ora cb_tmp
+        sta (cur_orient_ptr),y
 
-        sta cb_sign
+        ; --- roofv = (0, 127, 0) ---
+        iny                             ; y=4
+        lda #0
+        sta (cur_orient_ptr),y          ; roofv_xmag
+        iny
+        lda #127
+        sta (cur_orient_ptr),y          ; roofv_ymag (~ 1.0 in SNE units)
+        iny
+        lda #0
+        sta (cur_orient_ptr),y          ; roofv_zmag
+        iny
+        lda #0
+        sta (cur_orient_ptr),y          ; roofv sign byte (all positive)
+
+        ; --- sidev = (cos, 0, -sin) ---
+        iny                             ; y=8
+        lda _sof_cos_mag
+        sta (cur_orient_ptr),y          ; sidev_xmag = |cos|
+        iny
+        lda #0
+        sta (cur_orient_ptr),y          ; sidev_ymag = 0
+        iny
+        lda _sof_sin_mag
+        sta (cur_orient_ptr),y          ; sidev_zmag = |sin|
+        iny
+        ; sign byte: bit7 = sgn_x (cos sign), bit5 = NOT sgn_z (negated sin)
+        lda _sof_cos_sgn
+        and #$80
+        sta cb_tmp
+        lda _sof_sin_sgn
+        eor #$80                        ; -sin sign
+        and #$80
+        lsr
+        lsr                             ; bit 7 -> bit 5
+        ora cb_tmp
+        sta (cur_orient_ptr),y
         rts
 
-_yv_xin:       .byte 0
-_yv_xnew:      .byte 0
-_yv_xnew_sgn:  .byte 0
-_yv_znew_sgn:  .byte 0
-_yv_tmp_sgn:   .byte 0
+_sof_sin_mag: .byte 0
+_sof_sin_sgn: .byte 0
+_sof_cos_mag: .byte 0
+_sof_cos_sgn: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; compute_effective_orientation - rotate the active ship's orientation vectors
+; (nosev, roofv, sidev) by the camera's R_pitch * R_roll matrix, populating
+; eff_nosev_*, eff_roofv_*, eff_sidev_*. Reuses camera_rotate_loaded_vector
+; for each of the three vectors.
+;
+; Cost: 3 * (8 multiplies + 6 signed_adds) = 24 multiplies + 18 adds per ship.
+; The per-vertex rotate_loaded_vector_combined then multiplies just by the
+; pre-baked eff_* values (no further camera math), so 28 vertices share that
+; per-ship setup cost.
+;
+; Inputs:  cur_orient_ptr -> 12-byte block (nosev, roofv, sidev)
+;          cb_sin/cos, cb_psin/pcos, and pitch*roll composites (set up by
+;          compute_view_trig)
+; Outputs: eff_nosev_*, eff_roofv_*, eff_sidev_*
+;---------------------------------------------------------------------------------------
+compute_effective_orientation:
+        ; --- nosev (offset 0) ---
+        ldy #0
+        lda (cur_orient_ptr),y
+        sta rv_xmag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_ymag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_zmag
+        iny
+        lda (cur_orient_ptr),y
+        sta cb_sign
+
+        jsr camera_rotate_loaded_vector
+
+        lda rx_mag
+        sta eff_nosev_xmag
+        lda rx_sgn
+        sta eff_nosev_xsgn
+        lda ry_mag
+        sta eff_nosev_ymag
+        lda ry_sgn
+        sta eff_nosev_ysgn
+        lda rz_mag
+        sta eff_nosev_zmag
+        lda rz_sgn
+        sta eff_nosev_zsgn
+
+        ; --- roofv (offset 4) ---
+        ldy #4
+        lda (cur_orient_ptr),y
+        sta rv_xmag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_ymag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_zmag
+        iny
+        lda (cur_orient_ptr),y
+        sta cb_sign
+
+        jsr camera_rotate_loaded_vector
+
+        lda rx_mag
+        sta eff_roofv_xmag
+        lda rx_sgn
+        sta eff_roofv_xsgn
+        lda ry_mag
+        sta eff_roofv_ymag
+        lda ry_sgn
+        sta eff_roofv_ysgn
+        lda rz_mag
+        sta eff_roofv_zmag
+        lda rz_sgn
+        sta eff_roofv_zsgn
+
+        ; --- sidev (offset 8) ---
+        ldy #8
+        lda (cur_orient_ptr),y
+        sta rv_xmag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_ymag
+        iny
+        lda (cur_orient_ptr),y
+        sta rv_zmag
+        iny
+        lda (cur_orient_ptr),y
+        sta cb_sign
+
+        jsr camera_rotate_loaded_vector
+
+        lda rx_mag
+        sta eff_sidev_xmag
+        lda rx_sgn
+        sta eff_sidev_xsgn
+        lda ry_mag
+        sta eff_sidev_ymag
+        lda ry_sgn
+        sta eff_sidev_ysgn
+        lda rz_mag
+        sta eff_sidev_zmag
+        lda rz_sgn
+        sta eff_sidev_zsgn
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -593,6 +674,25 @@ _yv_tmp_sgn:   .byte 0
 ;                   precompute_composites this frame.
 ; Outputs: rx_mag/sgn, ry_mag/sgn, rz_mag/sgn, cb_sign (raw vertex sign byte).
 ;---------------------------------------------------------------------------------------
+;---------------------------------------------------------------------------------------
+; rotate_vertex_combined / rotate_loaded_vector_combined - apply the active
+; ship's effective orientation matrix (camera-rotated nosev/roofv/sidev) to
+; either a blueprint vertex (rotate_vertex_combined loads from cb_vptr) or a
+; pre-loaded vector in rv_*+cb_sign (rotate_loaded_vector_combined skips the
+; load).
+;
+; Matrix-vector multiply: r = vx*sidev + vy*roofv + vz*nosev (each in camera frame).
+;   rx_axis = vx*eff_sidev_x + vy*eff_roofv_x + vz*eff_nosev_x
+;   ry_axis = vx*eff_sidev_y + vy*eff_roofv_y + vz*eff_nosev_y
+;   rz_axis = vx*eff_sidev_z + vy*eff_roofv_z + vz*eff_nosev_z
+;
+; Caller must have run compute_effective_orientation this frame so the eff_*
+; vectors describe the ship's orientation in current camera frame.
+;
+; Inputs (loaded variant): cb_vptr -> 4-byte vertex prefix (xmag, ymag, zmag, sign byte)
+; Inputs (both): eff_nosev_*, eff_roofv_*, eff_sidev_* (mag + sgn per component)
+; Outputs: rx_mag/sgn, ry_mag/sgn, rz_mag/sgn (camera-frame rotated vector)
+;---------------------------------------------------------------------------------------
 rotate_vertex_combined:
         ldy #0
         lda (cb_vptr),y
@@ -607,12 +707,171 @@ rotate_vertex_combined:
         lda (cb_vptr),y
         sta cb_sign
 
-        ; Apply the ship's world-frame yaw to (x, z) before the camera
-        ; roll+pitch transform. y is preserved.
 rotate_loaded_vector_combined:
-        jsr yaw_xz_inplace
+        ; --- rx_axis = vx*eff_sidev_x + vy*eff_roofv_x + vz*eff_nosev_x ---
 
-        ; ============== v''_x = vx*cr - vy*sr ================================
+        ; p1 = vx * eff_sidev_x
+        lda eff_sidev_xmag
+        sta em_Q
+        lda rv_xmag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda cb_sign                     ; sgn_x in bit 7
+        eor eff_sidev_xsgn
+        and #$80
+        sta sa_a_sgn
+
+        ; p2 = vy * eff_roofv_x
+        lda eff_roofv_xmag
+        sta em_Q
+        lda rv_ymag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign                     ; sgn_y bit 6 -> bit 7
+        and #$40
+        asl
+        eor eff_roofv_xsgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        ; p3 = vz * eff_nosev_x
+        lda eff_nosev_xmag
+        sta em_Q
+        lda rv_zmag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign                     ; sgn_z bit 5 -> bit 7
+        and #$20
+        asl
+        asl
+        eor eff_nosev_xsgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta rx_mag
+        stx rx_sgn
+
+        ; --- ry_axis = vx*eff_sidev_y + vy*eff_roofv_y + vz*eff_nosev_y ---
+
+        ; p1 = vx * eff_sidev_y
+        lda eff_sidev_ymag
+        sta em_Q
+        lda rv_xmag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda cb_sign
+        eor eff_sidev_ysgn
+        and #$80
+        sta sa_a_sgn
+
+        ; p2 = vy * eff_roofv_y
+        lda eff_roofv_ymag
+        sta em_Q
+        lda rv_ymag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign
+        and #$40
+        asl
+        eor eff_roofv_ysgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        ; p3 = vz * eff_nosev_y
+        lda eff_nosev_ymag
+        sta em_Q
+        lda rv_zmag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign
+        and #$20
+        asl
+        asl
+        eor eff_nosev_ysgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta ry_mag
+        stx ry_sgn
+
+        ; --- rz_axis = vx*eff_sidev_z + vy*eff_roofv_z + vz*eff_nosev_z ---
+
+        ; p1 = vx * eff_sidev_z
+        lda eff_sidev_zmag
+        sta em_Q
+        lda rv_xmag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda cb_sign
+        eor eff_sidev_zsgn
+        and #$80
+        sta sa_a_sgn
+
+        ; p2 = vy * eff_roofv_z
+        lda eff_roofv_zmag
+        sta em_Q
+        lda rv_ymag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign
+        and #$40
+        asl
+        eor eff_roofv_zsgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        ; p3 = vz * eff_nosev_z
+        lda eff_nosev_zmag
+        sta em_Q
+        lda rv_zmag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign
+        and #$20
+        asl
+        asl
+        eor eff_nosev_zsgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta rz_mag
+        stx rz_sgn
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; camera_rotate_loaded_vector - apply the camera's R_pitch * R_roll matrix to
+; the pre-loaded sign-magnitude vector (rv_xmag/ymag/zmag, cb_sign), writing
+; rx/ry/rz_mag/sgn. This is the per-frame "rotate the world by the player's
+; view" math; it operates on a single vector and is called three times per
+; ship by compute_effective_orientation (once each for nosev, roofv, sidev).
+;
+; Math (matches rotate_vertex_combined's prior R_pitch * R_roll formulation):
+;   v''_x = vx*cr - vy*sr
+;   v''_y = vx*(cp*sr) + vy*(cp*cr) - vz*sp
+;   v''_z = vx*(sp*sr) + vy*(sp*cr) + vz*cp
+;
+; Inputs:  rv_xmag/ymag/zmag, cb_sign (packed sign byte)
+;          cb_sin/cos, cb_psin/pcos, and the four pitch*roll composites
+; Outputs: rx_mag/sgn, ry_mag/sgn, rz_mag/sgn
+;---------------------------------------------------------------------------------------
+camera_rotate_loaded_vector:
+        ; --- v''_x = vx*cr - vy*sr ---
 
         ; p1 = vx * cos_r
         lda cb_cos_mag
@@ -620,7 +879,7 @@ rotate_loaded_vector_combined:
         lda rv_xmag
         jsr elite_fmltu
         sta sa_a_mag
-        lda cb_sign                     ; sgn_x in bit 7
+        lda cb_sign                     ; sgn_x bit 7
         eor cb_cos_sgn
         and #$80
         sta sa_a_sgn
@@ -631,7 +890,7 @@ rotate_loaded_vector_combined:
         lda rv_ymag
         jsr elite_fmltu
         sta sa_b_mag
-        lda cb_sign                     ; sgn_y in bit 6 -> shift to bit 7
+        lda cb_sign                     ; sgn_y bit 6 -> bit 7
         and #$40
         asl
         eor cb_sin_sgn
@@ -643,7 +902,8 @@ rotate_loaded_vector_combined:
         sta rx_mag
         stx rx_sgn
 
-        ; ============== v''_y = vx*(cp*sr) + vy*(cp*cr) - vz*sp ==============
+        ; --- v''_y = vx*(cp*sr) + vy*(cp*cr) - vz*sp ---
+
         ; p1 = vx * (cp*sr)
         lda cb_cp_sy_mag
         sta em_Q
@@ -691,7 +951,8 @@ rotate_loaded_vector_combined:
         sta ry_mag
         stx ry_sgn
 
-        ; ============== v''_z = vx*(sp*sr) + vy*(sp*cr) + vz*cp ==============
+        ; --- v''_z = vx*(sp*sr) + vy*(sp*cr) + vz*cp ---
+
         ; p1 = vx * (sp*sr)
         lda cb_sp_sy_mag
         sta em_Q
@@ -737,8 +998,8 @@ rotate_loaded_vector_combined:
         jsr signed_add
         sta rz_mag
         stx rz_sgn
-
         rts
+
 
 rv_xmag: .byte 0
 rv_ymag: .byte 0
@@ -1771,6 +2032,9 @@ draw_cobra_at:
         beq _dca_render_on
         rts
 _dca_render_on:
+        ; Bake the active ship's orientation into camera frame once per frame.
+        ; All vertex and face-normal multiplies below pull from eff_*.
+        jsr compute_effective_orientation
         jsr compute_face_visibility
 
         ; --- rotate + project all 28 vertices ---
@@ -2072,13 +2336,24 @@ animate_cobra:
         lda #>COBRA_B_INIT_Z
         sta cb_b_zdist+1
 
-        ; Per-ship yaw orientations. A faces the player (yaw 0). B is rotated
-        ; ~45deg (yaw 32 of 256 = pi/4) so it visibly differs from A while still
-        ; presenting most of the front silhouette.
+        ; Per-ship orientation matrices (Elite-style nosev/roofv/sidev).
+        ; A faces the player (yaw 0). B is rotated ~45deg (yaw 32 of 256 = pi/4)
+        ; so it visibly differs from A while still presenting most of the front
+        ; silhouette. set_orientation_from_yaw fills the 12-byte block at
+        ; cur_orient_ptr with vectors for a pure yaw rotation.
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
         lda #0
-        sta cb_a_yaw
+        jsr set_orientation_from_yaw
+
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
         lda #32
-        sta cb_b_yaw
+        jsr set_orientation_from_yaw
 
         ; Drain any stale keys queued from the previous screens.
         lda #0
@@ -2361,8 +2636,10 @@ _ac_after_speed:
         ;     first so target_c* ends the frame holding A's data for hit tests.
         lda #COBRA_COLOR
         sta cb_color
-        lda cb_b_yaw
-        jsr set_yaw_trig
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
         lda cb_b_wx_lo
         sta tgt_wx_lo
         lda cb_b_wx_hi
@@ -2392,8 +2669,10 @@ _ac_a_normal_color:
         lda #COBRA_COLOR
 _ac_a_store_color:
         sta cb_color
-        lda cb_a_yaw
-        jsr set_yaw_trig
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
         lda cb_a_wx_lo
         sta tgt_wx_lo
         lda cb_a_wx_hi
@@ -3006,17 +3285,50 @@ cb_b_wy_hi:          .byte 0
 cb_b_wy_sgn:         .byte 0
 cb_b_zdist:          .word 0
 
-; Per-ship world-frame yaw (rotation around world Y axis). Each ship has its
-; own orientation, so cobra A can face the player while cobra B is broadside,
-; etc. Set the active yaw_*_mag/sgn pair from the ship's angle via
-; set_yaw_trig before calling draw_cobra_at; yaw_xz_inplace then folds it into
-; rotate_vertex_combined / compute_face_visibility.
-cb_a_yaw:            .byte 0
-cb_b_yaw:            .byte 0
-yaw_sin_mag:         .byte 0
-yaw_sin_sgn:         .byte 0
-yaw_cos_mag:         .byte 0
-yaw_cos_sgn:         .byte 0
+; Per-ship world-frame orientation matrix (Elite-style 3 orthonormal vectors).
+; Each ship carries:
+;   nosev = ship-local +Z (nose) direction in world frame
+;   roofv = ship-local +Y (top)  direction in world frame
+;   sidev = ship-local +X (right) direction in world frame
+; Stored in packed sign-byte format (matches blueprint vertex layout): four
+; bytes per vector -- xmag, ymag, zmag, sign_byte where bit7=sgn_x,
+; bit6=sgn_y, bit5=sgn_z. Set via set_orientation_from_yaw or by hand.
+;
+; cur_orient_ptr (zero page, declared at top of file) addresses the active
+; ship's 12-byte block (nosev first, then roofv at +4, then sidev at +8).
+; compute_effective_orientation reads through this pointer and bakes camera
+; rotation into the eff_* scratch below.
+
+cb_a_nosev:          .fill 4, 0
+cb_a_roofv:          .fill 4, 0
+cb_a_sidev:          .fill 4, 0
+
+cb_b_nosev:          .fill 4, 0
+cb_b_roofv:          .fill 4, 0
+cb_b_sidev:          .fill 4, 0
+
+; Effective orientation = R_camera * ship_orientation. Computed once per ship
+; per frame (compute_effective_orientation) and read 9 times per vertex inside
+; rotate_loaded_vector_combined. Unpacked sign-magnitude per component so the
+; per-vertex matrix multiply doesn't need bit-shuffling on every read.
+eff_nosev_xmag:      .byte 0
+eff_nosev_xsgn:      .byte 0
+eff_nosev_ymag:      .byte 0
+eff_nosev_ysgn:      .byte 0
+eff_nosev_zmag:      .byte 0
+eff_nosev_zsgn:      .byte 0
+eff_roofv_xmag:      .byte 0
+eff_roofv_xsgn:      .byte 0
+eff_roofv_ymag:      .byte 0
+eff_roofv_ysgn:      .byte 0
+eff_roofv_zmag:      .byte 0
+eff_roofv_zsgn:      .byte 0
+eff_sidev_xmag:      .byte 0
+eff_sidev_xsgn:      .byte 0
+eff_sidev_ymag:      .byte 0
+eff_sidev_ysgn:      .byte 0
+eff_sidev_zmag:      .byte 0
+eff_sidev_zsgn:      .byte 0
 ; Render-gate flag. compute_target_camera_position sets this when the target
 ; centre is behind the camera or too close to the near plane for unclipped line
 ; rendering. draw_cobra_at bails out at the top when this is non-zero.
@@ -3411,8 +3723,13 @@ draw_cobra:
         lda #>COBRA_Z_MID
         sta cb_zdist+1
         jsr compute_view_trig
+        ; Identity-yaw orientation (nose pointing at the player).
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
         lda #0
-        jsr set_yaw_trig
+        jsr set_orientation_from_yaw
         lda #0
         sta tgt_wx_lo
         sta tgt_wx_hi
