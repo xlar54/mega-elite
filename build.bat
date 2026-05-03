@@ -11,4 +11,3 @@ cd target
 ..\c1541.exe -format "mega-elite,01" d81 mega-elite.d81
 ..\c1541.exe -attach mega-elite.d81 -write mega-elite mega-elite
 cd ..
-C:\Emulation\Mega65\xmega65.exe -8 C:\Users\scott\repos\mega-elite\target\mega-elite.d81 -hdosvirt true -autoload true

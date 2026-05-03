@@ -80,11 +80,22 @@ cb_tmp        = $BF
 COBRA_Z_MID     = 850
 COBRA_Z_AMP     = 200                   ; amplitude in world units (peak sin*amp/256)
 COBRA_CX        = 160
-COBRA_CY        = 78                    ; viewport centre; max delta_y ~49 keeps ship in y<=128
+COBRA_CY        = 70                    ; raised fore-view centre
 COBRA_COLOR     = $0d                   ; light green
 COBRA_NUM_VERTS = 28
 COBRA_NUM_EDGES = 38
 COBRA_NUM_FACES = 13
+
+; Pitch-to-screen mapping = sin_mag * 3 / 8 = 0.375x. Keep this strictly
+; linear so the target scrolls at the same speed near the cockpit edges as it
+; does near the centre.
+COBRA_VIS_MAG_MAX = 255
+
+; Pitch visibility hysteresis. Hide the cobra before the pitch horizon, then
+; let it re-enter only after the nose has come farther back around. Higher
+; values make the ship spend longer off-camera during a pitch flip.
+COBRA_FRONT_ENTER_MAG_MIN = 192
+COBRA_FRONT_EXIT_MAG_MIN  = 192
 
 ; Diagnostic: leave the bitmap viewport uncleared between frames. This should
 ; make any successfully plotted ship pixels accumulate/trail on screen.
@@ -125,6 +136,237 @@ _ss_neg:
         lda sne_table,x
         ldx #$80
         rts
+
+
+;---------------------------------------------------------------------------------------
+; smooth_signed_sin(angle in A) - same contract as signed_sin (A=mag, X=sgn) but
+; linearly interpolates between SNE entries so sin changes by ~3-6 per angle
+; step instead of stepping by 12-25 every 4 angles. Used by compute_view_trig
+; for the pitch (and roll) trig snapshot, which makes the cobra translate as a
+; smooth slide instead of in 4-frame quanta.
+;
+; interpolation: i = (a' & 31), frac = (a' & 3) where a' is the angle reduced
+; to [0,127]; result = SNE[i] + frac * (SNE[i+1] - SNE[i]) / 4. SNE[32] is
+; treated as 0 (sin(pi) = 0) so the curve closes cleanly.
+;
+; Uses the hardware multiplier; safe to call between any precompute_composites
+; / project_rotated invocations because each routine writes all MULTINA/MULTINB
+; bytes before reading MULTOUT.
+;---------------------------------------------------------------------------------------
+smooth_signed_sin:
+        cmp #128
+        bcs _smss_neg
+        sta _smss_a
+        lda #$00
+        sta _smss_sgn
+        bra _smss_main
+_smss_neg:
+        sec
+        sbc #128
+        sta _smss_a
+        lda #$80
+        sta _smss_sgn
+_smss_main:
+        ; i = a >> 2, frac = a & 3
+        lda _smss_a
+        lsr
+        lsr
+        tax
+        lda sne_table,x
+        sta _smss_base
+        inx
+        cpx #32
+        bcs _smss_next_zero
+        lda sne_table,x
+        bra _smss_diff
+_smss_next_zero:
+        lda #0                          ; SNE[32] = sin(pi) = 0
+_smss_diff:
+        sec
+        sbc _smss_base                  ; A = next - base (signed 8-bit)
+        sta _smss_delta
+
+        lda _smss_a
+        and #$03
+        sta _smss_frac
+        beq _smss_no_corr               ; frac=0 -> base unchanged
+
+        bit _smss_delta
+        bmi _smss_neg_delta
+
+        ; Positive delta: correction = (delta * frac) / 4, add to base.
+        lda _smss_delta
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _smss_frac
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        lsr
+        lsr
+        clc
+        adc _smss_base
+        bra _smss_done
+
+_smss_neg_delta:
+        ; |delta| = -delta; correction = (|delta| * frac) / 4, subtract from base.
+        sec
+        lda #0
+        sbc _smss_delta
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _smss_frac
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        lsr
+        lsr
+        sta _smss_corr
+        sec
+        lda _smss_base
+        sbc _smss_corr
+        bra _smss_done
+
+_smss_no_corr:
+        lda _smss_base
+
+_smss_done:
+        ldx _smss_sgn
+        rts
+
+_smss_a:    .byte 0
+_smss_sgn:  .byte 0
+_smss_base: .byte 0
+_smss_delta:.byte 0
+_smss_frac: .byte 0
+_smss_corr: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; smooth_signed_sin_16(angle high in A, low byte read from cb_pangle_lo) - same
+; (mag, sgn) contract as signed_sin/smooth_signed_sin, but uses the full 16-bit
+; angle accumulator for sub-cb_pangle precision. Where smooth_signed_sin gives
+; a step of ~6 every 4 angle units (one SNE entry / 4 sub-steps), this gives a
+; step of ~6/256 of an SNE entry per cb_pangle_lo unit -- truly per-frame
+; smooth motion when cb_pangle ticks slowly via the 16-bit pitch accumulator.
+;
+; frac_within_sne_pair = ((angle_int & 3) << 6) | (cb_pangle_lo >> 2)  -> 0..255
+; interpolated = SNE[i] + (SNE[i+1] - SNE[i]) * frac / 256
+;---------------------------------------------------------------------------------------
+smooth_signed_sin_16:
+        cmp #128
+        bcs _smss16_neg
+        sta _smss16_int
+        lda #$00
+        sta _smss16_sgn
+        bra _smss16_main
+_smss16_neg:
+        sec
+        sbc #128
+        sta _smss16_int
+        lda #$80
+        sta _smss16_sgn
+_smss16_main:
+        ; i = int >> 2
+        lda _smss16_int
+        lsr
+        lsr
+        tax
+        lda sne_table,x
+        sta _smss16_base
+        inx
+        cpx #32
+        bcs _smss16_next_zero
+        lda sne_table,x
+        bra _smss16_diff
+_smss16_next_zero:
+        lda #0                          ; SNE[32] = sin(pi) = 0
+_smss16_diff:
+        sec
+        sbc _smss16_base
+        sta _smss16_delta
+
+        ; frac_within_sne_pair = ((int & 3) << 6) | (cb_pangle_lo >> 2)
+        lda _smss16_int
+        and #$03
+        asl
+        asl
+        asl
+        asl
+        asl
+        asl                             ; (int & 3) << 6 -> 0, 64, 128, 192
+        sta _smss16_frac
+        lda cb_pangle_lo
+        lsr
+        lsr                             ; cb_pangle_lo >> 2 -> 0..63
+        clc
+        adc _smss16_frac
+        sta _smss16_frac
+
+        bit _smss16_delta
+        bmi _smss16_neg_delta
+
+        ; Positive delta: corr = (delta * frac) / 256 (high byte of 16-bit prod)
+        lda _smss16_delta
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _smss16_frac
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        clc
+        adc _smss16_base
+        bra _smss16_done
+
+_smss16_neg_delta:
+        sec
+        lda #0
+        sbc _smss16_delta
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _smss16_frac
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta _smss16_corr
+        sec
+        lda _smss16_base
+        sbc _smss16_corr
+
+_smss16_done:
+        ldx _smss16_sgn
+        rts
+
+_smss16_int:    .byte 0
+_smss16_sgn:    .byte 0
+_smss16_base:   .byte 0
+_smss16_delta:  .byte 0
+_smss16_frac:   .byte 0
+_smss16_corr:   .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -469,12 +711,12 @@ _pr_ywait:
         bmi _pr_yneg
         ; positive ship-y -> screen_y = CY - q  (ship up = screen up = lower y)
         sec
-        lda #COBRA_CY
+        lda effective_cy                ; per-frame Y centre, shifted by view_pitch
         sbc cb_tmp
         jmp _pr_ystore
 _pr_yneg:
         clc
-        lda #COBRA_CY
+        lda effective_cy
         adc cb_tmp
 _pr_ystore:
         ldx cb_idx
@@ -591,30 +833,152 @@ _cf_nzmag: .byte 0
 ;---------------------------------------------------------------------------------------
 compute_view_trig:
         lda cb_angle
-        jsr signed_sin
+        jsr smooth_signed_sin
         sta cb_sin_mag
         stx cb_sin_sgn
 
         lda cb_angle
         clc
         adc #64                         ; cos(t) = sin(t + pi/2); pi/2 = 64 in 8-bit angle
-        jsr signed_sin
+        jsr smooth_signed_sin
         sta cb_cos_mag
         stx cb_cos_sgn
 
         lda cb_pangle
-        jsr signed_sin
+        jsr smooth_signed_sin_16        ; reads cb_pangle_lo for sub-frame smooth
         sta cb_psin_mag
         stx cb_psin_sgn
 
         lda cb_pangle
         clc
         adc #64
-        jsr signed_sin
+        jsr smooth_signed_sin_16
         sta cb_pcos_mag
         stx cb_pcos_sgn
 
         jsr precompute_composites
+
+        ; --- Camera-pitch -> cobra screen offset ----------------------------
+        ; effective_cy = COBRA_CY +/- ((sin_mag * 3) >> 3) = sin_mag * 0.375.
+        ; Pure linear mapping: same visible scroll speed at the viewport edges
+        ; as near the centre.
+        lda cb_psin_mag
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #3
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        ; (MULTOUT, MULTOUT+1) = sin_mag * 3 (max 765, fits in 10 bits).
+        ; >> 3 = (high << 5) | (low >> 3) for a 16-bit value -> single byte.
+        lda MULTOUT+1
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta cvt_offset
+        lda MULTOUT
+        lsr
+        lsr
+        lsr
+        ora cvt_offset
+        sta cvt_offset
+
+        bit cb_psin_sgn
+        bmi _cvt_pitch_neg
+        clc
+        lda #COBRA_CY
+        adc cvt_offset
+        bra _cvt_store_cy
+_cvt_pitch_neg:
+        sec
+        lda #COBRA_CY
+        sbc cvt_offset
+_cvt_store_cy:
+        sta effective_cy
+
+        ; --- Render-gate: is the target visible at all this frame? ----------
+        ; Two off-screen conditions:
+        ;   (a) cb_pcos_sgn negative -> camera is pitched > 90 deg away from
+        ;       forward, so the target sits behind the camera. Skip render.
+        ;   (b) sin_mag > COBRA_VIS_MAG_MAX -> the projected centre is outside
+        ;       the viewport's top or bottom. The 8-bit add/sub above wraps in
+        ;       this regime, which would falsely "teleport" the cobra back into
+        ;       view. We detect the would-be wrap up-front and skip the frame.
+        ; Both are gateable by setting cobra_off_screen and bailing out in
+        ; draw_cobra_at.
+        lda #0
+        sta cobra_off_screen
+        bit cb_pcos_sgn
+        bmi _cvt_hide
+        lda cobra_visible_gate
+        bne _cvt_was_visible
+        lda cb_pcos_mag
+        cmp #COBRA_FRONT_ENTER_MAG_MIN
+        bcc _cvt_off
+        bra _cvt_front_ok
+_cvt_was_visible:
+        lda cb_pcos_mag
+        cmp #COBRA_FRONT_EXIT_MAG_MIN
+        bcc _cvt_off
+_cvt_front_ok:
+        lda cb_psin_mag
+        cmp #COBRA_VIS_MAG_MAX
+        bcc _cvt_mark_visible           ; mag <= MAX-1 -> visible
+        beq _cvt_mark_visible           ; mag == MAX is the viewport edge
+_cvt_off:
+        lda #1
+        sta cobra_off_screen
+        lda #0
+        sta cobra_visible_gate
+        bra _cvt_target_cy_world
+_cvt_hide:
+        lda #1
+        sta cobra_off_screen
+        lda #0
+        sta cobra_visible_gate
+        bra _cvt_target_cy_world
+
+_cvt_mark_visible:
+        lda #1
+        sta cobra_visible_gate
+        lda #0
+        sta cobra_off_screen
+
+_cvt_target_cy_world:
+
+        ; --- Camera-pitch -> cobra world-Y offset (for the hit test) -------
+        ; target_cy_world = sin(view_pitch) * cb_zdist / 256 (16-bit unsigned
+        ; magnitude). Reuse cb_psin_sgn for the sign (only magnitude matters
+        ; for the bounding-sphere comparison, but we record the sign too in
+        ; case future code needs the directed offset).
+        lda cb_zdist
+        sta MULTINA
+        lda cb_zdist+1
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda cb_psin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda MULTOUT+1
+        sta target_cy_world_lo
+        lda MULTOUT+2
+        sta target_cy_world_hi
+        lda cb_psin_sgn
+        sta target_cy_world_sgn
         rts
 
 
@@ -624,6 +988,12 @@ compute_view_trig:
 ; globals are valid.
 ;---------------------------------------------------------------------------------------
 draw_cobra_at:
+        ; Render-gate: skip the whole pipeline if compute_view_trig flagged the
+        ; cobra as off-screen this frame (camera pitched too far / target behind).
+        lda cobra_off_screen
+        beq _dca_render_on
+        rts
+_dca_render_on:
         jsr compute_face_visibility
 
         ; --- rotate + project all 28 vertices ---
@@ -779,7 +1149,7 @@ _dc_v2_xok:
         bra _dc_col_done
 _dc_normal_col:
 .endif
-        lda #COBRA_COLOR
+        lda cb_color
 .if COBRA_DEBUG_DETAIL_EDGES_WHITE != 0
 _dc_col_done:
 .endif
@@ -819,10 +1189,62 @@ SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop
 ; 108). Fits inside viewport with margin.
 COBRA_Z_MIN     = 250                   ; close-pass distance: ship fills viewport
 COBRA_Z_MAX     = 5000                  ; spawn far enough to start as a tiny dot
-COBRA_VP_TOP    = 24                    ; viewport bounds for edge clipping
+COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
 COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0
 COBRA_VP_RIGHT_LO = 64
+
+
+; Pulse laser: SPACE held + cooldown == 0 fires both laser lines for a couple of
+; frames. The hit test follows Elite's HITCH: a shot connects when the line of
+; fire passes through the cobra's bounding sphere -- i.e. when the cobra's
+; apparent (x_lo, y_lo) in camera-frame coords satisfies
+; (x_lo^2 + y_lo^2) <= COBRA_TGT_AREA, with x_hi and y_hi both zero. The target
+; area constant lives in the cobra's blueprint at offset +1..+2 ($41 $23 -> 9025
+; -> bounding radius ~95). Cobra has cb_hp shots before the death flash renders
+; it red for DEATH_FLASH_FRAMES, then respawns at COBRA_Z_MAX with full HP.
+COBRA_TGT_AREA_LO  = $41
+COBRA_TGT_AREA_HI  = $23
+COBRA_HP_MAX       = 8
+FIRE_COOLDOWN      = 8
+FIRE_FLASH_FRAMES  = 2
+DEATH_FLASH_FRAMES = 6
+LASER_COLOR        = $02                ; red
+COBRA_DEATH_COLOR  = $02                ; red, used while HP-flash is active
+
+; Laser endpoints. Bottom corners of the viewport up to the crosshair centre.
+LASER_L_X       = 0
+LASER_R_X       = 319
+LASER_BOTTOM_Y  = COBRA_VP_BOT - 1      ; just inside the viewport
+LASER_TIP_X     = COBRA_CX
+LASER_TIP_Y     = COBRA_CY
+
+
+; Pitch is integrated through a 16-bit fractional accumulator (cb_pangle is the
+; high byte, cb_pangle_lo is the low byte). cb_pitch_rate is *also* 16-bit
+; (cb_pitch_rate low + cb_pitch_rate_hi), and gets added to the full accumulator
+; each frame -- so the per-frame angular step is always smooth, and tap-vs-hold
+; gives a real ramp instead of the binary on/off you get with a single-step-cap
+; rate.
+;
+; PITCH_RATE_MAX picks the top angular velocity at full ramp:
+;   max_angles_per_sec = MAX/256 * 50fps = MAX * 0.195
+;   max_pixels_per_frame ~= MAX/41
+; INC is the per-tap acceleration/deceleration step, including the first tap
+; from rest. That keeps startup easing symmetrical with the nice gradual
+; slowdown from opposite-direction input.
+; MAX/INC are deliberately modest so both visible and off-screen pitch motion
+; stays gradual. Halving INC/MAX halves the step-1 pitch speed and the held-key
+; top speed together.
+PITCH_RATE_MAX       = 3280
+PITCH_RATE_MIN       = -3280
+PITCH_RATE_INC       = 128
+; Deadzone: when |cb_pitch_rate| < this, snap to 0 before integrating into the
+; pitch accumulator. Without it, decelerating with the opposite key can leave a
+; tiny residual rate (the stars' /256 shift rounds it to 0 so they look stopped,
+; but the cobra's fractional accumulator keeps advancing and the target slides).
+; Keep this equal to INC so the first pitch step survives the snap-to-zero test.
+PITCH_RATE_DEADZONE  = 128
 
 
 ; Throttle tick divider: A/Z keys nudge speed once every SPEED_TICK_DIV frames
@@ -839,8 +1261,20 @@ animate_cobra:
         sta player_speed
         sta cb_roll_rate
         sta cb_pitch_rate
+        sta cb_pitch_rate_hi
         sta ac_speed_tick
+        sta ac_kbd_row7
         sta cb_visible_page
+        sta cobra_visible_gate
+        sta cb_pangle_lo
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta cb_death_flash
+
+        lda #COBRA_HP_MAX
+        sta cb_hp
+        lda #COBRA_COLOR
+        sta cb_color
 
         lda #`CHAR_DATA_ALT
         sta bitmap_draw_bank
@@ -866,6 +1300,15 @@ _ac_loop:
         sta $DC00
         lda $DC01                       ; cleared bits = pressed columns
         sta ac_kbd_row1
+
+        ; -------- Matrix scan for SPACE / RUN-STOP (row 7) --------
+        ; SPACE = col 4, RUN/STOP = col 7. Cleared bits = pressed.
+        lda #$7F                        ; %01111111 -- select row 7
+        sta $DC00
+        lda $DC01
+        sta ac_kbd_row7
+        and #$80                        ; bit 7 = STOP column
+        beq _ac_done                    ; STOP held -> exit cockpit
 
         inc ac_speed_tick
         lda ac_speed_tick
@@ -895,9 +1338,61 @@ _ac_check_z:
         sta player_speed
 _ac_after_throttle:
 
+        ; -------- Pulse-laser cooldowns + death flash bookkeeping --------
+        lda cb_fire_cd
+        beq _ac_tick_flash
+        dec cb_fire_cd
+_ac_tick_flash:
+        lda cb_fire_flash
+        beq _ac_tick_death
+        dec cb_fire_flash
+_ac_tick_death:
+        ; Death flash: render in red for DEATH_FLASH_FRAMES frames, then respawn
+        ; the cobra fresh on the transition to zero. While flashing we skip the
+        ; fire detection and the speed advance so the carcass freezes in place.
+        lda cb_death_flash
+        beq _ac_check_fire
+        dec cb_death_flash
+        bne _ac_drain                   ; still flashing -- skip fire/speed
+        ; Just transitioned 1 -> 0: respawn the cobra fresh.
+        lda #<COBRA_Z_MAX
+        sta cb_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_zdist+1
+        lda #COBRA_HP_MAX
+        sta cb_hp
+        bra _ac_drain                   ; no fire on the same frame as respawn
+
+_ac_check_fire:
+        ; SPACE held + cooldown ready -> fire one shot.
+        lda ac_kbd_row7
+        and #$10                        ; col 4 = SPACE
+        bne _ac_drain                   ; SPACE not held
+        lda cb_fire_cd
+        bne _ac_drain                   ; still cooling
+
+        ; Arm cooldown + visible-flash.
+        lda #FIRE_COOLDOWN
+        sta cb_fire_cd
+        lda #FIRE_FLASH_FRAMES
+        sta cb_fire_flash
+
+        ; Hit if the line of fire passes through the cobra's bounding sphere.
+        ; check_laser_hit returns C set when the cobra's projected centre is
+        ; within sqrt(COBRA_TGT_AREA) world-units of the crosshair.
+        jsr check_laser_hit
+        bcc _ac_drain                   ; missed -> drop into key drain
+
+_ac_fire_hit:
+        dec cb_hp
+        bne _ac_drain
+        ; HP just hit zero -- start the death flash.
+        lda #DEATH_FLASH_FRAMES
+        sta cb_death_flash
+
         ; -------- $D610 buffer for the other keys --------
-        ; A/Z events from the buffer are ignored -- we already handled those
-        ; via matrix scan above. Anything else (S/X/,/./SPACE) gets dispatched.
+        ; A/Z and SPACE/STOP events from the buffer are ignored -- those live on
+        ; the matrix-scan path above. Everything else (S/X/,/.) gets dispatched.
 _ac_drain:
         lda $D610
         beq _ac_render
@@ -921,8 +1416,9 @@ _ac_drain:
         cmp #$DA                        ; PETSCII 'Z'
         beq _ac_drain
 
+        ; Drain SPACE without acting -- matrix scan owns it now (fire key).
         cmp #' '
-        beq _ac_done
+        beq _ac_drain
 
         cmp #','
         beq _ac_yaw_left
@@ -957,23 +1453,78 @@ _ac_yaw_right:                          ; roll right
         sta cb_roll_rate
         jmp _ac_render
 _ac_pitch_up:
-        lda cb_pitch_rate
-        cmp #RATE_MIN
-        beq _ac_render
+        ; rate -= INC (16-bit signed). First tap uses the same step as the rest
+        ; of the ramp so pitch starts as gradually as it stops.
         sec
-        sbc #1
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_INC
         sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        ; Clamp to MIN: if (rate - MIN) < 0, rate < MIN -> reset to MIN.
+        sec
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_MIN
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_MIN
+        bpl _ac_pitch_up_done
+        lda #<PITCH_RATE_MIN
+        sta cb_pitch_rate
+        lda #>PITCH_RATE_MIN
+        sta cb_pitch_rate_hi
+_ac_pitch_up_done:
         jmp _ac_render
 _ac_pitch_dn:
-        lda cb_pitch_rate
-        cmp #RATE_MAX
-        beq _ac_render
+        ; rate += INC (16-bit signed). First tap uses the same step as the rest
+        ; of the ramp so pitch starts as gradually as it stops.
         clc
-        adc #1
+        lda cb_pitch_rate
+        adc #<PITCH_RATE_INC
         sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        adc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        ; Clamp to MAX: if (MAX - rate) < 0, rate > MAX -> reset to MAX.
+        sec
+        lda #<PITCH_RATE_MAX
+        sbc cb_pitch_rate
+        lda #>PITCH_RATE_MAX
+        sbc cb_pitch_rate_hi
+        bpl _ac_pitch_dn_done
+        lda #<PITCH_RATE_MAX
+        sta cb_pitch_rate
+        lda #>PITCH_RATE_MAX
+        sta cb_pitch_rate_hi
+_ac_pitch_dn_done:
         jmp _ac_render
 
 _ac_render:
+        ; Pitch deadzone: if |cb_pitch_rate| < PITCH_RATE_DEADZONE, snap to 0.
+        ; Stops the cobra drifting from a tiny residual rate that the stars'
+        ; coarser scaling already rounds away to 0.
+        ; Range check: rate >= DEADZONE OR rate <= -DEADZONE -> outside, keep.
+        sec
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_DEADZONE
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_DEADZONE
+        bpl _ac_pitch_dz_done           ; rate >= DEADZONE
+        clc
+        lda cb_pitch_rate
+        adc #<PITCH_RATE_DEADZONE
+        sta cb_tmp
+        lda cb_pitch_rate_hi
+        adc #>PITCH_RATE_DEADZONE
+        bmi _ac_pitch_dz_done           ; rate <= -DEADZONE
+        ora cb_tmp
+        beq _ac_pitch_dz_done           ; rate == -DEADZONE
+        ; Inside (-DEADZONE, +DEADZONE): snap to 0.
+        lda #0
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+_ac_pitch_dz_done:
+
         ; Advance angles by their per-frame rates. cb_angle/pangle are 8-bit so
         ; the natural 256-wrap gives us 4x finer rate granularity than the
         ; 32-entry SNE table -- signed_sin divides by 4 on lookup. Rate $FC (-4)
@@ -983,12 +1534,32 @@ _ac_render:
         adc cb_roll_rate
         sta cb_angle
 
+        ; 16-bit pitch integration: (cb_pangle, cb_pangle_lo) += cb_pitch_rate.
+        ; cb_pitch_rate is stored as native 16-bit signed (low + high), so the
+        ; add is a straightforward two-byte sequence with no sign extension
+        ; needed. smooth_signed_sin_16 uses cb_pangle_lo for sub-frame sin
+        ; precision, so on-screen translation stays smooth at any rate.
         clc
-        lda cb_pangle
-        adc cb_pitch_rate
+        lda cb_pitch_rate
+        adc cb_pangle_lo
+        sta cb_pangle_lo
+        lda cb_pitch_rate_hi
+        adc cb_pangle
         sta cb_pangle
 
+        ; Pick the cobra's draw colour: red while the death flash is active,
+        ; light green otherwise. Skip the z-advance during the flash so the
+        ; carcass freezes in place until respawn.
+        lda cb_death_flash
+        beq _ac_alive
+        lda #COBRA_DEATH_COLOR
+        sta cb_color
+        bra _ac_after_speed
+_ac_alive:
+        lda #COBRA_COLOR
+        sta cb_color
         jsr apply_speed_to_cobra        ; ship_z -= player_speed; respawn far if past
+_ac_after_speed:
         jsr compute_view_trig           ; trig snapshot for the ship's rotation matrix
         jsr cockpit_select_back_buffer
 
@@ -998,12 +1569,105 @@ _ac_render:
 .endif
         jsr update_and_plot_stars       ; star field first
         jsr draw_cobra_at               ; target ship overdrawn on top
+        jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
+        jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
         jsr wait_vblank
         jsr cockpit_flip_buffers
         jmp _ac_loop
 
 _ac_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; check_laser_hit - return C=1 if the cobra's centre is inside the laser's
+; line-of-fire bounding sphere this frame, C=0 otherwise. Mirrors Elite's HITCH
+; algorithm: target_cx_hi != 0 OR target_cy_hi != 0 -> miss; else compare
+; (target_cx_lo^2 + target_cy_lo^2) vs the cobra's targetable_area constant.
+;
+; For pitch-only camera (V1), target_cx is always zero, so this reduces to
+; testing target_cy_lo^2 against COBRA_TGT_AREA. Adding camera roll/yaw later
+; composes target_cx and the full sum-of-squares form takes over naturally.
+;---------------------------------------------------------------------------------------
+check_laser_hit:
+        ; Off-axis miss: high byte of the world offset non-zero -> too far from
+        ; the line of fire to bother squaring.
+        lda target_cy_world_hi
+        bne _hit_miss
+
+        ; Square target_cy_world_lo (16-bit result in MULTOUT[0..1]).
+        lda target_cy_world_lo
+        sta MULTINA
+        sta MULTINB
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        ; Compare 16-bit (squared) vs targetable_area. High byte first.
+        lda MULTOUT+1
+        cmp #COBRA_TGT_AREA_HI
+        bcc _hit_yes
+        bne _hit_miss
+        lda MULTOUT
+        cmp #COBRA_TGT_AREA_LO
+        bcc _hit_yes
+        ; squared >= area -> miss
+_hit_miss:
+        clc
+        rts
+_hit_yes:
+        sec
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_lasers - if cb_fire_flash > 0, overlay two red laser lines from the
+; bottom corners of the viewport up to the crosshair centre. No-op otherwise.
+; Drawn after the cobra so the lasers visually cross over the ship body.
+;---------------------------------------------------------------------------------------
+draw_lasers:
+        lda cb_fire_flash
+        beq _dl_done
+
+        ; Left laser: (LASER_L_X, LASER_BOTTOM_Y) -> (LASER_TIP_X, LASER_TIP_Y)
+        lda #<LASER_L_X
+        sta line_x0
+        lda #>LASER_L_X
+        sta line_x0+1
+        lda #LASER_BOTTOM_Y
+        sta line_y0
+        lda #<LASER_TIP_X
+        sta line_x1
+        lda #>LASER_TIP_X
+        sta line_x1+1
+        lda #LASER_TIP_Y
+        sta line_y1
+        lda #LASER_COLOR
+        sta line_col
+        jsr draw_line
+
+        ; Right laser: (LASER_R_X, LASER_BOTTOM_Y) -> (LASER_TIP_X, LASER_TIP_Y)
+        lda #<LASER_R_X
+        sta line_x0
+        lda #>LASER_R_X
+        sta line_x0+1
+        lda #LASER_BOTTOM_Y
+        sta line_y0
+        lda #<LASER_TIP_X
+        sta line_x1
+        lda #>LASER_TIP_X
+        sta line_x1+1
+        lda #LASER_TIP_Y
+        sta line_y1
+        lda #LASER_COLOR
+        sta line_col
+        jsr draw_line
+_dl_done:
         rts
 
 
@@ -1223,16 +1887,46 @@ _crv_dec:
         rts
 
 
-ac_key:            .byte 0
-ac_zlo:            .byte 0
-ac_zhi:            .byte 0
-cb_roll_rate:      .byte 0
-cb_pitch_rate:     .byte 0
-ac_kbd_row1:       .byte 0
-ac_speed_tick:     .byte 0
-cb_visible_page:   .byte 0
-cb_draw_page:      .byte 1
-cdb_count:         .word 0
+ac_key:              .byte 0
+ac_zlo:              .byte 0
+ac_zhi:              .byte 0
+cb_roll_rate:        .byte 0
+; cb_pitch_rate is 16-bit signed (cb_pitch_rate = low byte, cb_pitch_rate_hi =
+; high/sign-extension byte). Wider than 8-bit so the ramp can keep climbing
+; past +-127 -- top cap is +-1024.
+cb_pitch_rate:       .byte 0
+cb_pitch_rate_hi:    .byte 0
+ac_kbd_row1:         .byte 0
+ac_kbd_row7:         .byte 0
+ac_speed_tick:       .byte 0
+; Low byte of the 16-bit pitch accumulator. cb_pangle (zero page) is the high
+; byte. Each frame the 16-bit cb_pitch_rate is added to (cb_pangle, cb_pangle_lo)
+; so cb_pangle (used by trig) ticks smoothly only when this byte overflows.
+cb_pangle_lo:        .byte 0
+cb_visible_page:     .byte 0
+cb_draw_page:        .byte 1
+cdb_count:           .word 0
+cb_fire_cd:          .byte 0
+cb_fire_flash:       .byte 0
+cb_death_flash:      .byte 0
+cb_hp:               .byte COBRA_HP_MAX
+cb_color:            .byte COBRA_COLOR
+; Camera-pitch -> cobra translation. effective_cy is the screen-space Y where
+; the cobra's centre is rendered this frame; it shifts as the player pitches
+; (sin(view_pitch) * 256 / 1 = sin_mag pixels offset from COBRA_CY).
+; target_cy_world is the same shift expressed in world units (sin*cb_zdist) and
+; drives the bounding-sphere hit test in check_laser_hit.
+effective_cy:        .byte COBRA_CY
+target_cy_world_lo:  .byte 0
+target_cy_world_hi:  .byte 0
+target_cy_world_sgn: .byte 0
+; Render-gate flag. compute_view_trig sets this when the camera is pitched far
+; enough that the cobra is either physically behind the camera (cos < 0) or its
+; projected centre falls outside the viewport top/bottom. draw_cobra_at returns
+; immediately when set, giving the proper "target out of view" feel as the
+; player pitches through 360 degrees.
+cobra_off_screen:    .byte 0
+cobra_visible_gate:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1275,6 +1969,7 @@ _cz_neg:
 
 _cz_mag: .byte 0
 _cz_sgn: .byte 0
+cvt_offset: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1369,6 +2064,7 @@ DASH_RDIV       = 240                   ; x of centre/right divider
 DASH_FRAME_COL  = $0e                   ; light blue
 DASH_BAR_COL    = $0d                   ; light green
 DASH_SCAN_COL   = $0e
+COCKPIT_BORDER_COL = $07                ; yellow, matching the C64 cockpit rim
 
 ; Bars: 6 per panel, 8px spacing starting at y=146. Each bar 4px tall.
 DASH_BAR_Y0     = 146
@@ -1419,6 +2115,7 @@ _dsl_idx: .byte 0
 ; bled into the panel area.
 ;---------------------------------------------------------------------------------------
 draw_dashboard:
+        jsr draw_cockpit_border
         jsr _dd_frame
         jsr _dd_bars_left
         jsr _dd_bars_right
@@ -1542,6 +2239,19 @@ _dd_scanner:
         rts
 
 _dd_idx: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; draw_cockpit_border - draw the classic yellow rim on the current bitmap page.
+; The upper view is double-buffered and cleared every frame, so animate_cobra calls
+; this once per frame after the ship/stars have been rendered.
+;---------------------------------------------------------------------------------------
+draw_cockpit_border:
+        DD_HLINE 0, 319, 0, COCKPIT_BORDER_COL
+        DD_HLINE 0, 319, 199, COCKPIT_BORDER_COL
+        DD_VLINE 0, 0, 199, COCKPIT_BORDER_COL
+        DD_VLINE 319, 0, 199, COCKPIT_BORDER_COL
+        rts
 
 
 ; Static gauge fill levels (px width 0..56). FS/AS healthy, FU mid, CT/LT cool,

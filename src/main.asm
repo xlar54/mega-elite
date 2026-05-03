@@ -134,11 +134,15 @@ main_entry:
         ; Third screen: Cobra in cockpit. The bitmap clear happens per frame
         ; inside animate_cobra; text labels (header, prompt, gauge labels) live
         ; in screen RAM and survive that, so we render them once here.
+        lda #$00
+        sta BORDERCOL
+        lda #$00
+        sta BACKCOL
         jsr init_bitmap
         lda #$00
         jsr clear_bitmap
-        DRAWSTR cobra_header,  2,  4, $0d
-        DRAWSTR cockpit_prompt, 24,  1, $07
+        DRAWSTR cobra_header,  1, 15, $0d
+        DRAWSTR cockpit_prompt, 24,  0, $07
         jsr dashboard_setup_labels
         jsr draw_dashboard                      ; one-time bitmap render of bars/scanner
         jsr cockpit_double_buffer_setup         ; clone screen+bitmap into the hidden page
@@ -626,8 +630,8 @@ mas3_label:        .text "ELITE MAS3 100,100,100 = $", $00                ; 26
 arctan_label:      .text "ELITE ARCTAN 50/100 = $", $00                   ; 23
 anim_header:       .text "FMLTU2 + SNE -> ROTATING LINE", $00             ; 30
 anim_prompt:       .text "PRESS SPACE TO RETURN TO BASIC", $00            ; 30
-cobra_header:      .text "FORE VIEW", $00                                ;  9
-cockpit_prompt:    .text "S X PITCH  , . ROLL  A Z SPEED  SP QUIT", $00  ; 38
+cobra_header:      .text "Front View", $00                               ; 10
+cockpit_prompt:    .text "S X PITCH , . ROLL A Z SPD SP FIRE STOP", $00  ; 39
 sne_label:         .text "ELITE SNE SINE TABLE FROM LODATA.BIN", $00    ; 36
 prompt_text:       .text "PRESS SPACE TO RETURN TO BASIC", $00          ; 30
 

@@ -23,12 +23,20 @@
 
 NUM_STARS       = 64
 STAR_CX         = 160
-STAR_CY         = 78
-STAR_VIEW_TOP   = 24
+STAR_CY         = 70
+STAR_VIEW_TOP   = 16
 STAR_VIEW_BOT   = 136
 STAR_LIMIT      = 120                   ; |x_hi| or |y_hi| past this -> respawn
 STAR_Z_KILL     = 16                    ; z_hi below this -> respawn far
 STAR_Z_RESPAWN  = 144                   ; respawn z_hi at least this deep
+; Forward star scroll multiplier: dz = player_speed * STAR_SPEED_SCALE per
+; frame (and the same scale appears in the perspective Q = scale*speed/sz_hi).
+; Lower values slow down the streaming star field at high throttle.
+STAR_SPEED_SCALE = 64
+; ASR shift count for cb_pitch_rate -> per-frame star parallax shift. Higher
+; means stars shift less per pitch unit. With 16-bit cb_pitch_rate at MAX
+; 6560, ldy #8 gives ~25 px/frame at top pitch.
+STAR_PITCH_SHIFT = 8
 
 
 ;---------------------------------------------------------------------------------------
@@ -123,9 +131,9 @@ _us_loop:
         beq _us_q_zero
         bmi _us_q_neg                   ; reverse: skip expansion, do |speed| z-advance
 
-        ; Q = (speed << 6) / sz_hi
+        ; Q = (speed * STAR_SPEED_SCALE) / sz_hi
         sta MULTINA
-        lda #64
+        lda #STAR_SPEED_SCALE
         sta MULTINB
         lda #0
         sta MULTINA+1
@@ -157,7 +165,7 @@ _us_loop:
         lda stars_z_hi,x
         bne _us_q_zok                   ; sz_hi > 0, divide
         ; sz_hi == 0: avoid /0 by treating Q as max
-        lda #64
+        lda #STAR_SPEED_SCALE
         sta us_q
         jmp _us_q_done
 _us_q_zok:
@@ -191,9 +199,9 @@ _us_q_done:
         beq _us_z_done
         bmi _us_z_speed_neg
 
-        ; positive: dz = speed * 64; sz -= dz
+        ; positive: dz = speed * STAR_SPEED_SCALE; sz -= dz
         sta MULTINA
-        lda #64
+        lda #STAR_SPEED_SCALE
         sta MULTINB
         lda #0
         sta MULTINA+1
@@ -213,12 +221,12 @@ _us_q_done:
         jmp _us_z_done
 
 _us_z_speed_neg:
-        ; negative: |speed| * 64 added to sz
+        ; negative: |speed| * STAR_SPEED_SCALE added to sz
         eor #$FF
         clc
         adc #1
         sta MULTINA
-        lda #64
+        lda #STAR_SPEED_SCALE
         sta MULTINB
         lda #0
         sta MULTINA+1
@@ -433,16 +441,32 @@ _us_roll_x_pos:
 _us_after_roll:
 
         ; ============== Step 8: y_hi -= beta (linear pitch shift) ==============
-        ; beta = cb_pitch_rate (signed 8-bit). y -= beta*256 means subtract beta
-        ; from y_hi only (low byte unchanged). Skip if beta == 0.
+        ; beta is cb_pitch_rate scaled to per-frame pixel units. cb_pitch_rate
+        ; is now 16-bit signed (low byte cb_pitch_rate, high byte
+        ; cb_pitch_rate_hi) capping at +-1024; we shift the 16-bit value right
+        ; 5 times (signed) to get a per-frame pixel shift in the +-32 range,
+        ; matching the cobra's on-screen translation rate. Without scaling the
+        ; stars would zip across at 40x the cobra's apparent speed.
         ldx st_idx
+        lda cb_pitch_rate_hi
+        sta _us_pitch_scaled+1
         lda cb_pitch_rate
+        sta _us_pitch_scaled
+        ldy #STAR_PITCH_SHIFT
+_us_pitch_shift:
+        lda _us_pitch_scaled+1
+        asr                             ; signed shift, bit 7 preserved
+        sta _us_pitch_scaled+1
+        ror _us_pitch_scaled            ; carry from asr feeds into lo bit 7
+        dey
+        bne _us_pitch_shift
+        lda _us_pitch_scaled            ; 8-bit signed result
         beq _us_after_pitch
         bmi _us_pitch_neg
 
         sec
         lda stars_sy_hi,x
-        sbc cb_pitch_rate
+        sbc _us_pitch_scaled
         sta stars_sy_hi,x
         jmp _us_after_pitch
 
@@ -574,6 +598,7 @@ us_q:           .byte 0
 us_abs:         .byte 0
 us_num_lo:      .byte 0
 us_num_hi:      .byte 0
+_us_pitch_scaled: .word 0
 
 ; 16-bit signed (sx, sy) and 16-bit unsigned sz, plus colour.
 stars_sx_lo:    .fill NUM_STARS, 0
