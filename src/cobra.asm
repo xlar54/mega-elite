@@ -831,11 +831,15 @@ _sas_no_overflow:
 
 ;---------------------------------------------------------------------------------------
 ; rotate_pos_pair_inplace - small-angle rotation of two 16-bit signed-magnitude
-; axes by an 8-bit signed angle (theta). Linearized rotation, matching Elite's
-; MVS4 convention (y = y - beta*z, z = z + beta*y for pitch):
+; axes by an 8-bit signed angle (theta). Linearized rotation:
 ;
-;   new_a = a - b * theta / 256
-;   new_b = b + a * theta / 256
+;   new_a = a + b * theta / 256
+;   new_b = b - a * theta / 256
+;
+; (Elite's MVS4 documents the sign flipped from this -- y = y - beta*z,
+; z = z + beta*y -- but Elite's BETA has opposite sign convention from our
+; cb_pitch_rate. With our keyboard mapping, this formula gives the correct
+; visual: S/X tilt the world such that pitch-up makes ships drop on screen.)
 ;
 ; Used to rotate ship positions by the player's per-frame alpha (roll) and
 ; beta (pitch). Reads/writes through ZP pointers so it can target any pair
@@ -847,7 +851,7 @@ _sas_no_overflow:
 ; Outputs: pos_a_ptr's and pos_b_ptr's bytes mutated in place.
 ;---------------------------------------------------------------------------------------
 rotate_pos_pair_inplace:
-        ; --- delta_a = -b * theta / 256 (16-bit signed-mag, sign flipped) ---
+        ; --- delta_a = +b * theta / 256 (16-bit signed-mag) ---
         ldy #0
         lda (pos_b_ptr),y
         sta MULTINA
@@ -870,11 +874,10 @@ rotate_pos_pair_inplace:
         ldy #2
         lda (pos_b_ptr),y
         eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus on delta_a
         and #$80
         sta _rp_delta_a_sgn
 
-        ; --- delta_b = +a * theta / 256 (16-bit signed-mag) ---
+        ; --- delta_b = -a * theta / 256 (16-bit signed-mag, sign flipped) ---
         ldy #0
         lda (pos_a_ptr),y
         sta MULTINA
@@ -897,6 +900,7 @@ rotate_pos_pair_inplace:
         ldy #2
         lda (pos_a_ptr),y
         eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus on delta_b
         and #$80
         sta _rp_delta_b_sgn
 
@@ -1095,10 +1099,11 @@ rotate_8bit_pair:
         lda rot8_a_sgn
         sta _r8_a_sgn_orig
 
-        ; delta_a = -b * theta / 256, sign = b_sgn ^ theta_sgn ^ #$80
-        ; (Elite MVS4 convention: y' = y - beta*z, z' = z + beta*y. We use
-        ; new_a = a - b*theta, new_b = b + a*theta -- so delta_a is negated
-        ; and delta_b is positive.)
+        ; delta_a = +b * theta / 256, sign = b_sgn ^ theta_sgn
+        ; (Sign convention matches our cb_pitch_rate / cb_roll_rate keyboard
+        ; mapping: S/X and ,/. produce visually correct rotation. See the
+        ; longer note in rotate_pos_pair_inplace for why this differs from
+        ; Elite MVS4's textual formulas.)
         lda rot8_b_mag
         sta em_Q
         lda rot_theta_mag
@@ -1106,11 +1111,10 @@ rotate_8bit_pair:
         sta _r8_delta_a_mag
         lda rot8_b_sgn
         eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus on delta_a
         and #$80
         sta _r8_delta_a_sgn
 
-        ; delta_b = +a * theta / 256, sign = a_sgn ^ theta_sgn
+        ; delta_b = -a * theta / 256, sign = a_sgn ^ theta_sgn ^ #$80
         lda _r8_a_mag_orig
         sta em_Q
         lda rot_theta_mag
@@ -1118,6 +1122,7 @@ rotate_8bit_pair:
         sta _r8_delta_b_mag
         lda _r8_a_sgn_orig
         eor rot_theta_sgn
+        eor #$80                        ; flip for the leading minus on delta_b
         and #$80
         sta _r8_delta_b_sgn
 
