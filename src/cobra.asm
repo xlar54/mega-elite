@@ -2337,23 +2337,33 @@ animate_cobra:
         lda #>COBRA_B_INIT_Z
         sta cb_b_zdist+1
 
-        ; Per-ship orientation matrices (Elite-style nosev/roofv/sidev).
-        ; A faces the player (yaw 0). B is rotated ~45deg (yaw 32 of 256 = pi/4)
-        ; so it visibly differs from A while still presenting most of the front
-        ; silhouette. set_orientation_from_yaw fills the 12-byte block at
-        ; cur_orient_ptr with vectors for a pure yaw rotation.
+        ; Per-ship yaw + rotation rate. cb_*_yaw_angle accumulates each frame
+        ; by cb_*_yaw_rate; the orientation matrix is rebuilt fresh from the
+        ; current angle every frame in _ac_render. A holds still (rate 0); B
+        ; spins slowly (rate 1 = ~5 sec/revolution at 50 fps) to demonstrate
+        ; per-ship rotation.
+        lda #0
+        sta cb_a_yaw_angle
+        sta cb_a_yaw_rate
+        lda #32
+        sta cb_b_yaw_angle              ; B starts ~45deg
+        lda #1
+        sta cb_b_yaw_rate
+
+        ; Seed orientation matrices once so anything before _ac_loop sees a
+        ; valid set. _ac_render rebuilds them every frame from the angles.
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
         sta cur_orient_ptr+1
-        lda #0
+        lda cb_a_yaw_angle
         jsr set_orientation_from_yaw
 
         lda #<cb_b_nosev
         sta cur_orient_ptr
         lda #>cb_b_nosev
         sta cur_orient_ptr+1
-        lda #32
+        lda cb_b_yaw_angle
         jsr set_orientation_from_yaw
 
         ; Per-ship forward speed. Cobra A is stationary (the player chases it,
@@ -2625,6 +2635,32 @@ _ac_pitch_dz_done:
 
         jsr compute_view_trig           ; trig snapshot shared by motion, stars + both cobras
         jsr compute_motion_delta        ; world delta for current nose direction
+
+        ; Tick each cobra's yaw angle by its rotation rate and rebuild its
+        ; orientation matrix. Doing this BEFORE apply_speed_to_cobra* means
+        ; the ship's per-frame velocity uses the new orientation (a turning
+        ; ship's nose is current). 8-bit signed wrap handles both directions.
+        clc
+        lda cb_a_yaw_angle
+        adc cb_a_yaw_rate
+        sta cb_a_yaw_angle
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda cb_a_yaw_angle
+        jsr set_orientation_from_yaw
+
+        clc
+        lda cb_b_yaw_angle
+        adc cb_b_yaw_rate
+        sta cb_b_yaw_angle
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        lda cb_b_yaw_angle
+        jsr set_orientation_from_yaw
 
         ; Advance per-ship positions. A freezes during its death flash; B is
         ; independent and keeps moving with throttle.
@@ -3496,6 +3532,16 @@ cb_b_sidev:          .fill 4, 0
 ; motion along its own facing. See compute_ship_velocity.
 cb_a_speed:          .byte 0
 cb_b_speed:          .byte 0
+
+; Per-ship yaw angle + per-frame rotation rate. Each frame the angle ticks
+; by the rate (8-bit wrap = full circle every 256 frames at rate 1) and the
+; ship's orientation matrix is rebuilt from the new angle. Lets each cobra
+; spin independently of the others -- our small step toward Elite's MVS4
+; per-frame ship rotation. Rate is signed (bit 7 = clockwise).
+cb_a_yaw_angle:      .byte 0
+cb_a_yaw_rate:       .byte 0
+cb_b_yaw_angle:      .byte 0
+cb_b_yaw_rate:       .byte 0
 
 ; Per-ship camera-space position high bytes + signs, snapshotted right after
 ; each compute_target_camera_position call in _ac_render. The radar reads
