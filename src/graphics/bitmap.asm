@@ -210,8 +210,30 @@ plot_x:     .word 0
 plot_y:     .byte 0
 plot_col:   .byte 0
 bitmap_draw_bank: .byte `CHAR_DATA
+plot_clip_enabled: .byte 0
+plot_clip_top:     .byte 0
+plot_clip_bot:     .byte 255
+plot_clip_right_hi: .byte 1
+plot_clip_right_lo: .byte 64
 
 plot_pixel:
+        lda plot_clip_enabled
+        beq _pp_no_clip
+        lda plot_y
+        cmp plot_clip_top
+        bcc _pp_skip
+        cmp plot_clip_bot
+        bcs _pp_skip
+        lda plot_x+1
+        bmi _pp_skip                    ; signed-negative x
+        cmp plot_clip_right_hi
+        bcc _pp_no_clip
+        bne _pp_skip
+        lda plot_x
+        cmp plot_clip_right_lo
+        bcs _pp_skip
+
+_pp_no_clip:
         ; char_col = x / 8
         lda plot_x
         sta _pp_char_col
@@ -310,6 +332,9 @@ _pp_add_col:
         lda plot_col
         sta [PTR],z
         
+        rts
+
+_pp_skip:
         rts
 
 _pp_char_col:   .word 0

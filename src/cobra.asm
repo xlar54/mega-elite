@@ -5,12 +5,11 @@
 ; -- 20-byte header + 28 vertices + 38 edges + 13 faces) and renders it as a
 ; rotating wireframe.
 ;
-; Pipeline (per frame, given a yaw angle):
-;   1. Look up sin/cos for the angle (full 0..2pi via SNE[0..31] + sign flip).
-;   2. compute_face_visibility:  for each of 13 faces, rotate the normal by yaw
-;      and keep only the rotated z-sign. Negative z = normal points toward camera
-;      = face is visible. Store as face_visible[i] in {0, 1}.
-;   3. For each of 28 vertices: rotate_vertex_yaw, then project_rotated to screen.
+; Pipeline (per frame, per target ship):
+;   1. Look up camera pitch/roll trig once, and per-ship yaw trig per target.
+;   2. compute_face_visibility: rotate each face normal into camera space and
+;      cull it by normal dot target-centre.
+;   3. For each of 28 vertices: rotate_vertex_combined, then project_rotated.
 ;   4. For each of 38 edges: skip unless at least one of its two adjacent faces
 ;      is visible. Otherwise draw_line between the projected endpoints.
 ;
@@ -26,11 +25,11 @@ cb_wz         = $AC                     ; world_z = Z_DIST + signed rz (2 bytes)
 cb_sign       = $AE                     ; sign byte from current vertex/face
 cb_idx        = $AF                     ; loop counter
 
-cb_sin_mag    = $B0                     ; sin(yaw): 0..255 magnitude
-cb_sin_sgn    = $B1                     ; sin(yaw): 0 or $80 sign byte
+cb_sin_mag    = $B0                     ; sin(camera roll): 0..255 magnitude
+cb_sin_sgn    = $B1                     ; sin(camera roll): 0 or $80 sign byte
 cb_cos_mag    = $B2
 cb_cos_sgn    = $B3
-cb_angle      = $B4                     ; yaw angle, 0..63 covers 0..2pi
+cb_angle      = $B4                     ; camera roll angle, 0..255 = 0..2pi
 
 ; Pitch trig + the four pitch/yaw composite products that the rotate matrix
 ; needs. Composites get computed once per frame (precompute_composites) and
@@ -50,7 +49,7 @@ cb_cp_sy_sgn  = $CA
 cb_cp_cy_mag  = $CB                     ; cos_p * cos_y / 256
 cb_cp_cy_sgn  = $CC
 
-cb_zdist      = $CD                     ; current z-distance (16-bit, animated)
+cb_zdist      = $CD                     ; Cobra A world-relative z (16-bit)
 cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
@@ -86,16 +85,10 @@ COBRA_NUM_VERTS = 28
 COBRA_NUM_EDGES = 38
 COBRA_NUM_FACES = 13
 
-; Pitch-to-screen mapping = sin_mag * 3 / 8 = 0.375x. Keep this strictly
-; linear so the target scrolls at the same speed near the cockpit edges as it
-; does near the centre.
-COBRA_VIS_MAG_MAX = 255
-
-; Pitch visibility hysteresis. Hide the cobra before the pitch horizon, then
-; let it re-enter only after the nose has come farther back around. Higher
-; values make the ship spend longer off-camera during a pitch flip.
-COBRA_FRONT_ENTER_MAG_MIN = 192
-COBRA_FRONT_EXIT_MAG_MIN  = 192
+; Camera near plane. We do not clip wireframe edges against the near plane yet,
+; so skip the target while its centre is too close to z=0 for safe perspective
+; divides. Normal viewport clipping handles top/bottom/side visibility.
+COBRA_NEAR_Z    = 32
 
 ; Diagnostic: leave the bitmap viewport uncleared between frames. This should
 ; make any successfully plotted ship pixels accumulate/trail on screen.
@@ -456,17 +449,144 @@ precompute_composites:
 
 
 ;---------------------------------------------------------------------------------------
-; rotate_vertex_combined - apply pitch-then-yaw to the 4-byte mag/sgn vertex
-; prefix at (cb_vptr). The composed rotation matrix gives:
+; set_yaw_trig - take an 8-bit yaw angle (0..255 = 0..2pi) in A and populate
+; yaw_sin_mag/sgn, yaw_cos_mag/sgn. Used per-ship before draw_cobra_at so the
+; ship's world-frame yaw is in scope for yaw_xz_inplace.
+;---------------------------------------------------------------------------------------
+set_yaw_trig:
+        pha
+        jsr smooth_signed_sin
+        sta yaw_sin_mag
+        stx yaw_sin_sgn
+        pla
+        clc
+        adc #64                         ; cos(t) = sin(t + pi/2)
+        jsr smooth_signed_sin
+        sta yaw_cos_mag
+        stx yaw_cos_sgn
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; yaw_xz_inplace - rotate the (x, z) components of a sign-magnitude vector by
+; the active ship yaw angle (yaw_sin/yaw_cos). Y is unaffected.
 ;
-;   v''_x =  vx*cy + vy*(sp*sy) + vz*(cp*sy)
-;   v''_y =          vy*cp      - vz*sp
-;   v''_z = -vx*sy + vy*(sp*cy) + vz*(cp*cy)
+; Inputs:  rv_xmag, rv_zmag                       (|vx|, |vz| pre-yaw)
+;          cb_sign bit7 = sgn_x, bit6 = sgn_y, bit5 = sgn_z
+;          yaw_sin_mag/sgn, yaw_cos_mag/sgn         (set per ship via set_yaw_trig)
+;
+; Outputs: rv_xmag, rv_zmag                       (|vx'|, |vz'| post-yaw)
+;          cb_sign bit7, bit5 updated; bit6 (sgn_y) preserved; low bits clobbered
+;
+; Math:
+;   v_x' =  vx*cos_y + vz*sin_y
+;   v_z' = -vx*sin_y + vz*cos_y
+;---------------------------------------------------------------------------------------
+yaw_xz_inplace:
+        ; Stash the original |vx| -- computing |vz'| later still needs it.
+        lda rv_xmag
+        sta _yv_xin
+
+        ; --- |vx'| = signed_sum(vx*cy, vz*sy) ---
+        lda yaw_cos_mag                 ; p1 = vx * cos_y
+        sta em_Q
+        lda _yv_xin
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda cb_sign                     ; sgn_x in bit 7
+        eor yaw_cos_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda yaw_sin_mag                 ; p2 = vz * sin_y
+        sta em_Q
+        lda rv_zmag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign                     ; sgn_z bit 5 -> bit 7
+        and #$20
+        asl
+        asl
+        eor yaw_sin_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta _yv_xnew
+        stx _yv_xnew_sgn
+
+        ; --- |vz'| = signed_sum(-vx*sy, vz*cy) ---
+        lda yaw_sin_mag                 ; p3 = -vx * sin_y
+        sta em_Q
+        lda _yv_xin
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda cb_sign                     ; sgn_x bit 7
+        eor yaw_sin_sgn
+        eor #$80                        ; flip for the leading minus
+        and #$80
+        sta sa_a_sgn
+
+        lda yaw_cos_mag                 ; p4 = vz * cos_y
+        sta em_Q
+        lda rv_zmag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign                     ; sgn_z bit 5 -> bit 7
+        and #$20
+        asl
+        asl
+        eor yaw_cos_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta rv_zmag                    ; new |vz'| in place
+        stx _yv_znew_sgn
+
+        ; Copy yawed |vx'| into rv_xmag (overwriting the original).
+        lda _yv_xnew
+        sta rv_xmag
+
+        ; Repack cb_sign: bit7 = new sgn_x, bit6 = old sgn_y, bit5 = new sgn_z.
+        lda cb_sign
+        and #$40                        ; preserve sgn_y only
+        sta _yv_tmp_sgn
+
+        lda _yv_xnew_sgn
+        and #$80                        ; bit 7 = new sgn_x
+        ora _yv_tmp_sgn
+        sta _yv_tmp_sgn
+
+        lda _yv_znew_sgn
+        and #$80
+        lsr
+        lsr                             ; bit 7 -> bit 5 = new sgn_z
+        ora _yv_tmp_sgn
+
+        sta cb_sign
+        rts
+
+_yv_xin:       .byte 0
+_yv_xnew:      .byte 0
+_yv_xnew_sgn:  .byte 0
+_yv_znew_sgn:  .byte 0
+_yv_tmp_sgn:   .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; rotate_vertex_combined - apply ship yaw, then rotate the ship into cockpit
+; camera space: roll first, then pitch in cockpit vertical. With this convention
+; a target straight ahead still moves up/down when pitching after a 90-degree
+; roll, matching the cockpit/starfield behaviour.
+;
+;   v''_x =  vx*cr      - vy*sr
+;   v''_y =  vx*(cp*sr) + vy*(cp*cr) - vz*sp
+;   v''_z =  vx*(sp*sr) + vy*(sp*cr) + vz*cp
 ;
 ; All eight scalar multiplies use sign-magnitude FMLTU; signs are XORed bit 7s
 ; with the appropriate vertex axis sign (extracted from cb_sign byte: bit7=sgn_x,
-; bit6=sgn_y, bit5=sgn_z). Three signed_add calls sum the three terms for x, two
-; for y, three for z.
+; bit6=sgn_y, bit5=sgn_z). One signed_add sums x, two sum y, and two sum z.
 ;
 ; Inputs (globals): cb_vptr, cb_sin_*, cb_cos_*, cb_psin_*, cb_pcos_*, plus the
 ;                   four composites cb_*p*y_*. Caller must have called
@@ -476,25 +596,28 @@ precompute_composites:
 rotate_vertex_combined:
         ldy #0
         lda (cb_vptr),y
-        sta _rv_xmag
+        sta rv_xmag
         iny
         lda (cb_vptr),y
-        sta _rv_ymag
+        sta rv_ymag
         iny
         lda (cb_vptr),y
-        sta _rv_zmag
+        sta rv_zmag
         iny
         lda (cb_vptr),y
         sta cb_sign
 
-        ; ============== v''_x = vx*cr - vy*(cp*sr) + vz*(sp*sr) ==============
-        ; (cb_sin/cos now mean roll. cb_*p_*y composites still hold the same
-        ; 4-way pitch x roll-trig products -- precompute_composites is unchanged.)
+        ; Apply the ship's world-frame yaw to (x, z) before the camera
+        ; roll+pitch transform. y is preserved.
+rotate_loaded_vector_combined:
+        jsr yaw_xz_inplace
+
+        ; ============== v''_x = vx*cr - vy*sr ================================
 
         ; p1 = vx * cos_r
         lda cb_cos_mag
         sta em_Q
-        lda _rv_xmag
+        lda rv_xmag
         jsr elite_fmltu
         sta sa_a_mag
         lda cb_sign                     ; sgn_x in bit 7
@@ -502,35 +625,17 @@ rotate_vertex_combined:
         and #$80
         sta sa_a_sgn
 
-        ; p2 = -vy * (cp*sr)
-        lda cb_cp_sy_mag                ; (legacy name; now cp*sin_roll)
+        ; p2 = -vy * sin_r
+        lda cb_sin_mag
         sta em_Q
-        lda _rv_ymag
+        lda rv_ymag
         jsr elite_fmltu
         sta sa_b_mag
         lda cb_sign                     ; sgn_y in bit 6 -> shift to bit 7
         and #$40
         asl
-        eor cb_cp_sy_sgn
+        eor cb_sin_sgn
         eor #$80                        ; flip for the leading minus
-        and #$80
-        sta sa_b_sgn
-
-        jsr signed_add
-        sta sa_a_mag
-        stx sa_a_sgn
-
-        ; p3 = vz * (sp*sr)
-        lda cb_sp_sy_mag                ; (legacy name; now sp*sin_roll)
-        sta em_Q
-        lda _rv_zmag
-        jsr elite_fmltu
-        sta sa_b_mag
-        lda cb_sign                     ; sgn_z in bit 5 -> shift to bit 7
-        and #$20
-        asl
-        asl
-        eor cb_sp_sy_sgn
         and #$80
         sta sa_b_sgn
 
@@ -538,22 +643,22 @@ rotate_vertex_combined:
         sta rx_mag
         stx rx_sgn
 
-        ; ============== v''_y = vx*sr + vy*(cp*cr) - vz*(sp*cr) ==============
-        ; p1 = vx * sin_r
-        lda cb_sin_mag
+        ; ============== v''_y = vx*(cp*sr) + vy*(cp*cr) - vz*sp ==============
+        ; p1 = vx * (cp*sr)
+        lda cb_cp_sy_mag
         sta em_Q
-        lda _rv_xmag
+        lda rv_xmag
         jsr elite_fmltu
         sta sa_a_mag
         lda cb_sign
-        eor cb_sin_sgn
+        eor cb_cp_sy_sgn
         and #$80
         sta sa_a_sgn
 
         ; p2 = vy * (cp*cr)
-        lda cb_cp_cy_mag                ; (now cp*cos_roll)
+        lda cb_cp_cy_mag
         sta em_Q
-        lda _rv_ymag
+        lda rv_ymag
         jsr elite_fmltu
         sta sa_b_mag
         lda cb_sign
@@ -567,17 +672,17 @@ rotate_vertex_combined:
         sta sa_a_mag
         stx sa_a_sgn
 
-        ; p3 = -vz * (sp*cr)
-        lda cb_sp_cy_mag                ; (now sp*cos_roll)
+        ; p3 = -vz * sin_p
+        lda cb_psin_mag
         sta em_Q
-        lda _rv_zmag
+        lda rv_zmag
         jsr elite_fmltu
         sta sa_b_mag
         lda cb_sign
         and #$20
         asl
         asl
-        eor cb_sp_cy_sgn
+        eor cb_psin_sgn
         eor #$80                        ; flip for the leading minus
         and #$80
         sta sa_b_sgn
@@ -586,26 +691,39 @@ rotate_vertex_combined:
         sta ry_mag
         stx ry_sgn
 
-        ; ============== v''_z = vy*sp + vz*cp ==============
-        ; (Roll preserves z; only pitch contributes here.)
-
-        ; p1 = vy * sin_p
-        lda cb_psin_mag
+        ; ============== v''_z = vx*(sp*sr) + vy*(sp*cr) + vz*cp ==============
+        ; p1 = vx * (sp*sr)
+        lda cb_sp_sy_mag
         sta em_Q
-        lda _rv_ymag
+        lda rv_xmag
         jsr elite_fmltu
         sta sa_a_mag
         lda cb_sign
-        and #$40
-        asl
-        eor cb_psin_sgn
+        eor cb_sp_sy_sgn
         and #$80
         sta sa_a_sgn
 
-        ; p2 = vz * cos_p
+        ; p2 = vy * (sp*cr)
+        lda cb_sp_cy_mag
+        sta em_Q
+        lda rv_ymag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda cb_sign
+        and #$40
+        asl
+        eor cb_sp_cy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        ; p3 = vz * cos_p
         lda cb_pcos_mag
         sta em_Q
-        lda _rv_zmag
+        lda rv_zmag
         jsr elite_fmltu
         sta sa_b_mag
         lda cb_sign
@@ -622,47 +740,206 @@ rotate_vertex_combined:
 
         rts
 
-_rv_xmag: .byte 0
-_rv_ymag: .byte 0
-_rv_zmag: .byte 0
+rv_xmag: .byte 0
+rv_ymag: .byte 0
+rv_zmag: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; project_rotated - given rx_*/ry_*/rz_* (sign-magnitude rotated coords), project
-; to screen and store at vertex_screen_*[cb_idx].
+; camera_axis_add - add a 16-bit sign-magnitude camera-space centre axis to an
+; 8-bit sign-magnitude rotated vertex axis.
 ;
-; world_z = COBRA_Z_DIST +/- |rz|. screen_x = CX +/- |rx|*256/world_z, screen_y =
-; CY -/+ |ry|*256/world_z. The 256 numerator scaling makes the divide a 16/16->8
-; case in practice (max quotient 117 for the Cobra at Z_DIST=500).
+; Inputs:  ca_base_lo/hi/sgn, ca_delta_mag/sgn
+; Outputs: ca_out_lo/hi/sgn
+;---------------------------------------------------------------------------------------
+camera_axis_add:
+        lda ca_base_sgn
+        eor ca_delta_sgn
+        and #$80
+        beq _caa_same
+
+        ; Different signs: subtract the smaller magnitude from the larger.
+        lda ca_base_hi
+        bne _caa_base_bigger            ; any high byte beats 8-bit delta
+        lda ca_base_lo
+        cmp ca_delta_mag
+        bcs _caa_base_bigger
+
+        sec
+        lda ca_delta_mag
+        sbc ca_base_lo
+        sta ca_out_lo
+        lda #0
+        sta ca_out_hi
+        lda ca_delta_sgn
+        sta ca_out_sgn
+        rts
+
+_caa_base_bigger:
+        sec
+        lda ca_base_lo
+        sbc ca_delta_mag
+        sta ca_out_lo
+        lda ca_base_hi
+        sbc #0
+        sta ca_out_hi
+        lda ca_base_sgn
+        sta ca_out_sgn
+        rts
+
+_caa_same:
+        clc
+        lda ca_base_lo
+        adc ca_delta_mag
+        sta ca_out_lo
+        lda ca_base_hi
+        adc #0
+        sta ca_out_hi
+        lda ca_base_sgn
+        sta ca_out_sgn
+        rts
+
+ca_base_lo:   .byte 0
+ca_base_hi:   .byte 0
+ca_base_sgn:  .byte 0
+ca_delta_mag: .byte 0
+ca_delta_sgn: .byte 0
+ca_out_lo:    .byte 0
+ca_out_hi:    .byte 0
+ca_out_sgn:   .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; sm16_add - 16-bit + 16-bit sign-magnitude add. Used by the camera roll
+; transform in compute_target_camera_position, which combines two 16-bit
+; signed products (cr*cx +/- sr*cy etc.).
+;
+; Inputs:  sma_a_lo/hi/sgn, sma_b_lo/hi/sgn
+; Outputs: sma_out_lo/hi/sgn
+;---------------------------------------------------------------------------------------
+sm16_add:
+        lda sma_a_sgn
+        eor sma_b_sgn
+        and #$80
+        beq _sm16_same
+
+        ; Different signs: pick the larger |.| and subtract the smaller.
+        lda sma_a_hi
+        cmp sma_b_hi
+        bcc _sm16_b_bigger              ; a_hi < b_hi
+        bne _sm16_a_bigger               ; a_hi > b_hi
+        lda sma_a_lo
+        cmp sma_b_lo
+        bcc _sm16_b_bigger              ; a_lo < b_lo (a_hi == b_hi)
+        ; else |a| >= |b|: result = a - b, sign = a's
+_sm16_a_bigger:
+        sec
+        lda sma_a_lo
+        sbc sma_b_lo
+        sta sma_out_lo
+        lda sma_a_hi
+        sbc sma_b_hi
+        sta sma_out_hi
+        lda sma_a_sgn
+        sta sma_out_sgn
+        rts
+_sm16_b_bigger:
+        sec
+        lda sma_b_lo
+        sbc sma_a_lo
+        sta sma_out_lo
+        lda sma_b_hi
+        sbc sma_a_hi
+        sta sma_out_hi
+        lda sma_b_sgn
+        sta sma_out_sgn
+        rts
+
+_sm16_same:
+        clc
+        lda sma_a_lo
+        adc sma_b_lo
+        sta sma_out_lo
+        lda sma_a_hi
+        adc sma_b_hi
+        sta sma_out_hi
+        lda sma_a_sgn
+        sta sma_out_sgn
+        rts
+
+sma_a_lo:   .byte 0
+sma_a_hi:   .byte 0
+sma_a_sgn:  .byte 0
+sma_b_lo:   .byte 0
+sma_b_hi:   .byte 0
+sma_b_sgn:  .byte 0
+sma_out_lo: .byte 0
+sma_out_hi: .byte 0
+sma_out_sgn:.byte 0
+
+
+;---------------------------------------------------------------------------------------
+; project_rotated - given rx_*/ry_*/rz_* (sign-magnitude rotated local coords),
+; add the camera-space target centre and perspective-project to screen.
+;
+; Camera-space centre = (0, target_cy_world, target_cz_world). The line drawer
+; uses a plot-time viewport clip while the Cobra is being drawn. Unsafe/near-plane
+; vertices are marked invalid so we still skip geometry that would need z-clipping.
 ;---------------------------------------------------------------------------------------
 project_rotated:
-        bit rz_sgn
-        bmi _pr_zneg
-        clc
-        lda cb_zdist
-        adc rz_mag
-        sta cb_wz
-        lda cb_zdist+1
-        adc #0
-        sta cb_wz+1
-        jmp _pr_zdone
-_pr_zneg:
-        sec
-        lda cb_zdist
-        sbc rz_mag
-        sta cb_wz
-        lda cb_zdist+1
-        sbc #0
-        sta cb_wz+1
-_pr_zdone:
+        ; --- camera-space z = target_cz_world + rz ---
+        lda target_cz_world_lo
+        sta ca_base_lo
+        lda target_cz_world_hi
+        sta ca_base_hi
+        lda target_cz_world_sgn
+        sta ca_base_sgn
+        lda rz_mag
+        sta ca_delta_mag
+        lda rz_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
 
-        ; --- screen_x ---
+        lda ca_out_sgn
+        bmi _pr_invalid                 ; behind camera
+        lda ca_out_hi
+        bne _pr_zok
+        lda ca_out_lo
+        cmp #COBRA_NEAR_Z
+        bcc _pr_invalid
+_pr_zok:
+        lda ca_out_lo
+        sta cb_wz
+        lda ca_out_hi
+        sta cb_wz+1
+
+        ; --- camera-space x = target_cx_world + rx ---
+        lda target_cx_world_lo
+        sta ca_base_lo
+        lda target_cx_world_hi
+        sta ca_base_hi
+        lda target_cx_world_sgn
+        sta ca_base_sgn
+        lda rx_mag
+        sta ca_delta_mag
+        lda rx_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+
+        ; Stash the camera-space x sign so the screen-x branch below knows
+        ; which side of the screen this vertex falls on (camera_axis_add output
+        ; will be clobbered by the screen_y axis-add later).
+        lda ca_out_sgn
+        sta _pr_cx_sgn
+
+        ; --- screen_x = (cx_world * 256) / wz ---
         lda #0
         sta MULTINA
-        sta MULTINA+2
         sta MULTINA+3
-        lda rx_mag
+        lda ca_out_lo
         sta MULTINA+1
+        lda ca_out_hi
+        sta MULTINA+2
         lda cb_wz
         sta MULTINB
         lda cb_wz+1
@@ -673,8 +950,24 @@ _pr_zdone:
 _pr_xwait:
         bit DIVBUSY
         bmi _pr_xwait
+        lda DIVOUT+5
+        beq _pr_xq_ok
+        bit _pr_cx_sgn
+        bmi _pr_xoverflow_neg
+        lda #0
+        sta _pr_xlo
+        lda #2
+        sta _pr_xhi
+        jmp _pr_xdone
+_pr_xoverflow_neg:
+        lda #0
+        sta _pr_xlo
+        lda #$FF
+        sta _pr_xhi
+        jmp _pr_xdone
+_pr_xq_ok:
         lda DIVOUT+4
-        bit rx_sgn
+        bit _pr_cx_sgn
         bmi _pr_xneg
         clc
         adc #<COBRA_CX
@@ -694,30 +987,65 @@ _pr_xneg:
         sta _pr_xhi
 _pr_xdone:
 
+        ; --- camera-space y = target_cy_world + ry ---
+        lda target_cy_world_lo
+        sta ca_base_lo
+        lda target_cy_world_hi
+        sta ca_base_hi
+        lda target_cy_world_sgn
+        sta ca_base_sgn
+        lda ry_mag
+        sta ca_delta_mag
+        lda ry_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+
         ; --- screen_y ---
         lda #0
         sta MULTINA
-        sta MULTINA+2
         sta MULTINA+3
-        lda ry_mag
+        lda ca_out_lo
         sta MULTINA+1
-        ; MULTINB still holds world_z from the x-divide
+        lda ca_out_hi
+        sta MULTINA+2
+        lda cb_wz
+        sta MULTINB
+        lda cb_wz+1
+        sta MULTINB+1
+        lda #0
+        sta MULTINB+2
+        sta MULTINB+3
 _pr_ywait:
         bit DIVBUSY
         bmi _pr_ywait
+        lda DIVOUT+5
+        beq _pr_yq_ok
+        bit ca_out_sgn
+        bmi _pr_yoverflow_down
+        lda #0                          ; above viewport
+        jmp _pr_ystore
+_pr_yoverflow_down:
+        lda #255                        ; below viewport
+        jmp _pr_ystore
+_pr_yq_ok:
         lda DIVOUT+4
         sta cb_tmp
-        bit ry_sgn
+        bit ca_out_sgn
         bmi _pr_yneg
-        ; positive ship-y -> screen_y = CY - q  (ship up = screen up = lower y)
+        ; positive camera-y -> screen_y = CY - q
         sec
-        lda effective_cy                ; per-frame Y centre, shifted by view_pitch
+        lda #COBRA_CY
         sbc cb_tmp
+        bcs _pr_ystore
+        lda #0
         jmp _pr_ystore
 _pr_yneg:
+        ; negative camera-y -> screen_y = CY + q
         clc
-        lda effective_cy
+        lda #COBRA_CY
         adc cb_tmp
+        bcc _pr_ystore
+        lda #255
 _pr_ystore:
         ldx cb_idx
         sta vertex_screen_y,x
@@ -725,22 +1053,68 @@ _pr_ystore:
         sta vertex_screen_x_lo,x
         lda _pr_xhi
         sta vertex_screen_x_hi,x
+        lda #1
+        sta vertex_screen_valid,x
         rts
 
-_pr_xlo: .byte 0
-_pr_xhi: .byte 0
+_pr_invalid:
+        ldx cb_idx
+        lda #0
+        sta vertex_screen_x_lo,x
+        lda #2
+        sta vertex_screen_x_hi,x
+        lda #255
+        sta vertex_screen_y,x
+        lda #0
+        sta vertex_screen_valid,x
+        rts
+
+_pr_xlo:    .byte 0
+_pr_xhi:    .byte 0
+_pr_cx_sgn: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; compute_face_visibility - for each of 13 faces, compute the rotated normal's
-; z-sign and store face_visible[i] = 1 (visible) or 0 (back-facing).
+; compute_face_visibility - for each of 13 faces, rotate the face normal into
+; camera space and test it against the active target centre vector. Store
+; face_visible[i] = 1 (visible) or 0 (back-facing).
 ;
 ; Face layout (4 bytes): sign_byte, |nx|, |ny|, |nz|.
-; Pitch-then-yaw rotated nz = -nx*sy + ny*(sp*cy) + nz*(cp*cy). The face is
-; visible if rotated_nz < 0 (normal points toward camera, which sits at -z
-; relative to the ship). Uses the same composites precompute_composites set up.
+; A face is visible if normal dot target_centre <= 0. For a centred ship this
+; collapses to the old rotated_nz <= 0 rule; for off-axis ships it also accounts
+; for the target's screen-side position.
 ;---------------------------------------------------------------------------------------
 compute_face_visibility:
+        ; Scale the target centre down to a common 8-bit magnitude for the dot
+        ; product. If any component needs a high byte, use all high bytes so the
+        ; x/y/z ratios stay coherent; otherwise use all low bytes for close-in
+        ; small values.
+        lda target_cx_world_hi
+        ora target_cy_world_hi
+        ora target_cz_world_hi
+        beq _cf_use_lo
+        lda target_cx_world_hi
+        sta _cf_cxmag
+        lda target_cy_world_hi
+        sta _cf_cymag
+        lda target_cz_world_hi
+        sta _cf_czmag
+        bra _cf_scale_done
+_cf_use_lo:
+        lda target_cx_world_lo
+        sta _cf_cxmag
+        lda target_cy_world_lo
+        sta _cf_cymag
+        lda target_cz_world_lo
+        sta _cf_czmag
+_cf_scale_done:
+        lda target_cx_world_sgn
+        sta _cf_cxsgn
+        lda target_cy_world_sgn
+        sta _cf_cysgn
+        lda target_cz_world_sgn
+        sta _cf_czsgn
+
         ldx #0
 _cf_loop:
         stx cb_idx
@@ -758,46 +1132,60 @@ _cf_loop:
         ldy #0
         lda (cb_vptr),y
         sta cb_sign
+        ldy #1
+        lda (cb_vptr),y
+        sta rv_xmag                    ; nx
         ldy #2
         lda (cb_vptr),y
-        sta _cf_nymag
+        sta rv_ymag                    ; ny
         ldy #3
         lda (cb_vptr),y
-        sta _cf_nzmag
+        sta rv_zmag                    ; nz
 
-        ; rotated_nz = ny*sin_p + nz*cos_p (roll doesn't affect z)
+        ; Rotate the normal by the same ship-yaw and camera pitch/roll matrix
+        ; used for vertices.
+        jsr rotate_loaded_vector_combined
 
-        ; p1 = ny * sin_p
-        lda cb_psin_mag
+        ; dot = nx*cx + ny*cy + nz*cz. Products are scaled by /256, but all
+        ; terms use the same scale so the sign of the sum is preserved enough
+        ; for culling.
+        lda _cf_cxmag
         sta em_Q
-        lda _cf_nymag
+        lda rx_mag
         jsr elite_fmltu
         sta sa_a_mag
-        lda cb_sign                     ; sgn_y in bit 6
-        and #$40
-        asl
-        eor cb_psin_sgn
+        lda rx_sgn
+        eor _cf_cxsgn
         and #$80
         sta sa_a_sgn
 
-        ; p2 = nz * cos_p
-        lda cb_pcos_mag
+        lda _cf_cymag
         sta em_Q
-        lda _cf_nzmag
+        lda ry_mag
         jsr elite_fmltu
         sta sa_b_mag
-        lda cb_sign                     ; sgn_z in bit 5
-        and #$20
-        asl
-        asl
-        eor cb_pcos_sgn
+        lda ry_sgn
+        eor _cf_cysgn
         and #$80
         sta sa_b_sgn
 
-        jsr signed_add                  ; A = magnitude, X = sign byte
-        ; Face counts as visible if rotated_nz < 0 OR magnitude == 0 (grazing
-        ; angle counts as on-the-silhouette; without this, face 9 disappears
-        ; at exactly perpendicular view and the engine edges all blink out).
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda _cf_czmag
+        sta em_Q
+        lda rz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda rz_sgn
+        eor _cf_czsgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add                  ; A = |dot|, X = sign byte
+        ; Grazing angle counts as visible; without this, silhouette/detail
+        ; edges blink out at exactly perpendicular views.
         cmp #0
         beq _cf_visible
         txa
@@ -817,8 +1205,13 @@ _cf_store:
         bne _cf_loop
         rts
 
-_cf_nymag: .byte 0
-_cf_nzmag: .byte 0
+_cf_cxmag: .byte 0
+_cf_cymag: .byte 0
+_cf_czmag: .byte 0
+_cf_cxsgn: .byte 0
+_cf_cysgn: .byte 0
+_cf_czsgn: .byte 0
+
 
 
 ;---------------------------------------------------------------------------------------
@@ -827,9 +1220,12 @@ _cf_nzmag: .byte 0
 ;---------------------------------------------------------------------------------------
 ;---------------------------------------------------------------------------------------
 ; compute_view_trig - populate cb_sin/cos, cb_psin/pcos, and the four pitch/yaw
-; composite products. Called once per frame from animate_cobra so both the star
-; field (yaw rotation only) and the cobra renderer (full pitch+yaw) share one
-; trig snapshot.
+; composite products. Called once per frame from animate_cobra so the star field
+; (pitch only) and every cobra rendered this frame share one trig snapshot.
+;
+; This routine no longer computes any per-target camera-space position -- the
+; star field doesn't need one and each cobra needs its own. Call
+; compute_target_camera_position once per cobra to fill in target_c[xyz]_world.
 ;---------------------------------------------------------------------------------------
 compute_view_trig:
         lda cb_angle
@@ -857,139 +1253,520 @@ compute_view_trig:
         stx cb_pcos_sgn
 
         jsr precompute_composites
-
-        ; --- Camera-pitch -> cobra screen offset ----------------------------
-        ; effective_cy = COBRA_CY +/- ((sin_mag * 3) >> 3) = sin_mag * 0.375.
-        ; Pure linear mapping: same visible scroll speed at the viewport edges
-        ; as near the centre.
-        lda cb_psin_mag
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
-        lda #3
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        ; (MULTOUT, MULTOUT+1) = sin_mag * 3 (max 765, fits in 10 bits).
-        ; >> 3 = (high << 5) | (low >> 3) for a 16-bit value -> single byte.
-        lda MULTOUT+1
-        asl
-        asl
-        asl
-        asl
-        asl
-        sta cvt_offset
-        lda MULTOUT
-        lsr
-        lsr
-        lsr
-        ora cvt_offset
-        sta cvt_offset
-
-        bit cb_psin_sgn
-        bmi _cvt_pitch_neg
-        clc
-        lda #COBRA_CY
-        adc cvt_offset
-        bra _cvt_store_cy
-_cvt_pitch_neg:
-        sec
-        lda #COBRA_CY
-        sbc cvt_offset
-_cvt_store_cy:
-        sta effective_cy
-
-        ; --- Render-gate: is the target visible at all this frame? ----------
-        ; Two off-screen conditions:
-        ;   (a) cb_pcos_sgn negative -> camera is pitched > 90 deg away from
-        ;       forward, so the target sits behind the camera. Skip render.
-        ;   (b) sin_mag > COBRA_VIS_MAG_MAX -> the projected centre is outside
-        ;       the viewport's top or bottom. The 8-bit add/sub above wraps in
-        ;       this regime, which would falsely "teleport" the cobra back into
-        ;       view. We detect the would-be wrap up-front and skip the frame.
-        ; Both are gateable by setting cobra_off_screen and bailing out in
-        ; draw_cobra_at.
-        lda #0
-        sta cobra_off_screen
-        bit cb_pcos_sgn
-        bmi _cvt_hide
-        lda cobra_visible_gate
-        bne _cvt_was_visible
-        lda cb_pcos_mag
-        cmp #COBRA_FRONT_ENTER_MAG_MIN
-        bcc _cvt_off
-        bra _cvt_front_ok
-_cvt_was_visible:
-        lda cb_pcos_mag
-        cmp #COBRA_FRONT_EXIT_MAG_MIN
-        bcc _cvt_off
-_cvt_front_ok:
-        lda cb_psin_mag
-        cmp #COBRA_VIS_MAG_MAX
-        bcc _cvt_mark_visible           ; mag <= MAX-1 -> visible
-        beq _cvt_mark_visible           ; mag == MAX is the viewport edge
-_cvt_off:
-        lda #1
-        sta cobra_off_screen
-        lda #0
-        sta cobra_visible_gate
-        bra _cvt_target_cy_world
-_cvt_hide:
-        lda #1
-        sta cobra_off_screen
-        lda #0
-        sta cobra_visible_gate
-        bra _cvt_target_cy_world
-
-_cvt_mark_visible:
-        lda #1
-        sta cobra_visible_gate
-        lda #0
-        sta cobra_off_screen
-
-_cvt_target_cy_world:
-
-        ; --- Camera-pitch -> cobra world-Y offset (for the hit test) -------
-        ; target_cy_world = sin(view_pitch) * cb_zdist / 256 (16-bit unsigned
-        ; magnitude). Reuse cb_psin_sgn for the sign (only magnitude matters
-        ; for the bounding-sphere comparison, but we record the sign too in
-        ; case future code needs the directed offset).
-        lda cb_zdist
-        sta MULTINA
-        lda cb_zdist+1
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-
-        lda cb_psin_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-
-        lda MULTOUT+1
-        sta target_cy_world_lo
-        lda MULTOUT+2
-        sta target_cy_world_hi
-        lda cb_psin_sgn
-        sta target_cy_world_sgn
         rts
 
 
 ;---------------------------------------------------------------------------------------
-; draw_cobra_at - render the cobra at current (cb_angle, cb_pangle, cb_zdist).
-; Caller must have already called compute_view_trig this frame so the trig
-; globals are valid.
+; compute_target_camera_position - transform the world-space target position
+; in (tgt_wx_*, tgt_wy_*, tgt_wz_*) into camera-space target_c[xyz]_world.
+; This delegates to the roll-then-pitch camera transform below. A target straight
+; ahead has cx=0 regardless of roll; pitch moves it through cockpit Y.
+;
+;---------------------------------------------------------------------------------------
+compute_target_camera_position:
+        jmp compute_target_camera_position_roll_pitch
+
+.if 0
+        lda #0
+        sta cobra_off_screen
+
+        ; cx = wx*cr - wy*(cp*sr) + wz*(sp*sr)
+        lda tgt_wx_lo
+        sta MULTINA
+        lda tgt_wx_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_cos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda tgt_wx_sgn
+        eor cb_cos_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wy_lo
+        sta MULTINA
+        lda tgt_wy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_cp_sy_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda tgt_wy_sgn
+        eor cb_cp_sy_sgn
+        eor #$80
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta sma_a_lo
+        lda sma_out_hi
+        sta sma_a_hi
+        lda sma_out_sgn
+        sta sma_a_sgn
+
+        lda tgt_wz_lo
+        sta MULTINA
+        lda tgt_wz_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_sp_sy_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda cb_sp_sy_sgn
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta target_cx_world_lo
+        lda sma_out_hi
+        sta target_cx_world_hi
+        lda sma_out_sgn
+        sta target_cx_world_sgn
+
+        ; cy = wx*sr + wy*(cp*cr) - wz*(sp*cr)
+        lda tgt_wx_lo
+        sta MULTINA
+        lda tgt_wx_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_sin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda tgt_wx_sgn
+        eor cb_sin_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wy_lo
+        sta MULTINA
+        lda tgt_wy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_cp_cy_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda tgt_wy_sgn
+        eor cb_cp_cy_sgn
+        and #$80
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta sma_a_lo
+        lda sma_out_hi
+        sta sma_a_hi
+        lda sma_out_sgn
+        sta sma_a_sgn
+
+        lda tgt_wz_lo
+        sta MULTINA
+        lda tgt_wz_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_sp_cy_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda cb_sp_cy_sgn
+        eor #$80
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta target_cy_world_lo
+        lda sma_out_hi
+        sta target_cy_world_hi
+        lda sma_out_sgn
+        sta target_cy_world_sgn
+
+        ; cz = wy*sp + wz*cp
+        lda tgt_wy_lo
+        sta MULTINA
+        lda tgt_wy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_psin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda tgt_wy_sgn
+        eor cb_psin_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wz_lo
+        sta MULTINA
+        lda tgt_wz_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_pcos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda cb_pcos_sgn
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta target_cz_world_lo
+        lda sma_out_hi
+        sta target_cz_world_hi
+        lda sma_out_sgn
+        sta target_cz_world_sgn
+        bmi _ctcp_new_offscreen
+
+        lda target_cz_world_hi
+        bne _ctcp_new_done
+        lda target_cz_world_lo
+        cmp #COBRA_NEAR_Z
+        bcs _ctcp_new_done
+_ctcp_new_offscreen:
+        lda #1
+        sta cobra_off_screen
+_ctcp_new_done:
+        rts
+
+
+.endif
+;---------------------------------------------------------------------------------------
+; Roll-then-pitch transform.
+;---------------------------------------------------------------------------------------
+; compute_target_camera_position - transform the world-space target position
+; in (tgt_wx_*, tgt_wy_*, tgt_wz_*) into camera-space target_c[xyz]_world, applying the
+; player's roll followed by pitch (matching rotate_vertex_combined and the
+; starfield's "roll first, pitch in cockpit space" behaviour). Caller must have called
+; compute_view_trig this frame so cb_sin/cos and cb_psin/pcos are valid.
+;
+; Roll step:
+;   cx_r = wx*cr - wy*sr
+;   cy_r = wx*sr + wy*cr
+; Pitch step:
+;   cx_final = cx_r
+;   cy_final = cy_r*cos(pitch) - wz*sin(pitch)
+;   cz_final = cy_r*sin(pitch) + wz*cos(pitch)
+;
+; Sets cobra_off_screen = 1 if the resulting cz is behind the camera or closer
+; than COBRA_NEAR_Z. Caller checks this to decide whether to render.
+;
+; Inputs:  tgt_wx_lo/hi/sgn, tgt_wy_lo/hi/sgn, tgt_wz_lo/hi  (wz non-negative)
+; Outputs: target_c[xyz]_world_lo/hi/sgn, cobra_off_screen
+;---------------------------------------------------------------------------------------
+compute_target_camera_position_roll_pitch:
+        lda #0
+        sta cobra_off_screen
+
+        ; ===== Roll step: rotate the world x/y offset into cockpit axes ========
+
+        ; cx_r = wx*cr - wy*sr
+        lda tgt_wx_lo
+        sta MULTINA
+        lda tgt_wx_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_cos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda tgt_wx_sgn
+        eor cb_cos_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wy_lo
+        sta MULTINA
+        lda tgt_wy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_sin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda tgt_wy_sgn
+        eor cb_sin_sgn
+        eor #$80                        ; -wy*sin(roll)
+        sta sma_b_sgn
+
+        jsr sm16_add
+        lda sma_out_lo
+        sta roll_cx_lo
+        lda sma_out_hi
+        sta roll_cx_hi
+        lda sma_out_sgn
+        sta roll_cx_sgn
+
+        ; cy_r = wx*sr + wy*cr
+        lda tgt_wx_lo
+        sta MULTINA
+        lda tgt_wx_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_sin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda tgt_wx_sgn
+        eor cb_sin_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wy_lo
+        sta MULTINA
+        lda tgt_wy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_cos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda tgt_wy_sgn
+        eor cb_cos_sgn
+        and #$80
+        sta sma_b_sgn
+
+        jsr sm16_add
+        lda sma_out_lo
+        sta roll_cy_lo
+        lda sma_out_hi
+        sta roll_cy_hi
+        lda sma_out_sgn
+        sta roll_cy_sgn
+
+        ; x is unaffected by the pitch step.
+        lda roll_cx_lo
+        sta target_cx_world_lo
+        lda roll_cx_hi
+        sta target_cx_world_hi
+        lda roll_cx_sgn
+        sta target_cx_world_sgn
+
+        ; ===== Pitch step: rotate the cockpit y/z offset =======================
+        ; cy_final = roll_cy*cos(pitch)/256 - wz*sin(pitch)/256
+        lda roll_cy_lo
+        sta MULTINA
+        lda roll_cy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_pcos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda roll_cy_sgn
+        eor cb_pcos_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wz_lo
+        sta MULTINA
+        lda tgt_wz_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_psin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda cb_psin_sgn
+        eor #$80                        ; -wz*sin(pitch), with wz positive
+        sta sma_b_sgn
+
+        jsr sm16_add
+        lda sma_out_lo
+        sta target_cy_world_lo
+        lda sma_out_hi
+        sta target_cy_world_hi
+        lda sma_out_sgn
+        sta target_cy_world_sgn
+
+        ; cz_final = roll_cy*sin(pitch)/256 + wz*cos(pitch)/256
+        lda roll_cy_lo
+        sta MULTINA
+        lda roll_cy_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_psin_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_a_lo
+        lda MULTOUT+2
+        sta sma_a_hi
+        lda roll_cy_sgn
+        eor cb_psin_sgn
+        and #$80
+        sta sma_a_sgn
+
+        lda tgt_wz_lo
+        sta MULTINA
+        lda tgt_wz_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cb_pcos_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda cb_pcos_sgn
+        sta sma_b_sgn
+
+        jsr sm16_add
+        lda sma_out_lo
+        sta target_cz_world_lo
+        lda sma_out_hi
+        sta target_cz_world_hi
+        lda sma_out_sgn
+        sta target_cz_world_sgn
+        bmi _ctcp_offscreen             ; centre is behind the camera
+
+        lda target_cz_world_hi
+        bne _ctcp_done
+        lda target_cz_world_lo
+        cmp #COBRA_NEAR_Z
+        bcs _ctcp_done
+_ctcp_offscreen:
+        lda #1
+        sta cobra_off_screen
+_ctcp_done:
+        rts
+
+roll_cx_lo:  .byte 0
+roll_cx_hi:  .byte 0
+roll_cx_sgn: .byte 0
+roll_cy_lo:  .byte 0
+roll_cy_hi:  .byte 0
+roll_cy_sgn: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; draw_cobra_at - render the active cobra using the current per-frame camera
+; trig, per-ship yaw trig, and target_c[xyz]_world centre.
 ;---------------------------------------------------------------------------------------
 draw_cobra_at:
-        ; Render-gate: skip the whole pipeline if compute_view_trig flagged the
-        ; cobra as off-screen this frame (camera pitched too far / target behind).
+        ; Render-gate: skip the whole pipeline if compute_target_camera_position
+        ; flagged this target as off-screen or too close to the near plane.
         lda cobra_off_screen
         beq _dca_render_on
         rts
@@ -1024,6 +1801,17 @@ _dc_vloop:
         bne _dc_vloop
 
         ; --- walk 38 edges, drawing the visible ones ---
+        lda #1
+        sta plot_clip_enabled
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
         ldx #0
 _dc_eloop:
         stx cb_idx
@@ -1084,25 +1872,11 @@ _dc_draw:
         lsr
         tax
 
-        ; Skip the edge if vertex 1 is outside the viewport. (draw_line is
-        ; unclipped: a y past the viewport bottom wraps into the next char row,
-        ; and an x past 320 spills into the row below. Skipping is sufficient
-        ; for "ship fills viewport but doesn't garble" -- partial silhouettes.)
-        lda vertex_screen_y,x
-        cmp #COBRA_VP_TOP
-        bcc _dc_skip
-        cmp #COBRA_VP_BOT
-        bcs _dc_skip
-        lda vertex_screen_x_hi,x
-        bmi _dc_skip                    ; high bit -> 16-bit signed-negative
-        cmp #2
-        bcs _dc_skip
-        cmp #1
-        bcc _dc_v1_xok
-        lda vertex_screen_x_lo,x
-        cmp #COBRA_VP_RIGHT_LO
-        bcs _dc_skip
-_dc_v1_xok:
+        ; Skip only unsafe vertices (behind/too near camera). Viewport clipping
+        ; happens per pixel in plot_pixel while plot_clip_enabled is set, so
+        ; partial silhouettes can slide through the cockpit window edges.
+        lda vertex_screen_valid,x
+        beq _dc_skip
 
         lda vertex_screen_x_lo,x
         sta line_x0
@@ -1117,22 +1891,8 @@ _dc_v1_xok:
         lsr
         tax
 
-        ; Same bounds check for vertex 2.
-        lda vertex_screen_y,x
-        cmp #COBRA_VP_TOP
-        bcc _dc_skip
-        cmp #COBRA_VP_BOT
-        bcs _dc_skip
-        lda vertex_screen_x_hi,x
-        bmi _dc_skip
-        cmp #2
-        bcs _dc_skip
-        cmp #1
-        bcc _dc_v2_xok
-        lda vertex_screen_x_lo,x
-        cmp #COBRA_VP_RIGHT_LO
-        bcs _dc_skip
-_dc_v2_xok:
+        lda vertex_screen_valid,x
+        beq _dc_skip
 
         lda vertex_screen_x_lo,x
         sta line_x1
@@ -1161,6 +1921,8 @@ _dc_skip:
         inx
         cpx #COBRA_NUM_EDGES
         bne _dc_eloop
+        lda #0
+        sta plot_clip_enabled
         rts
 
 
@@ -1178,9 +1940,9 @@ RATE_MAX        = 8                     ; max alpha/beta -- enough so roll stays
 RATE_MIN        = $F8                   ; visible against perspective expansion at top speed
 
 ; Throttle model: A increments player_speed (capped at MAX_SPEED), Z decrements
-; (capped at MIN_SPEED). Each frame, cobra_zdist -= player_speed and stars get
-; the same advance, so the cobra's apparent size and the streaming stars stay
-; in sync with the speedometer.
+; (capped at MIN_SPEED). Each frame, target positions move opposite the current
+; camera-forward vector, so after pitching/rolling the flight path follows the
+; ship's nose instead of staying pinned to old world-Z.
 SPEED_MAX       = 40                    ; matches Elite DELTA's 1..40 range
 SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop)
 ; Z_MIN must keep the cobra fully on-screen. Worst case rotated extent is sqrt
@@ -1193,6 +1955,18 @@ COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
 COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0
 COBRA_VP_RIGHT_LO = 64
+
+
+; Cobra B (the wingman): a second target ship at a right-forward offset, used
+; mainly as a fixed reference for the radar. It has its own world-space position
+; and moves by the same camera-forward vector as A, just no HP / hit detection.
+; Order matters in _ac_render: B is drawn first so
+; target_c[xyz]_world ends the frame holding A's data, which is what
+; check_laser_hit and the death-flash logic expect.
+COBRA_B_WX_LO   = <800
+COBRA_B_WX_HI   = >800
+COBRA_B_WX_SGN  = $00                   ; positive = to the right of the player
+COBRA_B_INIT_Z  = 3500                  ; starting world-z for cobra B
 
 
 ; Pulse laser: SPACE held + cooldown == 0 fires both laser lines for a couple of
@@ -1265,7 +2039,6 @@ animate_cobra:
         sta ac_speed_tick
         sta ac_kbd_row7
         sta cb_visible_page
-        sta cobra_visible_gate
         sta cb_pangle_lo
         sta cb_fire_cd
         sta cb_fire_flash
@@ -1280,10 +2053,32 @@ animate_cobra:
         sta bitmap_draw_bank
 
         ; Spawn the target ship far ahead so the player has something to chase.
-        lda #<COBRA_Z_MAX
-        sta cb_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_zdist+1
+        jsr respawn_cobra_a
+
+        ; Cobra B starts mid-distance so it's visible right away off to the
+        ; right while A is far. Uses the same throttle-driven physics as A.
+        lda #COBRA_B_WX_LO
+        sta cb_b_wx_lo
+        lda #COBRA_B_WX_HI
+        sta cb_b_wx_hi
+        lda #COBRA_B_WX_SGN
+        sta cb_b_wx_sgn
+        lda #0
+        sta cb_b_wy_lo
+        sta cb_b_wy_hi
+        sta cb_b_wy_sgn
+        lda #<COBRA_B_INIT_Z
+        sta cb_b_zdist
+        lda #>COBRA_B_INIT_Z
+        sta cb_b_zdist+1
+
+        ; Per-ship yaw orientations. A faces the player (yaw 0). B is rotated
+        ; ~45deg (yaw 32 of 256 = pi/4) so it visibly differs from A while still
+        ; presenting most of the front silhouette.
+        lda #0
+        sta cb_a_yaw
+        lda #32
+        sta cb_b_yaw
 
         ; Drain any stale keys queued from the previous screens.
         lda #0
@@ -1355,10 +2150,7 @@ _ac_tick_death:
         dec cb_death_flash
         bne _ac_drain                   ; still flashing -- skip fire/speed
         ; Just transitioned 1 -> 0: respawn the cobra fresh.
-        lda #<COBRA_Z_MAX
-        sta cb_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_zdist+1
+        jsr respawn_cobra_a
         lda #COBRA_HP_MAX
         sta cb_hp
         bra _ac_drain                   ; no fire on the same frame as respawn
@@ -1547,20 +2339,16 @@ _ac_pitch_dz_done:
         adc cb_pangle
         sta cb_pangle
 
-        ; Pick the cobra's draw colour: red while the death flash is active,
-        ; light green otherwise. Skip the z-advance during the flash so the
-        ; carcass freezes in place until respawn.
+        jsr compute_view_trig           ; trig snapshot shared by motion, stars + both cobras
+        jsr compute_motion_delta        ; world delta for current nose direction
+
+        ; Advance per-ship positions. A freezes during its death flash; B is
+        ; independent and keeps moving with throttle.
+        jsr apply_speed_to_cobra_b
         lda cb_death_flash
-        beq _ac_alive
-        lda #COBRA_DEATH_COLOR
-        sta cb_color
-        bra _ac_after_speed
-_ac_alive:
-        lda #COBRA_COLOR
-        sta cb_color
-        jsr apply_speed_to_cobra        ; ship_z -= player_speed; respawn far if past
+        bne _ac_after_speed
+        jsr apply_speed_to_cobra        ; A's position -= current forward vector
 _ac_after_speed:
-        jsr compute_view_trig           ; trig snapshot for the ship's rotation matrix
         jsr cockpit_select_back_buffer
 
 .if COBRA_DEBUG_NO_VIEW_CLEAR = 0
@@ -1568,7 +2356,63 @@ _ac_after_speed:
         jsr clear_bitmap_viewport       ; partial clear so dashboard pixels survive
 .endif
         jsr update_and_plot_stars       ; star field first
-        jsr draw_cobra_at               ; target ship overdrawn on top
+
+        ; --- Cobra B (wingman): world-anchored, full x/y/z position. Drawn
+        ;     first so target_c* ends the frame holding A's data for hit tests.
+        lda #COBRA_COLOR
+        sta cb_color
+        lda cb_b_yaw
+        jsr set_yaw_trig
+        lda cb_b_wx_lo
+        sta tgt_wx_lo
+        lda cb_b_wx_hi
+        sta tgt_wx_hi
+        lda cb_b_wx_sgn
+        sta tgt_wx_sgn
+        lda cb_b_wy_lo
+        sta tgt_wy_lo
+        lda cb_b_wy_hi
+        sta tgt_wy_hi
+        lda cb_b_wy_sgn
+        sta tgt_wy_sgn
+        lda cb_b_zdist
+        sta tgt_wz_lo
+        lda cb_b_zdist+1
+        sta tgt_wz_hi
+        jsr compute_target_camera_position
+        jsr draw_cobra_at
+
+        ; --- Cobra A (the chase target): full x/y/z world-relative position.
+        ;     Last so target_c[xyz]_world stays valid for laser hit testing.
+        lda cb_death_flash
+        beq _ac_a_normal_color
+        lda #COBRA_DEATH_COLOR
+        bra _ac_a_store_color
+_ac_a_normal_color:
+        lda #COBRA_COLOR
+_ac_a_store_color:
+        sta cb_color
+        lda cb_a_yaw
+        jsr set_yaw_trig
+        lda cb_a_wx_lo
+        sta tgt_wx_lo
+        lda cb_a_wx_hi
+        sta tgt_wx_hi
+        lda cb_a_wx_sgn
+        sta tgt_wx_sgn
+        lda cb_a_wy_lo
+        sta tgt_wy_lo
+        lda cb_a_wy_hi
+        sta tgt_wy_hi
+        lda cb_a_wy_sgn
+        sta tgt_wy_sgn
+        lda cb_zdist
+        sta tgt_wz_lo
+        lda cb_zdist+1
+        sta tgt_wz_hi
+        jsr compute_target_camera_position
+        jsr draw_cobra_at
+
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
@@ -1591,12 +2435,18 @@ _ac_done:
 ; composes target_cx and the full sum-of-squares form takes over naturally.
 ;---------------------------------------------------------------------------------------
 check_laser_hit:
-        ; Off-axis miss: high byte of the world offset non-zero -> too far from
-        ; the line of fire to bother squaring.
+        lda cobra_off_screen
+        bne _hit_miss
+
+        ; Off-axis miss: high byte of either world offset non-zero -> too far
+        ; from the line of fire to bother squaring. Both axes matter now that
+        ; camera roll mixes cx and cy in compute_target_camera_position.
+        lda target_cx_world_hi
+        bne _hit_miss
         lda target_cy_world_hi
         bne _hit_miss
 
-        ; Square target_cy_world_lo (16-bit result in MULTOUT[0..1]).
+        ; cy^2 -> hit_sq_*
         lda target_cy_world_lo
         sta MULTINA
         sta MULTINB
@@ -1607,22 +2457,48 @@ check_laser_hit:
         sta MULTINB+1
         sta MULTINB+2
         sta MULTINB+3
-
-        ; Compare 16-bit (squared) vs targetable_area. High byte first.
+        lda MULTOUT
+        sta hit_sq_lo
         lda MULTOUT+1
+        sta hit_sq_hi
+
+        ; cx^2 + cy^2 -> hit_sq_*
+        lda target_cx_world_lo
+        sta MULTINA
+        sta MULTINB
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        clc
+        lda MULTOUT
+        adc hit_sq_lo
+        sta hit_sq_lo
+        lda MULTOUT+1
+        adc hit_sq_hi
+        sta hit_sq_hi
+        bcs _hit_miss                   ; sum overflowed 16 bits -> way off-axis
+
+        ; Compare 16-bit squared distance vs targetable_area.
+        lda hit_sq_hi
         cmp #COBRA_TGT_AREA_HI
         bcc _hit_yes
         bne _hit_miss
-        lda MULTOUT
+        lda hit_sq_lo
         cmp #COBRA_TGT_AREA_LO
         bcc _hit_yes
-        ; squared >= area -> miss
 _hit_miss:
         clc
         rts
 _hit_yes:
         sec
         rts
+
+hit_sq_lo: .byte 0
+hit_sq_hi: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1672,72 +2548,254 @@ _dl_done:
 
 
 ;---------------------------------------------------------------------------------------
-; apply_speed_to_cobra - cb_zdist -= player_speed (signed). When the ship gets
-; too close (zdist < COBRA_Z_MIN), respawn it at COBRA_Z_MAX so it's a fresh
-; target in the distance. Reverse speed (Z key) clamps at COBRA_Z_MAX (no
-; respawn-near, just stays far).
+; compute_motion_delta - compute this frame's world-space object delta from the
+; current camera-forward vector. Since objects are stored relative to the player,
+; moving the player forward means each object position gets:
+;   obj -= speed * forward
+;
+; With the roll-then-pitch camera convention:
+;   forward_x = sin(pitch) * sin(roll)
+;   forward_y = sin(pitch) * cos(roll)
+;   forward_z = cos(pitch)
+;---------------------------------------------------------------------------------------
+compute_motion_delta:
+        lda #0
+        sta motion_dx_mag
+        sta motion_dx_sgn
+        sta motion_dy_mag
+        sta motion_dy_sgn
+        sta motion_dz_mag
+        sta motion_dz_sgn
+
+        lda player_speed
+        beq _cmd_done
+        sta em_Q
+        lda cb_sp_sy_mag                ; speed * sin_pitch * sin_roll / 256
+        jsr elite_fmltu
+        sta motion_dx_mag
+        lda cb_sp_sy_sgn
+        eor #$80                        ; obj -= forward_x
+        sta motion_dx_sgn
+
+        lda player_speed
+        sta em_Q
+        lda cb_sp_cy_mag                ; speed * sin_pitch * cos_roll / 256
+        jsr elite_fmltu
+        sta motion_dy_mag
+        lda cb_sp_cy_sgn
+        eor #$80                        ; obj -= forward_y
+        sta motion_dy_sgn
+
+        lda player_speed
+        sta em_Q
+        lda cb_pcos_mag                 ; speed * cos_pitch / 256
+        jsr elite_fmltu
+        sta motion_dz_mag
+        lda cb_pcos_sgn
+        eor #$80                        ; obj -= forward_z
+        sta motion_dz_sgn
+_cmd_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; apply_speed_to_cobra / apply_speed_to_cobra_b - advance each target's full
+; world-relative position using motion_d[xyz]. If a target crosses the near
+; z-plane, respawn it far ahead on its canonical lane.
 ;---------------------------------------------------------------------------------------
 apply_speed_to_cobra:
         lda player_speed
-        beq _as_done
-        bmi _as_neg
+        beq _astc_done
 
-        ; positive: cb_zdist -= speed
-        sec
+        lda cb_a_wx_lo
+        sta ca_base_lo
+        lda cb_a_wx_hi
+        sta ca_base_hi
+        lda cb_a_wx_sgn
+        sta ca_base_sgn
+        lda motion_dx_mag
+        sta ca_delta_mag
+        lda motion_dx_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_a_wx_lo
+        lda ca_out_hi
+        sta cb_a_wx_hi
+        lda ca_out_sgn
+        sta cb_a_wx_sgn
+
+        lda cb_a_wy_lo
+        sta ca_base_lo
+        lda cb_a_wy_hi
+        sta ca_base_hi
+        lda cb_a_wy_sgn
+        sta ca_base_sgn
+        lda motion_dy_mag
+        sta ca_delta_mag
+        lda motion_dy_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_a_wy_lo
+        lda ca_out_hi
+        sta cb_a_wy_hi
+        lda ca_out_sgn
+        sta cb_a_wy_sgn
+
         lda cb_zdist
-        sbc player_speed
-        sta ac_zlo
+        sta ca_base_lo
         lda cb_zdist+1
-        sbc #0
-        sta ac_zhi
-
-        ; If new zdist < COBRA_Z_MIN, the ship just flew past us -- respawn far.
-        lda ac_zhi
-        cmp #>COBRA_Z_MIN
-        bcc _as_respawn_far
-        bne _as_store
-        lda ac_zlo
-        cmp #<COBRA_Z_MIN
-        bcs _as_store
-_as_respawn_far:
-        lda #<COBRA_Z_MAX
-        sta ac_zlo
-        lda #>COBRA_Z_MAX
-        sta ac_zhi
-        jmp _as_store
-
-_as_neg:
-        ; reverse: cb_zdist += |speed|, clamp at MAX (don't fly stars away).
-        sec
+        sta ca_base_hi
         lda #0
-        sbc player_speed
-        clc
-        adc cb_zdist
-        sta ac_zlo
-        lda cb_zdist+1
-        adc #0
-        sta ac_zhi
-
-        lda ac_zhi
-        cmp #>COBRA_Z_MAX
-        bcc _as_store
-        bne _as_clamp_max
-        lda ac_zlo
-        cmp #<COBRA_Z_MAX
-        bcc _as_store
-_as_clamp_max:
-        lda #<COBRA_Z_MAX
-        sta ac_zlo
-        lda #>COBRA_Z_MAX
-        sta ac_zhi
-
-_as_store:
-        lda ac_zlo
+        sta ca_base_sgn
+        lda motion_dz_mag
+        sta ca_delta_mag
+        lda motion_dz_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        jsr motion_z_valid_or_clamp
+        bcc _astc_respawn
+        lda ca_out_lo
         sta cb_zdist
-        lda ac_zhi
+        lda ca_out_hi
         sta cb_zdist+1
-_as_done:
+_astc_done:
         rts
+_astc_respawn:
+        jmp respawn_cobra_a
+
+apply_speed_to_cobra_b:
+        lda player_speed
+        beq _astb_done
+
+        lda cb_b_wx_lo
+        sta ca_base_lo
+        lda cb_b_wx_hi
+        sta ca_base_hi
+        lda cb_b_wx_sgn
+        sta ca_base_sgn
+        lda motion_dx_mag
+        sta ca_delta_mag
+        lda motion_dx_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_b_wx_lo
+        lda ca_out_hi
+        sta cb_b_wx_hi
+        lda ca_out_sgn
+        sta cb_b_wx_sgn
+
+        lda cb_b_wy_lo
+        sta ca_base_lo
+        lda cb_b_wy_hi
+        sta ca_base_hi
+        lda cb_b_wy_sgn
+        sta ca_base_sgn
+        lda motion_dy_mag
+        sta ca_delta_mag
+        lda motion_dy_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta cb_b_wy_lo
+        lda ca_out_hi
+        sta cb_b_wy_hi
+        lda ca_out_sgn
+        sta cb_b_wy_sgn
+
+        lda cb_b_zdist
+        sta ca_base_lo
+        lda cb_b_zdist+1
+        sta ca_base_hi
+        lda #0
+        sta ca_base_sgn
+        lda motion_dz_mag
+        sta ca_delta_mag
+        lda motion_dz_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        jsr motion_z_valid_or_clamp
+        bcc _astb_respawn
+        lda ca_out_lo
+        sta cb_b_zdist
+        lda ca_out_hi
+        sta cb_b_zdist+1
+_astb_done:
+        rts
+_astb_respawn:
+        jmp respawn_cobra_b
+
+motion_z_valid_or_clamp:
+        lda ca_out_sgn
+        bmi _mz_bad
+        lda ca_out_hi
+        cmp #>COBRA_Z_MIN
+        bcc _mz_bad
+        bne _mz_check_max
+        lda ca_out_lo
+        cmp #<COBRA_Z_MIN
+        bcc _mz_bad
+_mz_check_max:
+        lda ca_out_hi
+        cmp #>COBRA_Z_MAX
+        bcc _mz_ok
+        bne _mz_clamp
+        lda ca_out_lo
+        cmp #<COBRA_Z_MAX
+        bcc _mz_ok
+_mz_clamp:
+        lda #<COBRA_Z_MAX
+        sta ca_out_lo
+        lda #>COBRA_Z_MAX
+        sta ca_out_hi
+        lda #0
+        sta ca_out_sgn
+_mz_ok:
+        sec
+        rts
+_mz_bad:
+        clc
+        rts
+
+respawn_cobra_a:
+        lda #0
+        sta cb_a_wx_lo
+        sta cb_a_wx_hi
+        sta cb_a_wx_sgn
+        sta cb_a_wy_lo
+        sta cb_a_wy_hi
+        sta cb_a_wy_sgn
+        lda #<COBRA_Z_MAX
+        sta cb_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_zdist+1
+        rts
+
+respawn_cobra_b:
+        lda #COBRA_B_WX_LO
+        sta cb_b_wx_lo
+        lda #COBRA_B_WX_HI
+        sta cb_b_wx_hi
+        lda #COBRA_B_WX_SGN
+        sta cb_b_wx_sgn
+        lda #0
+        sta cb_b_wy_lo
+        sta cb_b_wy_hi
+        sta cb_b_wy_sgn
+        lda #<COBRA_Z_MAX
+        sta cb_b_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_b_zdist+1
+        rts
+
+motion_dx_mag: .byte 0
+motion_dx_sgn: .byte 0
+motion_dy_mag: .byte 0
+motion_dy_sgn: .byte 0
+motion_dz_mag: .byte 0
+motion_dz_sgn: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1888,8 +2946,6 @@ _crv_dec:
 
 
 ac_key:              .byte 0
-ac_zlo:              .byte 0
-ac_zhi:              .byte 0
 cb_roll_rate:        .byte 0
 ; cb_pitch_rate is 16-bit signed (cb_pitch_rate = low byte, cb_pitch_rate_hi =
 ; high/sign-extension byte). Wider than 8-bit so the ramp can keep climbing
@@ -1911,22 +2967,60 @@ cb_fire_flash:       .byte 0
 cb_death_flash:      .byte 0
 cb_hp:               .byte COBRA_HP_MAX
 cb_color:            .byte COBRA_COLOR
-; Camera-pitch -> cobra translation. effective_cy is the screen-space Y where
-; the cobra's centre is rendered this frame; it shifts as the player pitches
-; (sin(view_pitch) * 256 / 1 = sin_mag pixels offset from COBRA_CY).
-; target_cy_world is the same shift expressed in world units (sin*cb_zdist) and
-; drives the bounding-sphere hit test in check_laser_hit.
-effective_cy:        .byte COBRA_CY
+; Cobra A world-relative position. Z stays in the original cb_zdist zero-page
+; slot because projection code already treats that as the primary target depth.
+cb_a_wx_lo:          .byte 0
+cb_a_wx_hi:          .byte 0
+cb_a_wx_sgn:         .byte 0
+cb_a_wy_lo:          .byte 0
+cb_a_wy_hi:          .byte 0
+cb_a_wy_sgn:         .byte 0
+; Camera-space target centre after applying player pitch to a world-relative
+; target position (tgt_w*). target_c[xy]_world also drive the line-of-fire hit
+; test on whichever target was rendered last this frame.
+target_cx_world_lo:  .byte 0
+target_cx_world_hi:  .byte 0
+target_cx_world_sgn: .byte 0
 target_cy_world_lo:  .byte 0
 target_cy_world_hi:  .byte 0
 target_cy_world_sgn: .byte 0
-; Render-gate flag. compute_view_trig sets this when the camera is pitched far
-; enough that the cobra is either physically behind the camera (cos < 0) or its
-; projected centre falls outside the viewport top/bottom. draw_cobra_at returns
-; immediately when set, giving the proper "target out of view" feel as the
-; player pitches through 360 degrees.
+target_cz_world_lo:  .byte 0
+target_cz_world_hi:  .byte 0
+target_cz_world_sgn: .byte 0
+; World-space target position scratch -- caller fills these before invoking
+; compute_target_camera_position to drive the camera-frame transform.
+tgt_wx_lo:           .byte 0
+tgt_wx_hi:           .byte 0
+tgt_wx_sgn:          .byte 0
+tgt_wy_lo:           .byte 0
+tgt_wy_hi:           .byte 0
+tgt_wy_sgn:          .byte 0
+tgt_wz_lo:           .byte 0
+tgt_wz_hi:           .byte 0
+; Cobra B world-relative position.
+cb_b_wx_lo:          .byte 0
+cb_b_wx_hi:          .byte 0
+cb_b_wx_sgn:         .byte 0
+cb_b_wy_lo:          .byte 0
+cb_b_wy_hi:          .byte 0
+cb_b_wy_sgn:         .byte 0
+cb_b_zdist:          .word 0
+
+; Per-ship world-frame yaw (rotation around world Y axis). Each ship has its
+; own orientation, so cobra A can face the player while cobra B is broadside,
+; etc. Set the active yaw_*_mag/sgn pair from the ship's angle via
+; set_yaw_trig before calling draw_cobra_at; yaw_xz_inplace then folds it into
+; rotate_vertex_combined / compute_face_visibility.
+cb_a_yaw:            .byte 0
+cb_b_yaw:            .byte 0
+yaw_sin_mag:         .byte 0
+yaw_sin_sgn:         .byte 0
+yaw_cos_mag:         .byte 0
+yaw_cos_sgn:         .byte 0
+; Render-gate flag. compute_target_camera_position sets this when the target
+; centre is behind the camera or too close to the near plane for unclipped line
+; rendering. draw_cobra_at bails out at the top when this is non-zero.
 cobra_off_screen:    .byte 0
-cobra_visible_gate:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1969,7 +3063,6 @@ _cz_neg:
 
 _cz_mag: .byte 0
 _cz_sgn: .byte 0
-cvt_offset: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -2311,12 +3404,29 @@ draw_cobra:
         lda #0
         sta cb_angle
         sta cb_pangle
+        sta cb_pangle_lo
         ; Static-view distance: park the ship at the mid value.
         lda #<COBRA_Z_MID
         sta cb_zdist
         lda #>COBRA_Z_MID
         sta cb_zdist+1
         jsr compute_view_trig
+        lda #0
+        jsr set_yaw_trig
+        lda #0
+        sta tgt_wx_lo
+        sta tgt_wx_hi
+        sta tgt_wx_sgn
+        sta tgt_wy_lo
+        sta tgt_wy_hi
+        sta tgt_wy_sgn
+        lda cb_zdist
+        sta tgt_wz_lo
+        lda cb_zdist+1
+        sta tgt_wz_hi
+        jsr compute_target_camera_position
+        lda #COBRA_COLOR
+        sta cb_color
         jmp draw_cobra_at
 
 
@@ -2325,6 +3435,7 @@ cobra_tmp:  .byte 0
 vertex_screen_x_lo:  .fill 28, 0
 vertex_screen_x_hi:  .fill 28, 0
 vertex_screen_y:     .fill 28, 0
+vertex_screen_valid: .fill 28, 0
 face_visible:        .fill 13, 0
 
 
