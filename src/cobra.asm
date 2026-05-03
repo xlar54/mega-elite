@@ -467,7 +467,8 @@ precompute_composites:
 ;   roofv = ( 0,      127,    0      )
 ;   sidev = ( cos(y),   0,   -sin(y))
 ;
-; |sin| and |cos| are 0..127 (SNE table units); the 127 in roofv approximates
+; |sin| and |cos| from smooth_signed_sin are 0..255 (SNE table peaks at $FF),
+; so "1.0" in this representation is 255 -- that's what we use for roofv's
 ; identity Y. Sign packing matches cobra blueprint format: bit7=sgn_x,
 ; bit6=sgn_y, bit5=sgn_z.
 ;---------------------------------------------------------------------------------------
@@ -505,13 +506,13 @@ set_orientation_from_yaw:
         ora cb_tmp
         sta (cur_orient_ptr),y
 
-        ; --- roofv = (0, 127, 0) ---
+        ; --- roofv = (0, 255, 0) ---
         iny                             ; y=4
         lda #0
         sta (cur_orient_ptr),y          ; roofv_xmag
         iny
-        lda #127
-        sta (cur_orient_ptr),y          ; roofv_ymag (~ 1.0 in SNE units)
+        lda #255
+        sta (cur_orient_ptr),y          ; roofv_ymag (1.0 in SNE-255 units)
         iny
         lda #0
         sta (cur_orient_ptr),y          ; roofv_zmag
@@ -2665,6 +2666,20 @@ _ac_after_speed:
         lda cb_b_zdist+1
         sta tgt_wz_hi
         jsr compute_target_camera_position
+        ; Snapshot camera-frame position for the radar (compute_target_camera_position
+        ; clobbers target_c* on the next call).
+        lda target_cx_world_hi
+        sta cb_b_cam_x_hi
+        lda target_cx_world_sgn
+        sta cb_b_cam_x_sgn
+        lda target_cy_world_hi
+        sta cb_b_cam_y_hi
+        lda target_cy_world_sgn
+        sta cb_b_cam_y_sgn
+        lda target_cz_world_hi
+        sta cb_b_cam_z_hi
+        lda target_cz_world_sgn
+        sta cb_b_cam_z_sgn
         jsr draw_cobra_at
 
         ; --- Cobra A (the chase target): full x/y/z world-relative position.
@@ -2698,11 +2713,25 @@ _ac_a_store_color:
         lda cb_zdist+1
         sta tgt_wz_hi
         jsr compute_target_camera_position
+        ; Snapshot camera-frame position for the radar.
+        lda target_cx_world_hi
+        sta cb_a_cam_x_hi
+        lda target_cx_world_sgn
+        sta cb_a_cam_x_sgn
+        lda target_cy_world_hi
+        sta cb_a_cam_y_hi
+        lda target_cy_world_sgn
+        sta cb_a_cam_y_sgn
+        lda target_cz_world_hi
+        sta cb_a_cam_z_hi
+        lda target_cz_world_sgn
+        sta cb_a_cam_z_sgn
         jsr draw_cobra_at
 
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
+        jsr scanner_update              ; radar dots+sticks for both cobras
         jsr wait_vblank
         jsr cockpit_flip_buffers
         jmp _ac_loop
@@ -3468,6 +3497,23 @@ cb_b_sidev:          .fill 4, 0
 cb_a_speed:          .byte 0
 cb_b_speed:          .byte 0
 
+; Per-ship camera-space position high bytes + signs, snapshotted right after
+; each compute_target_camera_position call in _ac_render. The radar reads
+; these so dots rotate with the player's view, matching Elite's SCAN which
+; consumes camera-frame INWK rather than world-frame coordinates.
+cb_a_cam_x_hi:       .byte 0
+cb_a_cam_x_sgn:      .byte 0
+cb_a_cam_y_hi:       .byte 0
+cb_a_cam_y_sgn:      .byte 0
+cb_a_cam_z_hi:       .byte 0
+cb_a_cam_z_sgn:      .byte 0
+cb_b_cam_x_hi:       .byte 0
+cb_b_cam_x_sgn:      .byte 0
+cb_b_cam_y_hi:       .byte 0
+cb_b_cam_y_sgn:      .byte 0
+cb_b_cam_z_hi:       .byte 0
+cb_b_cam_z_sgn:      .byte 0
+
 ; Effective orientation = R_camera * ship_orientation. Computed once per ship
 ; per frame (compute_effective_orientation) and read 9 times per vertex inside
 ; rotate_loaded_vector_combined. Unpacked sign-magnitude per component so the
@@ -3685,7 +3731,7 @@ draw_dashboard:
         jsr _dd_frame
         jsr _dd_bars_left
         jsr _dd_bars_right
-        jsr _dd_scanner
+        jsr draw_scanner_background
         rts
 
 
@@ -3704,7 +3750,7 @@ _dd_frame:
 _dd_bars_left:
         ldx #0
 _ddl_loop:
-        stx _dd_idx
+        stx dd_idx
         ; rect_y = DASH_BAR_Y0 + idx*DASH_BAR_DY
         txa
         asl
@@ -3733,7 +3779,7 @@ _ddl_loop:
         sec                             ; filled rect
         jsr draw_rect
 
-        ldx _dd_idx
+        ldx dd_idx
         inx
         cpx #6
         bne _ddl_loop
@@ -3743,7 +3789,7 @@ _ddl_loop:
 _dd_bars_right:
         ldx #0
 _ddr_loop:
-        stx _dd_idx
+        stx dd_idx
         txa
         asl
         asl
@@ -3771,40 +3817,377 @@ _ddr_loop:
         sec
         jsr draw_rect
 
-        ldx _dd_idx
+        ldx dd_idx
         inx
         cpx #6
         bne _ddr_loop
         rts
 
 
-_dd_scanner:
-        ; outline rectangle 90, 144 -> 230, 196 (size 140 x 52)
-        lda #90
-        sta rect_x
-        lda #0
-        sta rect_x+1
-        lda #144
-        sta rect_y
-        lda #<140
-        sta rect_w
-        lda #>140
-        sta rect_w+1
-        lda #52
-        sta rect_h
+draw_scanner_background:
+        ; Elite-style radar: outer ellipse representing the equatorial plane
+        ; from above + a smaller inner ellipse for closer range, plus a single
+        ; vertical centre line marking the front-back axis. Dots and sticks
+        ; sit inside the ellipse, with the stick base on the ellipse's "horizon".
+        ;
+        ; Outer ellipse: cx=160, cy=170, rx=66, ry=24 (fits inside scanner box
+        ; at x=90..230, y=144..196 with a 4/2px margin).
+        lda #<160
+        sta elip_cx
+        lda #>160
+        sta elip_cx+1
+        lda #170
+        sta elip_cy
+        lda #66
+        sta elip_rx
+        lda #24
+        sta elip_ry
         lda #DASH_SCAN_COL
-        sta rect_col
+        sta elip_col
         lda #0
-        sta rect_grad
-        clc                             ; outline (not filled)
-        jsr draw_rect
+        sta elip_grad
+        clc
+        jsr draw_ellipse
 
-        ; crosshairs through scanner centre (160, 170)
-        DD_HLINE 100, 220, 170, DASH_SCAN_COL
+        ; Inner ellipse: half-size, marks the close-range threshold.
+        lda #<160
+        sta elip_cx
+        lda #>160
+        sta elip_cx+1
+        lda #170
+        sta elip_cy
+        lda #33
+        sta elip_rx
+        lda #12
+        sta elip_ry
+        lda #DASH_SCAN_COL
+        sta elip_col
+        lda #0
+        sta elip_grad
+        clc
+        jsr draw_ellipse
+
+        ; Vertical front-back axis line.
         DD_VLINE 160, 148, 192, DASH_SCAN_COL
         rts
 
-_dd_idx: .byte 0
+dd_idx: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; Scanner / radar
+;
+; Each frame, plot every visible ship as a vertical "stick + dot" on the
+; scanner. Mirrors Elite's SCAN routine, retargeted to our 140x52 scanner
+; centred at (160, 170):
+;
+;   x_dot   = 160 + signed_x_hi              (signed_x_hi = world_x_hi with sign byte)
+;   base_y  = 170 - z_hi/4                   (z is always positive in our setup)
+;   stick_h = -signed_y_hi / 2               (above player -> stick goes up)
+;   dot_y   = clamp(base_y + stick_h, SCAN_TOP, SCAN_BOTTOM)
+;
+; A ship is rejected from the scanner if any of |x_hi|, |y_hi|, |z_hi| >= 64
+; (matches Elite's bit-6/7-set test). To keep the dashboard from accumulating
+; stale dots, we remember each ship's last drawn position and erase it before
+; drawing this frame's. After undraws, the crosshair is re-stroked because
+; undrawing might have nicked it where last frame's stick crossed.
+;
+; The scanner draws on CHAR_DATA bank (the dashboard is shared between both
+; double-buffer pages -- see cockpit_retarget_view, which only flips rows
+; 0..16). bitmap_draw_bank is saved and restored by scanner_update.
+;---------------------------------------------------------------------------------------
+
+SCAN_X_CENTER   = 160
+SCAN_Y_CENTER   = 170
+SCAN_TOP        = 148
+SCAN_BOTTOM     = 192
+SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
+
+
+;---------------------------------------------------------------------------------------
+; scanner_update - update both cobras' radar dots+sticks once per frame.
+; Called from _ac_render after redraw_sp_bar; reads cb_*_wx_*, cb_*_wy_*,
+; and cb_zdist / cb_b_zdist for current world positions.
+;---------------------------------------------------------------------------------------
+scanner_update:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Disable per-pixel viewport clipping; the scanner sits below it.
+        lda #0
+        sta plot_clip_enabled
+
+        ; --- Erase last frame's positions (cobra A then B) ---
+        lda cb_a_scan_visible
+        beq _su_undraw_b
+        lda cb_a_scan_x
+        sta sc_dot_x
+        lda cb_a_scan_dot_y
+        sta sc_dot_y
+        lda cb_a_scan_base_y
+        sta sc_base_y
+        lda #0                          ; black -- erase
+        sta sc_color
+        jsr scanner_draw_stick
+_su_undraw_b:
+        lda cb_b_scan_visible
+        beq _su_redraw_crosshair
+        lda cb_b_scan_x
+        sta sc_dot_x
+        lda cb_b_scan_dot_y
+        sta sc_dot_y
+        lda cb_b_scan_base_y
+        sta sc_base_y
+        lda #0
+        sta sc_color
+        jsr scanner_draw_stick
+
+_su_redraw_crosshair:
+        ; Repair the scanner outline + axis line where last frame's sticks may
+        ; have nicked them. draw_scanner_background redraws both ellipses + the vertical
+        ; line in roughly ~500 plot_pixel calls, which is cheap enough to do
+        ; every frame and avoids any per-stick column-saving bookkeeping.
+        jsr draw_scanner_background
+
+        ; --- Cobra A ---
+        ; Use the camera-frame snapshot from this frame's render so radar
+        ; dots rotate with the player's view (matches Elite's SCAN consuming
+        ; INWK after MVEIT applied camera rotation).
+        lda cb_a_cam_x_hi
+        sta sc_x_hi
+        lda cb_a_cam_x_sgn
+        sta sc_x_sgn
+        lda cb_a_cam_y_hi
+        sta sc_y_hi
+        lda cb_a_cam_y_sgn
+        sta sc_y_sgn
+        lda cb_a_cam_z_hi
+        sta sc_z_hi
+        lda cb_a_cam_z_sgn
+        bmi _su_a_save_invisible        ; behind camera -> off radar
+        jsr scanner_compute_dot_pos
+        lda sc_visible
+        beq _su_a_save_invisible
+        lda #SCAN_FOE_COLOR
+        sta sc_color
+        jsr scanner_draw_stick
+        lda sc_dot_x
+        sta cb_a_scan_x
+        lda sc_dot_y
+        sta cb_a_scan_dot_y
+        lda sc_base_y
+        sta cb_a_scan_base_y
+        lda #1
+        sta cb_a_scan_visible
+        bra _su_b
+_su_a_save_invisible:
+        lda #0
+        sta cb_a_scan_visible
+
+_su_b:
+        lda cb_b_cam_x_hi
+        sta sc_x_hi
+        lda cb_b_cam_x_sgn
+        sta sc_x_sgn
+        lda cb_b_cam_y_hi
+        sta sc_y_hi
+        lda cb_b_cam_y_sgn
+        sta sc_y_sgn
+        lda cb_b_cam_z_hi
+        sta sc_z_hi
+        lda cb_b_cam_z_sgn
+        bmi _su_b_save_invisible
+        jsr scanner_compute_dot_pos
+        lda sc_visible
+        beq _su_b_save_invisible
+        lda #SCAN_FOE_COLOR
+        sta sc_color
+        jsr scanner_draw_stick
+        lda sc_dot_x
+        sta cb_b_scan_x
+        lda sc_dot_y
+        sta cb_b_scan_dot_y
+        lda sc_base_y
+        sta cb_b_scan_base_y
+        lda #1
+        sta cb_b_scan_visible
+        bra _su_done
+_su_b_save_invisible:
+        lda #0
+        sta cb_b_scan_visible
+
+_su_done:
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_compute_dot_pos - given a ship's high-byte world position (sc_x_hi,
+; sc_x_sgn, sc_y_hi, sc_y_sgn, sc_z_hi), produce screen coordinates for the
+; radar dot and stick base. Sets sc_visible = 1 if the ship fits inside the
+; scanner range, else 0. Z is treated as always positive (our position update
+; respawns ships that cross to negative z, so off-screen-behind never happens).
+;---------------------------------------------------------------------------------------
+scanner_compute_dot_pos:
+        ; Reject if any |hi| has bit 6 or 7 set (>= 64).
+        lda sc_x_hi
+        ora sc_y_hi
+        ora sc_z_hi
+        and #$C0
+        beq _scdp_in_range
+        lda #0
+        sta sc_visible
+        rts
+_scdp_in_range:
+
+        ; x_dot = SCAN_X_CENTER +/- |x_hi|
+        bit sc_x_sgn
+        bmi _scdp_x_neg
+        clc
+        lda #SCAN_X_CENTER
+        adc sc_x_hi
+        bra _scdp_x_set
+_scdp_x_neg:
+        sec
+        lda #SCAN_X_CENTER
+        sbc sc_x_hi
+_scdp_x_set:
+        sta sc_dot_x
+
+        ; base_y = SCAN_Y_CENTER - z_hi/4 (z_hi is unsigned in [0,63])
+        lda sc_z_hi
+        lsr
+        lsr
+        sta cb_tmp
+        sec
+        lda #SCAN_Y_CENTER
+        sbc cb_tmp
+        sta sc_base_y
+
+        ; stick_h_mag = |y_hi|/2; sign is FLIPPED from sc_y_sgn (so positive
+        ; world y gives a negative stick that drives the dot upward on screen).
+        lda sc_y_hi
+        lsr
+        sta cb_tmp                      ; |stick_h|
+
+        bit sc_y_sgn
+        bpl _scdp_dot_up                ; y_sgn positive -> dot goes UP
+        ; y_sgn negative (ship below player) -> dot goes DOWN (base_y + |stick|)
+        clc
+        lda sc_base_y
+        adc cb_tmp
+        bra _scdp_dot_clamp
+_scdp_dot_up:
+        sec
+        lda sc_base_y
+        sbc cb_tmp
+
+_scdp_dot_clamp:
+        ; Clamp to [SCAN_TOP+1, SCAN_BOTTOM] so the 2x2 dot's upward extension
+        ; (sc_dot_y - 1) stays at SCAN_TOP or below -- never bleeds onto the
+        ; dashboard frame above the scanner.
+        cmp #SCAN_TOP+1
+        bcs _scdp_check_max
+        lda #SCAN_TOP+1
+_scdp_check_max:
+        cmp #SCAN_BOTTOM+1
+        bcc _scdp_dot_set
+        lda #SCAN_BOTTOM
+_scdp_dot_set:
+        sta sc_dot_y
+        lda #1
+        sta sc_visible
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_draw_stick - draw a vertical line from sc_base_y to sc_dot_y at
+; column sc_dot_x, plus a 2x2 "double-height" dot at the (sc_dot_x, sc_dot_y)
+; endpoint, all in sc_color. The dot extends up-right from the endpoint so
+; both extension pixels stay inside the scanner box.
+; Pass sc_color = 0 to erase.
+;---------------------------------------------------------------------------------------
+scanner_draw_stick:
+        ; --- vertical stick (line from base_y to dot_y) ---
+        lda sc_dot_x
+        sta line_x0
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda sc_dot_y
+        sta line_y0
+        lda sc_base_y
+        sta line_y1
+        lda sc_color
+        sta line_col
+        jsr draw_line
+
+        ; --- 2x2 dot extension (3 extra pixels around (sc_dot_x, sc_dot_y)) ---
+        ; Pixel: (sc_dot_x + 1, sc_dot_y)
+        lda sc_dot_x
+        clc
+        adc #1
+        sta plot_x
+        lda #0
+        sta plot_x+1
+        lda sc_dot_y
+        sta plot_y
+        lda sc_color
+        sta plot_col
+        jsr plot_pixel
+
+        ; Pixel: (sc_dot_x, sc_dot_y - 1)
+        lda sc_dot_x
+        sta plot_x
+        lda #0
+        sta plot_x+1
+        lda sc_dot_y
+        sec
+        sbc #1
+        sta plot_y
+        lda sc_color
+        sta plot_col
+        jsr plot_pixel
+
+        ; Pixel: (sc_dot_x + 1, sc_dot_y - 1)
+        lda sc_dot_x
+        clc
+        adc #1
+        sta plot_x
+        lda #0
+        sta plot_x+1
+        lda sc_dot_y
+        sec
+        sbc #1
+        sta plot_y
+        lda sc_color
+        sta plot_col
+        jmp plot_pixel
+
+
+sc_x_hi:    .byte 0
+sc_x_sgn:   .byte 0
+sc_y_hi:    .byte 0
+sc_y_sgn:   .byte 0
+sc_z_hi:    .byte 0
+sc_dot_x:   .byte 0
+sc_dot_y:   .byte 0
+sc_base_y:  .byte 0
+sc_visible: .byte 0
+sc_color:   .byte 0
+
+cb_a_scan_x:        .byte 0
+cb_a_scan_dot_y:    .byte 0
+cb_a_scan_base_y:   .byte 0
+cb_a_scan_visible:  .byte 0
+cb_b_scan_x:        .byte 0
+cb_b_scan_dot_y:    .byte 0
+cb_b_scan_base_y:   .byte 0
+cb_b_scan_visible:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
