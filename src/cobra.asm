@@ -1374,28 +1374,42 @@ _pr_cx_sgn: .byte 0
 ; for the target's screen-side position.
 ;---------------------------------------------------------------------------------------
 compute_face_visibility:
-        ; Scale the target centre down to a common 8-bit magnitude for the dot
-        ; product. If any component needs a high byte, use all high bytes so the
-        ; x/y/z ratios stay coherent; otherwise use all low bytes for close-in
-        ; small values.
-        lda target_cx_world_hi
-        ora target_cy_world_hi
-        ora target_cz_world_hi
-        beq _cf_use_lo
-        lda target_cx_world_hi
-        sta _cf_cxmag
-        lda target_cy_world_hi
-        sta _cf_cymag
-        lda target_cz_world_hi
-        sta _cf_czmag
-        bra _cf_scale_done
-_cf_use_lo:
+        ; Reduce the target-centre vector to 8-bit magnitudes. We can't just
+        ; pick "use hi if any hi != 0, else use lo" -- for typical mid-screen
+        ; ships z_hi is small (3 for z=850), and the per-component dot uses
+        ; elite_fmltu (which returns the high byte of an 8x8=16 product), so
+        ; face_normal * 3 / 256 = 0 for every face. Every dot collapses to
+        ; zero, the cmp #0 branch counts that as "visible", and back-face
+        ; culling silently fails.
+        ;
+        ; Mirror Elite's LL90 trick instead: right-shift all three components
+        ; together until every hi byte is zero, then dot-product on the low
+        ; bytes. Shifting by the same amount preserves the x:y:z ratios, so
+        ; the sign of each per-face dot is unchanged.
         lda target_cx_world_lo
         sta _cf_cxmag
+        lda target_cx_world_hi
+        sta _cf_cxhi
         lda target_cy_world_lo
         sta _cf_cymag
+        lda target_cy_world_hi
+        sta _cf_cyhi
         lda target_cz_world_lo
         sta _cf_czmag
+        lda target_cz_world_hi
+        sta _cf_czhi
+_cf_scale_loop:
+        lda _cf_cxhi
+        ora _cf_cyhi
+        ora _cf_czhi
+        beq _cf_scale_done
+        lsr _cf_cxhi
+        ror _cf_cxmag
+        lsr _cf_cyhi
+        ror _cf_cymag
+        lsr _cf_czhi
+        ror _cf_czmag
+        bra _cf_scale_loop
 _cf_scale_done:
         lda target_cx_world_sgn
         sta _cf_cxsgn
@@ -1497,6 +1511,9 @@ _cf_store:
 _cf_cxmag: .byte 0
 _cf_cymag: .byte 0
 _cf_czmag: .byte 0
+_cf_cxhi:  .byte 0                      ; high bytes used during the LL90-style
+_cf_cyhi:  .byte 0                      ; right-shift loop that reduces the
+_cf_czhi:  .byte 0                      ; target centre to 8-bit magnitudes
 _cf_cxsgn: .byte 0
 _cf_cysgn: .byte 0
 _cf_czsgn: .byte 0
@@ -2008,6 +2025,11 @@ animate_cobra:
         lda #>sidewinder_blueprint
         sta cb_b_blueprint_ptr+1
 
+        ; Always start in the front view (F1) regardless of where the
+        ; previous run left things.
+        lda #0
+        sta cb_current_view
+
         ; Drain any stale keys queued from the previous screens.
         lda #0
         sta $D610
@@ -2140,6 +2162,18 @@ _ac_drain:
         cmp #' '
         beq _ac_drain
 
+        ; Function keys -- swap view by rotating every ship's position +
+        ; orientation around world Y. Each handler tail-calls switch_view,
+        ; which is a no-op when the view is already current.
+        cmp #$85                        ; F1 = front
+        beq _ac_view_front
+        cmp #$86                        ; F3 = rear
+        beq _ac_view_rear
+        cmp #$87                        ; F5 = left
+        beq _ac_view_left
+        cmp #$88                        ; F7 = right
+        beq _ac_view_right
+
         cmp #','
         beq _ac_yaw_left
         cmp #'<'
@@ -2155,6 +2189,23 @@ _ac_drain:
         cmp #$58                        ; 'X'
         beq _ac_pitch_dn
         jmp _ac_drain                   ; unrecognised key -- check next buffered
+
+_ac_view_front:
+        lda #0
+        jsr switch_view
+        jmp _ac_drain
+_ac_view_right:
+        lda #1
+        jsr switch_view
+        jmp _ac_drain
+_ac_view_rear:
+        lda #2
+        jsr switch_view
+        jmp _ac_drain
+_ac_view_left:
+        lda #3
+        jsr switch_view
+        jmp _ac_drain
 
 _ac_yaw_left:                           ; (now: roll left -- decrements roll rate)
         lda cb_roll_rate
@@ -2368,6 +2419,238 @@ _ac_a_after_render:
         jmp _ac_loop
 
 _ac_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; load_commander_screen - attract loop. Caller has already drawn the cockpit
+; chrome + ELITE banner + "Load New Commander (Y/N)?" prompt. This routine
+; centres a tumbling Cobra in the viewport and waits for Y. Returns when Y
+; is pressed; STOP also exits.
+;---------------------------------------------------------------------------------------
+; Attract-screen distance, matching Elite TITLE's ldy #210 + final z_hi=1:
+;   z = 1 * 256 + 210 = 466. Closer than COBRA_Z_MID so the cobra fills
+;   more of the viewport and the natural ~2x silhouette-width variation
+;   between head-on and edge-on poses doesn't read as the ship "jumping".
+LCS_Z_DIST = 466
+
+load_commander_screen:
+        ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
+        lda #0
+        sta cb_a_wx_lo
+        sta cb_a_wx_hi
+        sta cb_a_wx_sgn
+        sta cb_a_wy_lo
+        sta cb_a_wy_hi
+        sta cb_a_wy_sgn
+        sta cb_a_z_sgn
+        lda #<LCS_Z_DIST
+        sta cb_zdist
+        lda #>LCS_Z_DIST
+        sta cb_zdist+1
+
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
+
+        lda #0
+        sta cb_a_speed
+        ; Roll/pitch rate. Elite's MVS5 effectively rotates by orient/16
+        ; per frame (no damping at INWK+29/30 = 127), but Elite uses a
+        ; 16-bit matrix-multiply form with a (1 - 1/512) decay, so it stays
+        ; orthonormal. Our Minsky-form primitive is 8-bit and saturates at
+        ; 255 in signed_add_sat, so at theta=16 the orient block drifts
+        ; non-uniform and the cobra silhouette stretches. theta=8 is still
+        ; a clearly visible compound tumble, AND we TIDY every frame below
+        ; (cheap in attract since only A renders) to stop drift from
+        ; accumulating between full re-orthogonalisations.
+        lda #8
+        sta cb_a_self_alpha_mag
+        lda #0
+        sta cb_a_self_alpha_sgn
+        lda #8
+        sta cb_a_self_beta_mag
+        lda #0
+        sta cb_a_self_beta_sgn
+
+        lda #<cobra_blueprint
+        sta cb_a_blueprint_ptr
+        lda #>cobra_blueprint
+        sta cb_a_blueprint_ptr+1
+
+        ; --- Cobra B: parked far away with no motion or self-rotation, never
+        ;     drawn during attract. mveit_advance still touches it harmlessly.
+        lda #0
+        sta cb_b_wx_lo
+        sta cb_b_wx_hi
+        sta cb_b_wx_sgn
+        sta cb_b_wy_lo
+        sta cb_b_wy_hi
+        sta cb_b_wy_sgn
+        sta cb_b_z_sgn
+        lda #<COBRA_Z_MAX
+        sta cb_b_zdist
+        lda #>COBRA_Z_MAX
+        sta cb_b_zdist+1
+
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
+
+        lda #0
+        sta cb_b_speed
+        sta cb_b_self_alpha_mag
+        sta cb_b_self_alpha_sgn
+        sta cb_b_self_beta_mag
+        sta cb_b_self_beta_sgn
+
+        ; --- Player: stationary, no rotation, no fire/death state ---
+        lda #0
+        sta player_speed
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta cb_current_view
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta cb_death_flash
+
+        lda #COBRA_HP_MAX
+        sta cb_hp
+        lda #COBRA_COLOR
+        sta cb_color
+
+        lda #`CHAR_DATA_ALT
+        sta bitmap_draw_bank
+
+        ; Drain any keys queued before we got here.
+        lda #0
+        sta $D610
+        sta $D610
+        sta $D610
+
+_lcs_loop:
+        ; -------- STOP key (row 7 col 7) -> bail out --------
+        lda #$7F
+        sta $DC00
+        lda $DC01
+        and #$80
+        beq _lcs_done
+
+        ; -------- $D610 buffer: Y exits the attract loop, others ignored --------
+_lcs_drain:
+        lda $D610
+        beq _lcs_render
+        sta cb_tmp
+        lda #0
+        sta $D610
+        lda cb_tmp
+        cmp #'Y'
+        beq _lcs_done
+        cmp #'y'
+        beq _lcs_done
+        cmp #$D9                        ; PETSCII shifted 'Y'
+        beq _lcs_done
+        bra _lcs_drain                  ; ignore everything else
+
+_lcs_render:
+        ; Re-anchor A at the centre every frame. The full mveit pipeline is
+        ; bypassed below, but this keeps cb_a_w* clean in case anything else
+        ; touches them between frames. Mirrors Elite TITLE's TLL2 loop, which
+        ; forcibly stores 0 into x_lo/y_lo and distaway into z_lo every frame
+        ; right before drawing.
+        lda #0
+        sta cb_a_wx_lo
+        sta cb_a_wx_hi
+        sta cb_a_wx_sgn
+        sta cb_a_wy_lo
+        sta cb_a_wy_hi
+        sta cb_a_wy_sgn
+        sta cb_a_z_sgn
+        lda #<LCS_Z_DIST
+        sta cb_zdist
+        lda #>LCS_Z_DIST
+        sta cb_zdist+1
+
+        ; Skip mveit_advance entirely -- it occasionally triggered a respawn
+        ; (likely a transient z_sgn flip from rotate_pos_pair_inplace's HW
+        ; multiplier path), snapping the cobra to COBRA_Z_MAX and making it
+        ; "jump" small/distant. For the attract scene we only need A's orient
+        ; vectors to spin, not the full physics pass. Stage the self
+        ; alpha/beta into mveit_alpha/beta and rotate A around its own
+        ; roof/nose and roof/side axes, matching Elite's MVS5 title tumble.
+        lda cb_a_self_alpha_mag
+        sta mveit_alpha_mag
+        lda cb_a_self_alpha_sgn
+        sta mveit_alpha_sgn
+        lda cb_a_self_beta_mag
+        sta mveit_beta_mag
+        lda cb_a_self_beta_sgn
+        sta mveit_beta_sgn
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr mveit_rotate_self_block
+
+        ; TIDY every frame in the attract loop. The in-game pipeline only
+        ; runs TIDY every 16 frames because it pays for two ships, but here
+        ; only A renders so the cost is fine, and tidying immediately after
+        ; each rotation prevents the Minsky-form drift from accumulating
+        ; into the saturated, stretched silhouette we'd otherwise see.
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
+
+        jsr cockpit_select_back_buffer
+        lda #$00
+        jsr clear_bitmap_viewport
+        jsr update_and_plot_stars
+
+        ; Render only Cobra A.
+        lda #COBRA_COLOR
+        sta cb_color
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        lda cb_a_wx_lo
+        sta tgt_wx_lo
+        lda cb_a_wx_hi
+        sta tgt_wx_hi
+        lda cb_a_wx_sgn
+        sta tgt_wx_sgn
+        lda cb_a_wy_lo
+        sta tgt_wy_lo
+        lda cb_a_wy_hi
+        sta tgt_wy_hi
+        lda cb_a_wy_sgn
+        sta tgt_wy_sgn
+        lda cb_zdist
+        sta tgt_wz_lo
+        lda cb_zdist+1
+        sta tgt_wz_hi
+        jsr compute_target_camera_position
+        lda cb_a_blueprint_ptr
+        sta cur_blueprint_ptr
+        lda cb_a_blueprint_ptr+1
+        sta cur_blueprint_ptr+1
+        jsr draw_cobra_at
+
+        jsr draw_cockpit_border
+        jsr wait_vblank
+        jsr cockpit_flip_buffers
+        jmp _lcs_loop
+
+_lcs_done:
         rts
 
 
@@ -3179,7 +3462,7 @@ tidy_ship:
         and #$80
         sta sa_b_sgn
 
-        jsr signed_add
+        jsr signed_add_sat
         sta tidy_sx
         stx tidy_sx_sgn
 
@@ -3205,7 +3488,7 @@ tidy_ship:
         and #$80
         sta sa_b_sgn
 
-        jsr signed_add
+        jsr signed_add_sat
         sta tidy_sy
         stx tidy_sy_sgn
 
@@ -3231,11 +3514,16 @@ tidy_ship:
         and #$80
         sta sa_b_sgn
 
-        jsr signed_add
+        jsr signed_add_sat
         sta tidy_sz
         stx tidy_sz_sgn
 
         ; --- Write sidev (offset 8..11), repacking signs ---
+        ; The block above computed sidev = nosev x roofv, but our convention
+        ; (matching set_orientation_from_yaw) is sidev = roofv x nosev, the
+        ; opposite sign. Without this flip TIDY would mirror sidev every
+        ; frame, oscillating the orient handedness and progressively breaking
+        ; the rotation primitives (which read sidev to rotate ship-local +x).
         ldy #8
         lda tidy_sx
         sta (cur_orient_ptr),y
@@ -3248,14 +3536,17 @@ tidy_ship:
         iny
 
         lda tidy_sx_sgn
+        eor #$80                        ; flip handedness: roofv x nosev
         and #$80
         sta tidy_packed
         lda tidy_sy_sgn
+        eor #$80
         and #$80
         lsr                             ; bit 7 -> bit 6
         ora tidy_packed
         sta tidy_packed
         lda tidy_sz_sgn
+        eor #$80
         and #$80
         lsr
         lsr                             ; bit 7 -> bit 5
@@ -3488,6 +3779,454 @@ _mvob_rotate_one_vector:
 
 
 ;---------------------------------------------------------------------------------------
+; mveit_rotate_self_block - rotate a ship around its own axes, matching Elite's
+; MVS5 title/ship-spin path rather than the camera-frame MVS4 path above.
+;
+; Inputs: cur_orient_ptr -> 12-byte orientation block
+;         mveit_beta_*   -> self pitch  (mix roofv with nosev)
+;         mveit_alpha_*  -> self roll   (mix roofv with sidev)
+;
+; The shared rotate_8bit_pair helper has the opposite positive sign convention
+; to Elite's MVS5 formulas, so the sign is flipped before each set of pairs.
+;---------------------------------------------------------------------------------------
+mveit_rotate_self_block:
+        ; --- self pitch: rotate (roofv_i, nosev_i) for x/y/z ---
+        lda mveit_beta_mag
+        beq _mrs_after_pitch
+        sta rot_theta_mag
+        lda mveit_beta_sgn
+        eor #$80
+        sta rot_theta_sgn
+        lda #4                          ; first vector = roofv
+        sta self_a_base
+        lda #0                          ; second vector = nosev
+        sta self_b_base
+        jsr rotate_self_pair_x
+        jsr rotate_self_pair_y
+        jsr rotate_self_pair_z
+
+_mrs_after_pitch:
+        ; --- self roll: rotate (roofv_i, sidev_i) for x/y/z ---
+        lda mveit_alpha_mag
+        beq _mrs_done
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        eor #$80
+        sta rot_theta_sgn
+        lda #4                          ; first vector = roofv
+        sta self_a_base
+        lda #8                          ; second vector = sidev
+        sta self_b_base
+        jsr rotate_self_pair_x
+        jsr rotate_self_pair_y
+        jsr rotate_self_pair_z
+_mrs_done:
+        rts
+
+
+rotate_self_pair_x:
+        ; Load first vector's x component.
+        lda self_a_base
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_a_mag
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$80
+        sta rot8_a_sgn
+
+        ; Load second vector's x component.
+        lda self_b_base
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_b_mag
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$80
+        sta rot8_b_sgn
+
+        jsr rotate_8bit_pair
+
+        ; Store first vector's x component and sign bit.
+        lda self_a_base
+        tay
+        lda rot8_a_mag
+        sta (cur_orient_ptr),y
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$7F
+        sta self_sign_tmp
+        lda rot8_a_sgn
+        and #$80
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+
+        ; Store second vector's x component and sign bit.
+        lda self_b_base
+        tay
+        lda rot8_b_mag
+        sta (cur_orient_ptr),y
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$7F
+        sta self_sign_tmp
+        lda rot8_b_sgn
+        and #$80
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+        rts
+
+
+rotate_self_pair_y:
+        ; Load first vector's y component.
+        lda self_a_base
+        clc
+        adc #1
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_a_mag
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$40
+        asl
+        sta rot8_a_sgn
+
+        ; Load second vector's y component.
+        lda self_b_base
+        clc
+        adc #1
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_b_mag
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$40
+        asl
+        sta rot8_b_sgn
+
+        jsr rotate_8bit_pair
+
+        ; Store first vector's y component and sign bit.
+        lda self_a_base
+        clc
+        adc #1
+        tay
+        lda rot8_a_mag
+        sta (cur_orient_ptr),y
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$BF
+        sta self_sign_tmp
+        lda rot8_a_sgn
+        and #$80
+        lsr
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+
+        ; Store second vector's y component and sign bit.
+        lda self_b_base
+        clc
+        adc #1
+        tay
+        lda rot8_b_mag
+        sta (cur_orient_ptr),y
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$BF
+        sta self_sign_tmp
+        lda rot8_b_sgn
+        and #$80
+        lsr
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+        rts
+
+
+rotate_self_pair_z:
+        ; Load first vector's z component.
+        lda self_a_base
+        clc
+        adc #2
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_a_mag
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$20
+        asl
+        asl
+        sta rot8_a_sgn
+
+        ; Load second vector's z component.
+        lda self_b_base
+        clc
+        adc #2
+        tay
+        lda (cur_orient_ptr),y
+        sta rot8_b_mag
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$20
+        asl
+        asl
+        sta rot8_b_sgn
+
+        jsr rotate_8bit_pair
+
+        ; Store first vector's z component and sign bit.
+        lda self_a_base
+        clc
+        adc #2
+        tay
+        lda rot8_a_mag
+        sta (cur_orient_ptr),y
+        lda self_a_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$DF
+        sta self_sign_tmp
+        lda rot8_a_sgn
+        and #$80
+        lsr
+        lsr
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+
+        ; Store second vector's z component and sign bit.
+        lda self_b_base
+        clc
+        adc #2
+        tay
+        lda rot8_b_mag
+        sta (cur_orient_ptr),y
+        lda self_b_base
+        clc
+        adc #3
+        tay
+        lda (cur_orient_ptr),y
+        and #$DF
+        sta self_sign_tmp
+        lda rot8_b_sgn
+        and #$80
+        lsr
+        lsr
+        ora self_sign_tmp
+        sta (cur_orient_ptr),y
+        rts
+
+
+self_a_base:    .byte 0
+self_b_base:    .byte 0
+self_sign_tmp:  .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; switch_view - Elite F1/F3/F5/F7 view change. A = target view (0=front,
+; 1=right, 2=rear, 3=left). Computes delta = (target - cb_current_view) & 3
+; CW steps and applies them; updates cb_current_view. No-op when delta == 0.
+;
+; Each CW step rotates every ship's position and orientation by 90deg around
+; world Y so that what was on the right now lies in front. Mapping per step:
+;   position:    (x, y, z) -> (-z, y,  x)
+;   orient vec:  (vx,vy,vz) -> (-vz,vy, vx)
+;
+; Note V1: a ship that ends up behind the camera (negative z) after the
+; rotation will be respawned by mveit_advance_*'s motion_z_valid_or_clamp on
+; the next frame -- intentional placeholder rather than wrap-around.
+;---------------------------------------------------------------------------------------
+switch_view:
+        sec
+        sbc cb_current_view
+        and #3
+        beq _sv_done                    ; already in this view
+        sta sv_steps
+        lda cb_current_view
+        clc
+        adc sv_steps
+        and #3
+        sta cb_current_view
+_sv_loop:
+        jsr rotate_all_ships_90cw_step
+        dec sv_steps
+        bne _sv_loop
+_sv_done:
+        rts
+
+sv_steps:        .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; rotate_all_ships_90cw_step - apply one 90deg "right" step to every ship's
+; position and orientation. Position rotates (x,y,z)->(-z,y,x); orientation
+; vectors rotate the same way. Y component is unchanged throughout.
+;---------------------------------------------------------------------------------------
+rotate_all_ships_90cw_step:
+        ; --- Cobra A position ---
+        ;   tmp_x = wx; wx_lo = zdist_lo; wx_hi = zdist_hi; wx_sgn = z_sgn ^ $80
+        ;   zdist_lo = tmp_x_lo; zdist_hi = tmp_x_hi; z_sgn = tmp_x_sgn
+        ldx cb_a_wx_lo
+        ldy cb_a_wx_hi
+        lda cb_a_wx_sgn
+        sta sv_tmp_sgn
+
+        lda cb_zdist
+        sta cb_a_wx_lo
+        lda cb_zdist+1
+        sta cb_a_wx_hi
+        lda cb_a_z_sgn
+        eor #$80
+        sta cb_a_wx_sgn
+
+        stx cb_zdist
+        sty cb_zdist+1
+        lda sv_tmp_sgn
+        sta cb_a_z_sgn
+
+        ; --- Cobra B position ---
+        ldx cb_b_wx_lo
+        ldy cb_b_wx_hi
+        lda cb_b_wx_sgn
+        sta sv_tmp_sgn
+
+        lda cb_b_zdist
+        sta cb_b_wx_lo
+        lda cb_b_zdist+1
+        sta cb_b_wx_hi
+        lda cb_b_z_sgn
+        eor #$80
+        sta cb_b_wx_sgn
+
+        stx cb_b_zdist
+        sty cb_b_zdist+1
+        lda sv_tmp_sgn
+        sta cb_b_z_sgn
+
+        ; --- Cobra A orientation ---
+        lda #<cb_a_nosev
+        sta orient_vec_ptr
+        lda #>cb_a_nosev
+        sta orient_vec_ptr+1
+        jsr rotate_orient_block_90cw_step
+
+        ; --- Cobra B orientation ---
+        lda #<cb_b_nosev
+        sta orient_vec_ptr
+        lda #>cb_b_nosev
+        sta orient_vec_ptr+1
+        jsr rotate_orient_block_90cw_step
+        rts
+
+sv_tmp_sgn:      .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; rotate_orient_block_90cw_step - rotate the 12-byte orient block at
+; orient_vec_ptr (nosev, roofv, sidev) by one CW step around world Y.
+; Each 4-byte vector (xmag, ymag, zmag, sgn_byte where bit7=sx, bit6=sy,
+; bit5=sz) becomes:
+;   new xmag = old zmag      new sgn_x (bit7) = NOT old sgn_z (bit5)
+;   new ymag = old ymag      new sgn_y (bit6) = old sgn_y (bit6)
+;   new zmag = old xmag      new sgn_z (bit5) = old sgn_x (bit7)
+;---------------------------------------------------------------------------------------
+rotate_orient_block_90cw_step:
+        jsr _rob_rotate_one_vector      ; nosev
+        clc
+        lda orient_vec_ptr
+        adc #4
+        sta orient_vec_ptr
+        bcc _rob_skip_a
+        inc orient_vec_ptr+1
+_rob_skip_a:
+        jsr _rob_rotate_one_vector      ; roofv
+        clc
+        lda orient_vec_ptr
+        adc #4
+        sta orient_vec_ptr
+        bcc _rob_skip_b
+        inc orient_vec_ptr+1
+_rob_skip_b:
+        jsr _rob_rotate_one_vector      ; sidev
+        rts
+
+_rob_rotate_one_vector:
+        ; Swap xmag <-> zmag (offsets 0 and 2).
+        ldy #0
+        lda (orient_vec_ptr),y
+        pha
+        ldy #2
+        lda (orient_vec_ptr),y
+        ldy #0
+        sta (orient_vec_ptr),y
+        pla
+        ldy #2
+        sta (orient_vec_ptr),y
+
+        ; Recompute sgn byte: bit7 = NOT old bit5, bit6 = old bit6,
+        ; bit5 = old bit7. Other bits cleared (vis distance is encoded
+        ; into vertex sign bytes, not orient ones, so 0 is fine).
+        ldy #3
+        lda (orient_vec_ptr),y          ; old sgn byte
+        sta sv_tmp_sgn                  ; cache it once
+
+        ; new bit5 = old bit7 (sgn_x -> sgn_z): isolate, shift right 2.
+        and #$80
+        lsr
+        lsr
+        sta cb_tmp                      ; bit 5 set if old bit7 set
+
+        ; preserve bit 6 (sgn_y)
+        lda sv_tmp_sgn
+        and #$40
+        ora cb_tmp
+        sta cb_tmp
+
+        ; new bit7 = NOT old bit5: isolate bit5, shift left 2 to bit7,
+        ; flip with EOR #$80 (after shift, 0 -> 80, 80 -> 00).
+        lda sv_tmp_sgn
+        and #$20
+        asl
+        asl
+        eor #$80
+        ora cb_tmp
+
+        ldy #3
+        sta (orient_vec_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; mveit_advance_a - per-ship MVEIT physics for cobra A. cb_zdist + cb_a_z_sgn
 ; together form the ship's z component (stored split because cb_zdist used to
 ; be ZP-only and unsigned; the sign byte was added for the MVEIT pitch
@@ -3675,10 +4414,10 @@ _mva_a_orient:
         sta mveit_beta_sgn
 
         lda #<cb_a_nosev
-        sta orient_vec_ptr
+        sta cur_orient_ptr
         lda #>cb_a_nosev
-        sta orient_vec_ptr+1
-        jsr mveit_rotate_orient_block
+        sta cur_orient_ptr+1
+        jsr mveit_rotate_self_block
 
         pla
         sta mveit_beta_sgn
@@ -3872,10 +4611,10 @@ _mvb_orient:
         sta mveit_beta_sgn
 
         lda #<cb_b_nosev
-        sta orient_vec_ptr
+        sta cur_orient_ptr
         lda #>cb_b_nosev
-        sta orient_vec_ptr+1
-        jsr mveit_rotate_orient_block
+        sta cur_orient_ptr+1
+        jsr mveit_rotate_self_block
 
         pla
         sta mveit_beta_sgn
@@ -3964,7 +4703,7 @@ redraw_sp_bar:
         sta rect_x
         lda #>DASH_RBAR_X
         sta rect_x+1
-        lda #DASH_BAR_Y0
+        lda #DASH_RBAR_Y0
         sta rect_y
         lda #SPEED_MAX
         sta rect_w
@@ -3979,12 +4718,12 @@ redraw_sp_bar:
         sec                             ; filled
         jsr draw_rect
 
-        ; Draw fill: green rect, width = player_speed
+        ; Draw fill: yellow speed bar, width = player_speed
         lda player_speed
         sta rect_w
         lda #$00
         sta rect_w+1
-        lda #DASH_BAR_COL
+        lda #DASH_SP_COL
         sta rect_col
         sec
         jsr draw_rect
@@ -4204,6 +4943,11 @@ cb_b_self_beta_sgn:  .byte 0
 cb_a_blueprint_ptr:  .word 0
 cb_b_blueprint_ptr:  .word 0
 
+; Current view direction (Elite F1/F3/F5/F7). 0=front, 1=right (90 CW),
+; 2=rear (180), 3=left (270 CW). switch_view rotates every ship's position
+; and orientation by N*90 around the world Y axis to match.
+cb_current_view:     .byte 0
+
 ; Active ship's blueprint render state, computed by setup_blueprint_state
 ; at the start of draw_cobra_at from cur_blueprint_ptr's header bytes.
 cur_vertices_lo:     .byte 0
@@ -4395,26 +5139,38 @@ DASH_TOP        = 140
 DASH_BOTTOM     = 198
 DASH_LDIV       = 80                    ; x of left/centre divider
 DASH_RDIV       = 240                   ; x of centre/right divider
-DASH_FRAME_COL  = $0e                   ; light blue
-DASH_BAR_COL    = $0d                   ; light green
+DASH_FRAME_COL  = $07                   ; yellow, matching the cockpit rim
+DASH_BAR_COL    = $0d                   ; light green (notched dividers)
+DASH_LLBL_COL   = $03                   ; cyan (left panel labels)
+DASH_LBL_COL    = $01                   ; white (right panel labels)
+DASH_SHIELD_COL = $04                   ; purple FS/AS shield bars
+DASH_FUEL_COL   = $09                   ; brown FU/CT/LT bars
+DASH_AL_COL     = $0d                   ; light green altitude bar
+DASH_SP_COL     = $07                   ; yellow speed bar
+DASH_RC_COL     = $0d                   ; green roll/climb tick bars
+DASH_E_COL      = $04                   ; purple energy banks 1..4
 DASH_SCAN_COL   = $0e
 COCKPIT_BORDER_COL = $07                ; yellow, matching the C64 cockpit rim
 
-; Bars: 6 per panel, 8px spacing starting at y=146. Each bar 4px tall.
+; Bars: 6 (left) at rows 18..23, 7 (right) at rows 18..24, 8px spacing
+; starting at y=146 (centered in those label rows). Each bar 4px tall.
 DASH_BAR_Y0     = 146
 DASH_BAR_DY     = 8
 DASH_BAR_H      = 4
-; Bars start AFTER the 2-char column-31/32 (right) and column-1/2 (left)
-; labels. Pixels under font-glyph chars don't display the bitmap, so a bar
-; that overlaps the label cols looks invisible until it grows past them.
+DASH_RBAR_Y0    = DASH_BAR_Y0
+; Left bars start AFTER the 2-char col-1/2 label; right bars start at the
+; near edge of the right panel and end JUST BEFORE the col-37 label.
 DASH_LBAR_X     = 24                    ; col 3 -- past the 2-char left label
-DASH_RBAR_X     = 264                   ; col 33 -- past the 2-char right label
+DASH_RBAR_X     = 244                   ; col 30 -- 4px past DASH_RDIV
 
 
 ;---------------------------------------------------------------------------------------
 ; dashboard_setup_labels - call once, before animate_cobra. Walks dash_label_table
 ; (4 bytes per entry: ptr_lo, ptr_hi, row, col) and renders each via
 ; draw_petscii_string. Labels go into screen RAM so they outlive clear_bitmap.
+;
+; The first 6 entries are the left panel (yellow, matching the frame); the
+; remaining 7 are the right panel (white, like Elite's right-side gauges).
 ;---------------------------------------------------------------------------------------
 dashboard_setup_labels:
         ldx #0
@@ -4427,7 +5183,17 @@ _dsl_loop:
         sta str_row
         lda dash_label_table+3,x
         sta str_col
-        lda #DASH_FRAME_COL
+        ; FS, AS (entries 0..1) -> white shield labels; FU..AL (2..5) ->
+        ; cyan; right panel (6..12) -> white.
+        cpx #4*2
+        bcc _dsl_white
+        cpx #4*6
+        bcs _dsl_white
+        lda #DASH_LLBL_COL
+        bra _dsl_have_color
+_dsl_white:
+        lda #DASH_LBL_COL
+_dsl_have_color:
         sta str_color
         stx _dsl_idx
         jsr draw_petscii_string
@@ -4436,7 +5202,7 @@ _dsl_loop:
         clc
         adc #4
         tax
-        cpx #4*12                       ; 12 labels x 4 bytes
+        cpx #4*13                       ; 6 left + 7 right = 13 labels
         bne _dsl_loop
         rts
 
@@ -4453,6 +5219,7 @@ draw_dashboard:
         jsr _dd_frame
         jsr _dd_bars_left
         jsr _dd_bars_right
+        jsr _dd_dividers
         jsr draw_scanner_background
         rts
 
@@ -4494,7 +5261,7 @@ _ddl_loop:
 
         lda #DASH_BAR_H
         sta rect_h
-        lda #DASH_BAR_COL
+        lda dash_left_colors,x          ; per-slot colour (purple / brown / green)
         sta rect_col
         lda #0
         sta rect_grad
@@ -4517,7 +5284,7 @@ _ddr_loop:
         asl
         asl
         clc
-        adc #DASH_BAR_Y0
+        adc #DASH_RBAR_Y0               ; right panel sits one row higher
         sta rect_y
 
         lda #<DASH_RBAR_X
@@ -4532,7 +5299,7 @@ _ddr_loop:
 
         lda #DASH_BAR_H
         sta rect_h
-        lda #DASH_BAR_COL
+        lda dash_right_colors,x         ; per-slot colour (yellow / green / purple)
         sta rect_col
         lda #0
         sta rect_grad
@@ -4541,9 +5308,127 @@ _ddr_loop:
 
         ldx dd_idx
         inx
-        cpx #6
+        cpx #7                          ; SP, RL, DC, 1, 2, 3, 4
         bne _ddr_loop
         rts
+
+
+;---------------------------------------------------------------------------------------
+; _dd_dividers - green inter-gauge separators on both panels.
+;
+; Left panel (rows 18..23: FS, AS, FU, CT, LT, AL): plain lines under FS
+; and AS (the shield gauges, where the original Elite has no tick marks),
+; notched lines under FU, CT, LT, AL. Dividers run at y = 151, 159, 167,
+; 175, 183, 191.
+;
+; Right panel: notched divider at y=167 under SP/RL/DC (boundary between
+; the navigation gauges and the energy banks), plus plain horizontal lines
+; at y = 175, 183, 191 between banks 1, 2, 3. (No line under bank 4 -- the
+; cockpit rim at y=199 closes the panel.)
+;
+; Each notched divider = 50 px horizontal stroke + 7 vertical tick marks
+; (2 px tall, every 8 px) popping up above the stroke.
+;---------------------------------------------------------------------------------------
+_dd_dividers:
+        ; Left panel: plain lines under FS (y=151) and AS (y=159), notched
+        ; under FU/CT/LT/AL (y=167..191). Use the stack to save X across the
+        ; JSR -- draw_notched_line uses dnl_idx as its own inner-loop
+        ; counter, so we can't share that scratch.
+        DD_HLINE DASH_LBAR_X, DASH_LBAR_X+49, 151, DASH_BAR_COL
+        DD_HLINE DASH_LBAR_X, DASH_LBAR_X+49, 159, DASH_BAR_COL
+
+        lda #DASH_LBAR_X
+        sta dnl_xbase
+        ldx #2                          ; start at FU (skip FS, AS)
+_dd_left_loop:
+        txa
+        asl
+        asl
+        asl                             ; idx * 8
+        clc
+        adc #(DASH_BAR_Y0 + DASH_BAR_H + 1)  ; FS row offset = 151
+        sta dnl_y
+        phx
+        jsr draw_notched_line
+        plx
+        inx
+        cpx #6
+        bne _dd_left_loop
+
+        ; Right panel: one notched line at y=167, three plain at 175/183/191.
+        lda #DASH_RBAR_X
+        sta dnl_xbase
+        lda #167
+        sta dnl_y
+        jsr draw_notched_line
+        DD_HLINE DASH_RBAR_X, DASH_RBAR_X+49, 175, DASH_BAR_COL
+        DD_HLINE DASH_RBAR_X, DASH_RBAR_X+49, 183, DASH_BAR_COL
+        DD_HLINE DASH_RBAR_X, DASH_RBAR_X+49, 191, DASH_BAR_COL
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_notched_line - 50px horizontal line at (dnl_xbase, dnl_y) plus seven
+; 2px-tall tick marks popping up above it every 8 pixels. Used by both the
+; left and right panel dividers.
+;---------------------------------------------------------------------------------------
+draw_notched_line:
+        ; Horizontal stroke from xbase to xbase+49 at y. xbase reaches 244
+        ; on the right panel, so xbase+49 = 293 overflows a byte -- carry
+        ; from the adc has to land in the high byte, otherwise the line
+        ; wraps around and draws across the scanner.
+        lda dnl_xbase
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        clc
+        lda dnl_xbase
+        adc #49
+        sta line_x1
+        lda #0
+        adc #0
+        sta line_x1+1
+        lda dnl_y
+        sta line_y0
+        sta line_y1
+        lda #DASH_BAR_COL
+        sta line_col
+        jsr draw_line
+
+        ; Seven tick marks: vertical line from y-2 to y at x = xbase + idx*8.
+        ldx #0
+_dnl_loop:
+        stx dnl_idx
+        txa
+        asl
+        asl
+        asl                             ; idx * 8
+        clc
+        adc dnl_xbase
+        sta line_x0
+        sta line_x1
+        lda #0
+        adc #0                          ; propagate carry into high byte
+        sta line_x0+1
+        sta line_x1+1
+        sec
+        lda dnl_y
+        sbc #2
+        sta line_y0
+        lda dnl_y
+        sta line_y1
+        lda #DASH_BAR_COL
+        sta line_col
+        jsr draw_line
+        ldx dnl_idx
+        inx
+        cpx #7
+        bne _dnl_loop
+        rts
+
+dnl_xbase: .byte 0
+dnl_y:     .byte 0
+dnl_idx:   .byte 0
 
 
 draw_scanner_background:
@@ -4925,10 +5810,18 @@ draw_cockpit_border:
         rts
 
 
-; Static gauge fill levels (px width 0..56). FS/AS healthy, FU mid, CT/LT cool,
-; AL mid; SP cruising, RL/DC near zero, E1..E3 mostly full.
+; Static gauge fill levels (px width 0..50). FS/AS healthy, FU mid, CT/LT cool,
+; AL mid. Right panel: SP starts at 0 (overwritten by redraw_sp_bar each
+; in-game frame), RL/DC are zero-centred indicators, energy banks 1..4 nearly
+; full.
 dash_left_levels:   .byte 50, 50, 36, 12,  8, 30      ; FS AS FU CT LT AL
-dash_right_levels:  .byte 38, 28, 24, 50, 48, 44      ; SP RL DC E1 E2 E3
+dash_right_levels:  .byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
+
+; Per-slot colour: left panel is purple shields / brown fuel-temp /
+; green altitude. Right panel is yellow speed / green roll-climb /
+; purple energy banks.
+dash_left_colors:   .byte DASH_SHIELD_COL, DASH_SHIELD_COL, DASH_FUEL_COL, DASH_FUEL_COL, DASH_FUEL_COL, DASH_AL_COL
+dash_right_colors:  .byte DASH_SP_COL, DASH_RC_COL, DASH_RC_COL, DASH_E_COL, DASH_E_COL, DASH_E_COL, DASH_E_COL
 
 
 ; Label strings (PETSCII, terminated 0). Two-char codes mirroring C64 Elite gauges.
@@ -4941,9 +5834,12 @@ al_lbl: .text "AL", $00
 sp_lbl: .text "SP", $00
 rl_lbl: .text "RL", $00
 dc_lbl: .text "DC", $00
-e1_lbl: .text "E1", $00
-e2_lbl: .text "E2", $00
-e3_lbl: .text "E3", $00
+e1_lbl: .text "1", $00
+e2_lbl: .text "2", $00
+e3_lbl: .text "3", $00
+e4_lbl: .text "4", $00
+
+DASH_RLBL_COL   = 37                    ; right-panel label column (x = 296)
 
 dash_label_table:
         ; left column at col 1 (x=8)
@@ -4959,19 +5855,24 @@ dash_label_table:
         .byte 22, 1
         .word al_lbl
         .byte 23, 1
-        ; right column at col 31 (x=248)
+        ; right column at col 37 (x=296) -- labels sit AFTER the bars,
+        ; pushed close to the rim like Elite's right-side dashboard. Rows
+        ; 18..24 leave the dashboard divider clear at the top; the 7th
+        ; bank "4" rides the bottom border.
         .word sp_lbl
-        .byte 18, 31
+        .byte 18, DASH_RLBL_COL
         .word rl_lbl
-        .byte 19, 31
+        .byte 19, DASH_RLBL_COL
         .word dc_lbl
-        .byte 20, 31
+        .byte 20, DASH_RLBL_COL
         .word e1_lbl
-        .byte 21, 31
+        .byte 21, DASH_RLBL_COL
         .word e2_lbl
-        .byte 22, 31
+        .byte 22, DASH_RLBL_COL
         .word e3_lbl
-        .byte 23, 31
+        .byte 23, DASH_RLBL_COL
+        .word e4_lbl
+        .byte 24, DASH_RLBL_COL
 
 
 ;---------------------------------------------------------------------------------------

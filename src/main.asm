@@ -99,8 +99,8 @@ DRAWSTR .macro label, row, col, color
         * = $2012
 
 ;=======================================================================================
-; main entry. Currently shows a launchpad title screen and waits for SPACE.
-; Future milestones replace this body with actual game-loop code.
+; main entry. Boot -> attract screen (rotating Cobra, "Load New Commander
+; (Y/N)?") -> cockpit game loop -> back to BASIC.
 ;=======================================================================================
 main_entry:
         cld
@@ -117,37 +117,23 @@ main_entry:
         lda #MODE_BITMAP40
         jsr set_screen_mode
 
-        jsr draw_title_screen
-        jsr WAIT_SPACEBAR
+        ; --- Attract screen: cockpit chrome + ELITE banner + Load Commander
+        ;     prompt. The Cobra slowly tumbles in the centre until the player
+        ;     presses Y. Same chrome as the in-game cockpit so the transition
+        ;     to gameplay is instant -- only the row-1 / row-17/18 text differs.
+        jsr setup_cockpit_chrome
+        DRAWSTR elite_banner,    1, 11, $01     ; "---- E L I T E ----", white
+        DRAWSTR load_cmdr_text, 17,  7, $0d     ; "Load New Commander (Y/N)?"
+        DRAWSTR copyright_text, 18,  7, $0d
+        sei                                     ; cockpit owns KERNAL/BASIC scratch
+        jsr load_commander_screen
 
-        ; Second screen: rotating-line demo, exercises FMLTU2 + SNE + draw_line.
-        ; init_bitmap resets screen RAM to per-position bitmap char codes; without
-        ; this, font codes left over from the title-screen text keep pointing at
-        ; font glyphs that survive the bitmap-data wipe.
-        jsr init_bitmap
-        lda #$00
-        jsr clear_bitmap                        ; wipe bitmap to black
-        DRAWSTR anim_header,   2,  4, $0d
-        DRAWSTR anim_prompt,  24,  5, $07
-        jsr animate_rotate
-
-        ; Third screen: Cobra in cockpit. The bitmap clear happens per frame
-        ; inside animate_cobra; text labels (header, prompt, gauge labels) live
-        ; in screen RAM and survive that, so we render them once here.
-        lda #$00
-        sta BORDERCOL
-        lda #$00
-        sta BACKCOL
-        jsr init_bitmap
-        lda #$00
-        jsr clear_bitmap
-        DRAWSTR cobra_header,  1, 15, $0d
-        DRAWSTR cockpit_prompt, 24,  0, $07
-        jsr dashboard_setup_labels
-        jsr draw_dashboard                      ; one-time bitmap render of bars/scanner
-        jsr cockpit_double_buffer_setup         ; clone screen+bitmap into the hidden page
-        jsr init_stars                          ; populate static star backdrop
-        sei                                     ; cockpit owns KERNAL/BASIC zero-page scratch
+        ; --- Game cockpit. Re-init from scratch so the attract-screen text in
+        ;     dashboard rows (which lives in screen RAM, not bitmap pixels) is
+        ;     replaced with the dashboard's own bitmap-glyph cells before the
+        ;     game's "Front View" / control-prompt labels go down.
+        jsr setup_cockpit_chrome
+        DRAWSTR cobra_header,    1, 15, $0d     ; "Front View"
         jsr animate_cobra
         cli
 
@@ -155,104 +141,39 @@ main_entry:
         jsr set_screen_mode
         rts
 
+
 ;---------------------------------------------------------------------------------------
-; animate_rotate - bounce a green line between horizontal and vertical, around
-; centre (160,150), driven by sin/cos lookups via elite_fmltu2.
+; setup_cockpit_chrome - one-shot cockpit init: black screen + border, fresh
+; bitmap, dashboard labels and bars rendered, double-buffer cloned, star
+; backdrop seeded. Called once before each cockpit phase (attract, then game).
 ;
-; Quadrant handling: SNE only stores |sin|, so the offsets we get back are
-; always non-negative. We sweep the angle index 0..31 (representing 0..pi) and
-; use the symmetric line endpoints (cx +/- cos*r, cy +/- sin*r), which gives
-; the line a clean 90-deg sweep that loops cleanly. A full 2-pi rotation would
-; need quadrant-aware sign tracking; this version is the smaller "we can
-; compose primitives" demo.
+; init_bitmap rebuilds screen RAM pointing at CHAR_DATA, so we have to force
+; the page state to match before draw_dashboard runs: otherwise a leftover
+; bitmap_draw_bank (e.g. CHAR_DATA_ALT after the attract loop) would send
+; the dashboard pixels to the hidden page, then cockpit_double_buffer_setup
+; (CHAR_DATA -> CHAR_DATA_ALT clone) would erase them again.
 ;---------------------------------------------------------------------------------------
-ANIM_CX = 160
-ANIM_CY = 150
-ANIM_R  = 25
-
-animate_rotate:
-        lda #0
-        sta anim_angle
-_anim_loop:
-        ; SPACE -> stop
-        jsr $FFE4
-        cmp #' '
-        beq _anim_done
-
-        ; sin*r via FMLTU2 (K = ANIM_R, A = angle index)
-        lda #ANIM_R
-        sta em_K
-        lda anim_angle
-        jsr elite_fmltu2
-        sta anim_sin
-
-        ; cos*r = sin((angle + pi/2)*r). pi/2 in our 32-entry-per-pi table is 16.
-        lda #ANIM_R
-        sta em_K
-        lda anim_angle
-        clc
-        adc #16
-        jsr elite_fmltu2
-        sta anim_cos
-
-        ; line endpoints: (cx +/- cos, cy +/- sin)
-        lda anim_cos
-        clc
-        adc #ANIM_CX
-        sta line_x0
-        lda #0
-        adc #0
-        sta line_x0+1
-
-        lda anim_sin
-        clc
-        adc #ANIM_CY
-        sta line_y0
-
-        sec
-        lda #ANIM_CX
-        sbc anim_cos
-        sta line_x1
-        lda #0
-        sbc #0
-        sta line_x1+1
-
-        sec
-        lda #ANIM_CY
-        sbc anim_sin
-        sta line_y1
-
-        ; draw in green
-        lda #$0d
-        sta line_col
-        jsr draw_line
-
-        jsr animate_delay
-
-        ; erase by re-drawing same line in black
+setup_cockpit_chrome:
         lda #$00
-        sta line_col
-        jsr draw_line
+        sta BORDERCOL
+        sta BACKCOL
 
-        inc anim_angle
-        lda anim_angle
-        and #$1F                                ; wrap at 32
-        sta anim_angle
+        ; Force the active drawing target to CHAR_DATA so the dashboard +
+        ; init_bitmap land on the page that the clone step then mirrors.
+        lda #0
+        sta cb_visible_page
+        lda #1
+        sta cb_draw_page
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
 
-        jmp _anim_loop
-
-_anim_done:
-        rts
-
-animate_delay:
-        ldx #80
-_ad_outer:
-        ldy #0
-_ad_inner:
-        iny
-        bne _ad_inner
-        dex
-        bne _ad_outer
+        jsr init_bitmap
+        lda #$00
+        jsr clear_bitmap
+        jsr dashboard_setup_labels
+        jsr draw_dashboard                      ; one-time bitmap render of bars/scanner
+        jsr cockpit_double_buffer_setup         ; clone screen+bitmap into the hidden page
+        jsr init_stars                          ; populate static star backdrop
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -270,370 +191,13 @@ _wv2:
         bpl _wv2
         rts
 
-anim_angle:     .byte 0
-anim_sin:       .byte 0
-anim_cos:       .byte 0
-
 ;---------------------------------------------------------------------------------------
-; draw_title_screen - launchpad: frame, ELITE title, credits, prompt.
+; PETSCII text strings (null-terminated) used by the cockpit screens.
 ;---------------------------------------------------------------------------------------
-draw_title_screen:
-        ; Outline frame around the play area, ~38 chars wide.
-        lda #<8
-        sta rect_x
-        lda #>8
-        sta rect_x+1
-        lda #8
-        sta rect_y
-        lda #<304
-        sta rect_w
-        lda #>304
-        sta rect_w+1
-        lda #184
-        sta rect_h
-        lda #$0e                                ; light blue
-        sta rect_col
-        lda #0
-        sta rect_grad
-        clc                                     ; clear=outline, set=filled
-        jsr draw_rect
-
-        DRAWSTR title_text,    3, 13, $01       ; "E  L  I  T  E", white
-        DRAWSTR subtitle_text, 5, 13, $05       ; "MEGA65 EDITION", green
-        DRAWSTR credit1_text,  8,  2, $0c       ; grey
-        DRAWSTR credit2_text, 10,  4, $0c
-
-        ; --- Cherry-pick #1: MULTU (HW) 100 * 50 = $1388 ------------------------------
-        DRAWSTR multu_label,  13,  4, $03       ; "ELITE MULTU 100 X 50 = $"
-        lda #100
-        sta em_P
-        lda #50
-        sta em_Q
-        jsr elite_multu                         ; A:em_P = product
-        sta result_hi
-        lda #13
-        sta str_row
-        lda #28
-        sta str_col
-        lda #$03
-        sta str_color
-        lda result_hi
-        jsr print_hex_byte
-        lda #13
-        sta str_row
-        lda #30
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_P
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #4: MULT3 (HW) -100 * 30 = -3000 = $80000BB8 (sign-mag) ------
-        DRAWSTR mult3_label,  14,  4, $03       ; "ELITE MULT3 -100*30 = $"
-        ; (A P+1 P) = sign-magnitude 24-bit value -100. So A=$80, P+1=0, P=100.
-        ; Q = sign-magnitude 30. Result expected: K = $80, $00, $0B, $B8 (sign + 3000).
-        lda #100
-        sta em_P
-        lda #0
-        sta em_P+1
-        lda #30
-        sta em_Q
-        lda #$80                                ; sign bit set + magnitude 0 high byte
-        jsr elite_mult3                         ; result in em_K(3..0)
-
-        ; render K+3, K+2, K+1, K+0 as hex
-        lda #14
-        sta str_row
-        lda #28
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_K+3
-        jsr print_hex_byte
-        lda #14
-        sta str_row
-        lda #30
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_K+2
-        jsr print_hex_byte
-        lda #14
-        sta str_row
-        lda #32
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_K+1
-        jsr print_hex_byte
-        lda #14
-        sta str_row
-        lda #34
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_K
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #5: DVID4 (HW) 200 / 7 -> $1C $92 ----------------------------
-        DRAWSTR dvid4_label,  15,  4, $03       ; "ELITE DVID4 200/7 = $"
-        lda #7
-        sta em_Q
-        lda #200
-        jsr elite_dvid4
-        sta result_hi
-        lda #15
-        sta str_row
-        lda #25
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_P
-        jsr print_hex_byte
-        lda #15
-        sta str_row
-        lda #29
-        sta str_col
-        lda #$03
-        sta str_color
-        lda result_hi
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #6: FMLTU (HW) 150 * 100 / 256 = $3A -------------------------
-        DRAWSTR fmltu_label,  16,  4, $03       ; "ELITE FMLTU 150*100/256 = $"
-        lda #100
-        sta em_Q
-        lda #150
-        jsr elite_fmltu                         ; A = 150*100/256
-        pha
-        lda #16
-        sta str_row
-        lda #31
-        sta str_col
-        lda #$03
-        sta str_color
-        pla
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #7: FMLTU2 (HW) K=80, sin(8) = 80*sin(pi/4) ~= $38 -----------
-        DRAWSTR fmltu2_label, 17,  4, $03       ; "ELITE FMLTU2 80*SIN(8) = $"
-        lda #80
-        sta em_K
-        lda #8                                  ; angle index (sin table position)
-        jsr elite_fmltu2                        ; A = K * sin(A)
-        pha
-        lda #17
-        sta str_row
-        lda #30
-        sta str_col
-        lda #$03
-        sta str_color
-        pla
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #8: SQUA (HW) 100 * 100 = 10000 = $2710 ----------------------
-        DRAWSTR squa_label,   18,  4, $03       ; "ELITE SQUA 100 SQUARED = $"
-        lda #100
-        jsr elite_squa                          ; A = high byte ($27), em_P = low ($10)
-        pha
-        lda #18
-        sta str_row
-        lda #30
-        sta str_col
-        lda #$03
-        sta str_color
-        pla
-        jsr print_hex_byte                      ; high byte
-        lda #18
-        sta str_row
-        lda #32
-        sta str_col
-        lda #$03
-        sta str_color
-        lda em_P
-        jsr print_hex_byte                      ; low byte
-
-        ; --- Cherry-pick #9: MAS3 (HW) x=y=z=100 -> sum of high(squares) = $75 --------
-        DRAWSTR mas3_label,   19,  4, $03       ; "ELITE MAS3 100,100,100 = $"
-        lda #100
-        sta em_x
-        sta em_y
-        sta em_z
-        jsr elite_mas3
-        pha
-        lda #19
-        sta str_row
-        lda #30
-        sta str_col
-        lda #$03
-        sta str_color
-        pla
-        jsr print_hex_byte
-
-        ; --- Cherry-pick #10: ARCTAN (HW + ACT) arctan(50/100) ~= 26.6deg -> $13 ------
-        DRAWSTR arctan_label, 20,  4, $03       ; "ELITE ARCTAN 50/100 = $"
-        lda #50
-        sta em_P
-        lda #100
-        sta em_Q
-        jsr elite_arctan
-        pha
-        lda #20
-        sta str_row
-        lda #27
-        sta str_col
-        lda #$03
-        sta str_color
-        pla
-        jsr print_hex_byte
-
-        ; (The earlier draw_sine_curve demo is still defined below; we just don't
-        ; call it in this build to keep screen space for the math demos.)
-
-        DRAWSTR prompt_text,  22,  5, $07       ; "PRESS SPACE TO RETURN TO BASIC"
-        rts
-
-;---------------------------------------------------------------------------------------
-; draw_sine_curve - render Elite's 32-byte SNE sine table as a connected curve.
-;
-; SNE is the precomputed table elite-data.asm builds with
-;     .byte int(256 * abs(sin((I / 64) * 2 * PI)) + 0.5)
-; for I in 0..31. We sliced the bytes straight from upstream LODATA.bin
-; (byte-verified). This routine connects the 32 sample points with 31 line
-; segments via m65-fcm draw_line, so the half-sine shape is unmistakable.
-;
-; Layout: x = 32 + i*8 (so the 32 samples span $20-$10F across the screen),
-;         y = 180 - SNE[i]/4 (max amplitude ~64 px above baseline).
-;---------------------------------------------------------------------------------------
-draw_sine_curve:
-        ldx #0
-_dsc_loop:
-        ; --- compute point i -> (line_x0, line_y0) ---
-        ; x = 32 + i*8. i is 0..31 so i*8 still fits in 8 bits, but the
-        ; final +32 can carry (e.g. i=28 -> x=256). Propagate the carry
-        ; into the high byte instead of writing 0 there.
-        txa
-        asl
-        asl
-        asl
-        clc
-        adc #32
-        sta line_x0
-        lda #0
-        adc #0                                  ; carry-in -> high byte
-        sta line_x0+1
-
-        lda sne_table,x
-        lsr
-        lsr
-        sta _dsc_ytmp
-        lda #180
-        sec
-        sbc _dsc_ytmp
-        sta line_y0
-
-        ; --- advance to point i+1 -> (line_x1, line_y1) ---
-        inx
-
-        txa
-        asl
-        asl
-        asl
-        clc
-        adc #32
-        sta line_x1
-        lda #0
-        adc #0                                  ; carry-in -> high byte
-        sta line_x1+1
-
-        lda sne_table,x
-        lsr
-        lsr
-        sta _dsc_ytmp
-        lda #180
-        sec
-        sbc _dsc_ytmp
-        sta line_y1
-
-        lda #$0d                                ; light green
-        sta line_col
-
-        phx
-        jsr draw_line
-        plx
-
-        cpx #31                                 ; 31 segments connect the 32 samples
-        bne _dsc_loop
-        rts
-
-_dsc_ytmp:      .byte 0
-
-;---------------------------------------------------------------------------------------
-; print_hex_byte - render A as two hex digits via draw_petscii_string at the
-; current str_row / str_col / str_color. Caller sets row/col/color first.
-;---------------------------------------------------------------------------------------
-hex_buf:        .byte 0, 0, 0                   ; "Xx" + null
-result_hi:      .byte 0                         ; scratch for math result high bytes
-
-print_hex_byte:
-        pha
-        lsr
-        lsr
-        lsr
-        lsr
-        jsr _nibble_to_char
-        sta hex_buf
-        pla
-        and #$0F
-        jsr _nibble_to_char
-        sta hex_buf+1
-        lda #<hex_buf
-        sta str_ptr
-        lda #>hex_buf
-        sta str_ptr+1
-        jmp draw_petscii_string
-
-_nibble_to_char:
-        cmp #10
-        bcc _ntc_digit
-        clc
-        adc #'A' - 10
-        rts
-_ntc_digit:
-        ora #'0'
-        rts
-
-;---------------------------------------------------------------------------------------
-; WAIT_SPACEBAR - block until the spacebar is pressed (KERNAL GETIN).
-;---------------------------------------------------------------------------------------
-WAIT_SPACEBAR:
-        jsr $FFE4
-        cmp #' '
-        bne WAIT_SPACEBAR
-        rts
-
-;---------------------------------------------------------------------------------------
-; Title-screen text strings (PETSCII), null-terminated. All sized to fit inside
-; the ~36-char safe area between the frame edges.
-;---------------------------------------------------------------------------------------
-title_text:        .text "E  L  I  T  E", $00
-subtitle_text:     .text "MEGA65 EDITION", $00
-credit1_text:      .text "ORIGINAL BY IAN BELL & DAVID BRABEN", $00     ; 35
-credit2_text:      .text "C64 SOURCE BY MARK MOXON", $00                ; 24
-multu_label:       .text "ELITE MULTU 100 X 50 = $", $00                ; 24
-mult3_label:       .text "ELITE MULT3 -100*30 = $", $00                  ; 23
-dvid4_label:       .text "ELITE DVID4 200/7 = $", $00                    ; 21
-fmltu_label:       .text "ELITE FMLTU 150*100/256 = $", $00              ; 27
-fmltu2_label:      .text "ELITE FMLTU2 80*SIN(8) = $", $00               ; 26
-squa_label:        .text "ELITE SQUA 100 SQUARED = $", $00              ; 26
-mas3_label:        .text "ELITE MAS3 100,100,100 = $", $00                ; 26
-arctan_label:      .text "ELITE ARCTAN 50/100 = $", $00                   ; 23
-anim_header:       .text "FMLTU2 + SNE -> ROTATING LINE", $00             ; 30
-anim_prompt:       .text "PRESS SPACE TO RETURN TO BASIC", $00            ; 30
-cobra_header:      .text "Front View", $00                               ; 10
-cockpit_prompt:    .text "S X PITCH , . ROLL A Z SPD SP FIRE STOP", $00  ; 39
-sne_label:         .text "ELITE SNE SINE TABLE FROM LODATA.BIN", $00    ; 36
-prompt_text:       .text "PRESS SPACE TO RETURN TO BASIC", $00          ; 30
+elite_banner:      .text "---- E L I T E ----", $00                     ; 19
+load_cmdr_text:    .text "Load New Commander (Y/N)?", $00               ; 25
+copyright_text:    .text "(C) D.Braben & I.Bell 1985", $00              ; 26
+cobra_header:      .text "Front View", $00                              ; 10
 
 ;---------------------------------------------------------------------------------------
 ; SNE - Elite's 32-byte sine lookup table, sliced straight from upstream LODATA.bin.
@@ -666,7 +230,7 @@ act_table:
 ;=======================================================================================
         .include "graphics/fcm.asm"
         .include "graphics/ncm.asm"
-        .include "graphics/ncm_scroll.asm"
+;        .include "graphics/ncm_scroll.asm"
         .include "graphics/text.asm"
         .include "graphics/bitmap.asm"
         .include "graphics/gradient.asm"
@@ -674,5 +238,5 @@ act_table:
         .include "graphics/rectangle.asm"
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
-        .include "graphics/polygon.asm"
-        .include "graphics/floodfill.asm"
+;        .include "graphics/polygon.asm"
+;        .include "graphics/floodfill.asm"
