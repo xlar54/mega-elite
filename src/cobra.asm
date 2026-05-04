@@ -1872,7 +1872,7 @@ COBRA_TGT_AREA_HI  = $23
 COBRA_HP_MAX       = 8
 FIRE_COOLDOWN      = 8
 FIRE_FLASH_FRAMES  = 2
-DEATH_FLASH_FRAMES = 6
+DEATH_FLASH_FRAMES = 30                 ; ~0.6 sec for the expanding particle ring
 LASER_COLOR        = $02                ; red
 COBRA_DEATH_COLOR  = $02                ; red, used while HP-flash is active
 
@@ -2307,13 +2307,7 @@ _ac_after_speed:
 
         ; --- Cobra A (the chase target): full x/y/z world-relative position.
         ;     Last so target_c[xyz]_world stays valid for laser hit testing.
-        lda cb_death_flash
-        beq _ac_a_normal_color
-        lda #COBRA_DEATH_COLOR
-        bra _ac_a_store_color
-_ac_a_normal_color:
         lda #COBRA_COLOR
-_ac_a_store_color:
         sta cb_color
         lda #<cb_a_nosev
         sta cur_orient_ptr
@@ -2336,7 +2330,8 @@ _ac_a_store_color:
         lda cb_zdist+1
         sta tgt_wz_hi
         jsr compute_target_camera_position
-        ; Snapshot camera-frame position for the radar.
+        ; Snapshot camera-frame position for the radar (always, so the dot
+        ; tracks the explosion centre too).
         lda target_cx_world_hi
         sta cb_a_cam_x_hi
         lda target_cx_world_sgn
@@ -2349,11 +2344,19 @@ _ac_a_store_color:
         sta cb_a_cam_z_hi
         lda target_cz_world_sgn
         sta cb_a_cam_z_sgn
+        ; Death flash active -> draw the expanding particle ring instead of
+        ; the cobra blueprint.
+        lda cb_death_flash
+        bne _ac_a_explode
         lda cb_a_blueprint_ptr
         sta cur_blueprint_ptr
         lda cb_a_blueprint_ptr+1
         sta cur_blueprint_ptr+1
         jsr draw_cobra_at
+        bra _ac_a_after_render
+_ac_a_explode:
+        jsr draw_explosion
+_ac_a_after_render:
 
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
@@ -2488,6 +2491,133 @@ draw_lasers:
         jsr draw_line
 _dl_done:
         rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_explosion - Elite-style expanding particle cloud, drawn while
+; cb_death_flash > 0. Replaces the per-frame "render the cobra in red" flash
+; with a ring of dots that scales outward from the cockpit centre.
+;
+; Each particle sits at a fixed angle around a circle (the expl_d[xy]_*
+; tables); its distance from centre is the current radius. Radius grows
+; from 0 at the moment of death (cb_death_flash = DEATH_FLASH_FRAMES) to
+; (DEATH_FLASH_FRAMES * EXPLOSION_RADIUS_SCALE) at flash end. Same particles
+; replotted each frame at growing distances -> smooth radial expansion.
+;
+; Centre is fixed at (COBRA_CX, COBRA_CY) for V1. The ship is paused (mveit
+; freezes its position during death flash) so this is a reasonable
+; approximation when the player is roughly head-on; we can perspective-
+; project the ship's actual cam-frame position later if drift is visible.
+;
+; No-op if cb_death_flash is 0.
+;---------------------------------------------------------------------------------------
+
+N_EXPLOSION_PARTICLES   = 12
+EXPLOSION_RADIUS_SCALE  = 2
+
+draw_explosion:
+        lda cb_death_flash
+        beq _de_done
+
+        ; radius = (DEATH_FLASH_FRAMES - cb_death_flash) * EXPLOSION_RADIUS_SCALE
+        ; (Grows from 0 at start of explosion to ~60 at the end.)
+        sec
+        lda #DEATH_FLASH_FRAMES
+        sbc cb_death_flash
+        asl                             ; *2 = EXPLOSION_RADIUS_SCALE
+        sta explosion_radius
+
+        ldx #N_EXPLOSION_PARTICLES - 1
+_de_loop:
+        stx _de_idx
+
+        ; --- compute |dx| = expl_dx_mag[X] * radius / 256, then *2 to undo
+        ;     /256 -> /128 (so unit table values 127 map to ~radius pixels) ---
+        lda expl_dx_mag,x
+        sta em_Q
+        lda explosion_radius
+        jsr elite_fmltu
+        asl
+        sta _de_dx_mag
+
+        ldx _de_idx
+        lda expl_dx_sgn,x
+        sta _de_dx_sgn
+
+        ; --- compute |dy| similarly ---
+        lda expl_dy_mag,x
+        sta em_Q
+        lda explosion_radius
+        jsr elite_fmltu
+        asl
+        sta _de_dy_mag
+
+        ldx _de_idx
+        lda expl_dy_sgn,x
+        sta _de_dy_sgn
+
+        ; --- screen_x = COBRA_CX + signed dx (16-bit, plot_x is word) ---
+        bit _de_dx_sgn
+        bmi _de_dx_neg
+        clc
+        lda #<COBRA_CX
+        adc _de_dx_mag
+        sta plot_x
+        lda #>COBRA_CX
+        adc #0
+        sta plot_x+1
+        bra _de_dx_set
+_de_dx_neg:
+        sec
+        lda #<COBRA_CX
+        sbc _de_dx_mag
+        sta plot_x
+        lda #>COBRA_CX
+        sbc #0
+        sta plot_x+1
+_de_dx_set:
+
+        ; --- screen_y = COBRA_CY + signed dy (8-bit, plot_y is byte) ---
+        bit _de_dy_sgn
+        bmi _de_dy_neg
+        clc
+        lda #COBRA_CY
+        adc _de_dy_mag
+        sta plot_y
+        bra _de_dy_set
+_de_dy_neg:
+        sec
+        lda #COBRA_CY
+        sbc _de_dy_mag
+        sta plot_y
+_de_dy_set:
+
+        ; Plot in red
+        lda #COBRA_DEATH_COLOR
+        sta plot_col
+        jsr plot_pixel
+
+        ldx _de_idx
+        dex
+        bpl _de_loop
+_de_done:
+        rts
+
+
+; Particle direction tables: 12 unit vectors at 30deg intervals around the
+; circle. mag = |cos|/|sin| * 127, sgn byte = $00 positive / $80 negative.
+; Index 0 = +x, increasing clockwise (or counter, depending on screen y axis).
+expl_dx_mag: .byte 127, 110,  63,   0,  63, 110, 127, 110,  63,   0,  63, 110
+expl_dx_sgn: .byte $00, $00, $00, $00, $80, $80, $80, $80, $80, $00, $00, $00
+expl_dy_mag: .byte   0,  63, 110, 127, 110,  63,   0,  63, 110, 127, 110,  63
+expl_dy_sgn: .byte $00, $00, $00, $00, $00, $00, $00, $80, $80, $80, $80, $80
+
+explosion_radius: .byte 0
+_de_idx:          .byte 0
+_de_dx_mag:       .byte 0
+_de_dx_sgn:       .byte 0
+_de_dy_mag:       .byte 0
+_de_dy_sgn:       .byte 0
 
 
 ;---------------------------------------------------------------------------------------
