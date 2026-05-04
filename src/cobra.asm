@@ -2358,6 +2358,7 @@ _ac_a_explode:
         jsr draw_explosion
 _ac_a_after_render:
 
+        jsr draw_crosshair              ; yellow + at cockpit centre
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
@@ -2491,6 +2492,74 @@ draw_lasers:
         jsr draw_line
 _dl_done:
         rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_crosshair - render the yellow "+" reticle at the cockpit centre
+; (COBRA_CX, COBRA_CY). Four short bars with a small gap in the middle, like
+; Elite's classic targeting reticle. Drawn every frame after the cobras and
+; before the lasers, so laser fire correctly converges on it.
+;---------------------------------------------------------------------------------------
+draw_crosshair:
+        ; Constants (avoid the DD_HLINE/DD_VLINE macros -- they're defined
+        ; later in the file). Each arm is 8 pixels with a 4-pixel gap from
+        ; centre.
+        lda #COCKPIT_BORDER_COL
+        sta line_col
+
+        ; Left arm: (148, CY) -> (155, CY)
+        lda #148
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        lda #155
+        sta line_x1
+        lda #0
+        sta line_x1+1
+        lda #COBRA_CY
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+
+        ; Right arm: (165, CY) -> (172, CY)
+        lda #165
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        lda #172
+        sta line_x1
+        lda #0
+        sta line_x1+1
+        lda #COBRA_CY
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+
+        ; Top arm: (CX, 58) -> (CX, 65)
+        lda #<COBRA_CX
+        sta line_x0
+        sta line_x1
+        lda #>COBRA_CX
+        sta line_x0+1
+        sta line_x1+1
+        lda #58
+        sta line_y0
+        lda #65
+        sta line_y1
+        jsr draw_line
+
+        ; Bottom arm: (CX, 75) -> (CX, 82)
+        lda #<COBRA_CX
+        sta line_x0
+        sta line_x1
+        lda #>COBRA_CX
+        sta line_x0+1
+        sta line_x1+1
+        lda #75
+        sta line_y0
+        lda #82
+        sta line_y1
+        jmp draw_line
 
 
 ;---------------------------------------------------------------------------------------
