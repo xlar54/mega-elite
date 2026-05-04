@@ -120,18 +120,17 @@ main_entry:
         ; --- Attract screen: cockpit chrome + ELITE banner + Load Commander
         ;     prompt. The Cobra slowly tumbles in the centre until the player
         ;     presses Y. Same chrome as the in-game cockpit so the transition
-        ;     to gameplay is instant -- only the row-1 / row-17/18 text differs.
+        ;     to gameplay is instant -- only the row-1 / row-14/16 text differs.
         jsr setup_cockpit_chrome
         DRAWSTR elite_banner,    1, 11, $01     ; "---- E L I T E ----", white
-        DRAWSTR load_cmdr_text, 17,  7, $0d     ; "Load New Commander (Y/N)?"
-        DRAWSTR copyright_text, 18,  7, $0d
+        DRAWSTR load_cmdr_text, 14,  7, $01     ; "Load New Commander (Y/N)?"
+        DRAWSTR copyright_text, 16,  7, $01
         sei                                     ; cockpit owns KERNAL/BASIC scratch
         jsr load_commander_screen
 
-        ; --- Game cockpit. Re-init from scratch so the attract-screen text in
-        ;     dashboard rows (which lives in screen RAM, not bitmap pixels) is
-        ;     replaced with the dashboard's own bitmap-glyph cells before the
-        ;     game's "Front View" / control-prompt labels go down.
+        ; --- Game cockpit. Re-init from scratch so the attract-screen view
+        ;     text is gone before the game's "Front View" / control-prompt
+        ;     labels go down.
         jsr setup_cockpit_chrome
         DRAWSTR cobra_header,    1, 15, $0d     ; "Front View"
         jsr animate_cobra

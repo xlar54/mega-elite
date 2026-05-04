@@ -85,9 +85,10 @@ COBRA_NUM_VERTS = 28
 COBRA_NUM_EDGES = 38
 COBRA_NUM_FACES = 13
 
-; Camera near plane. We do not clip wireframe edges against the near plane yet,
-; so skip the target while its centre is too close to z=0 for safe perspective
-; divides. Normal viewport clipping handles top/bottom/side visibility.
+; Camera near plane. Vertices behind/near this plane are marked unsafe during
+; projection; the edge walker clips a single unsafe endpoint back onto this
+; plane before drawing, so close fly-bys keep their partial silhouettes instead
+; of popping whole edges off.
 COBRA_NEAR_Z    = 32
 
 ; Diagnostic: leave the bitmap viewport uncleared between frames. This should
@@ -1172,8 +1173,9 @@ ro_repack_tmp:    .byte 0
 ; add the camera-space target centre and perspective-project to screen.
 ;
 ; Camera-space centre = (0, target_cy_world, target_cz_world). The line drawer
-; uses a plot-time viewport clip while the Cobra is being drawn. Unsafe/near-plane
-; vertices are marked invalid so we still skip geometry that would need z-clipping.
+; uses a plot-time viewport clip while the Cobra is being drawn. Camera-space
+; x/y/z are stored for every vertex so edges with one unsafe endpoint can be
+; clipped to COBRA_NEAR_Z instead of being dropped completely.
 ;---------------------------------------------------------------------------------------
 project_rotated:
         ; --- camera-space z = target_cz_world + rz ---
@@ -1189,14 +1191,14 @@ project_rotated:
         sta ca_delta_sgn
         jsr camera_axis_add
 
-        lda ca_out_sgn
-        bmi _pr_invalid                 ; behind camera
-        lda ca_out_hi
-        bne _pr_zok
+        ldx cb_idx
         lda ca_out_lo
-        cmp #COBRA_NEAR_Z
-        bcc _pr_invalid
-_pr_zok:
+        sta vertex_cam_z_lo,x
+        lda ca_out_hi
+        sta vertex_cam_z_hi,x
+        lda ca_out_sgn
+        sta vertex_cam_z_sgn,x
+
         lda ca_out_lo
         sta cb_wz
         lda ca_out_hi
@@ -1220,14 +1222,57 @@ _pr_zok:
         ; will be clobbered by the screen_y axis-add later).
         lda ca_out_sgn
         sta _pr_cx_sgn
+        ldx cb_idx
+        lda ca_out_lo
+        sta vertex_cam_x_lo,x
+        lda ca_out_hi
+        sta vertex_cam_x_hi,x
+        lda ca_out_sgn
+        sta vertex_cam_x_sgn,x
+
+        ; --- camera-space y = target_cy_world + ry ---
+        lda target_cy_world_lo
+        sta ca_base_lo
+        lda target_cy_world_hi
+        sta ca_base_hi
+        lda target_cy_world_sgn
+        sta ca_base_sgn
+        lda ry_mag
+        sta ca_delta_mag
+        lda ry_sgn
+        sta ca_delta_sgn
+        jsr camera_axis_add
+
+        ldx cb_idx
+        lda ca_out_lo
+        sta vertex_cam_y_lo,x
+        lda ca_out_hi
+        sta vertex_cam_y_hi,x
+        lda ca_out_sgn
+        sta vertex_cam_y_sgn,x
+
+        ; Unsafe/near-plane vertices keep their camera-space coordinates for
+        ; edge clipping, but skip perspective division here.
+        lda vertex_cam_z_sgn,x
+        bmi _pr_invalid                 ; behind camera
+        lda vertex_cam_z_hi,x
+        bne _pr_zok
+        lda vertex_cam_z_lo,x
+        cmp #COBRA_NEAR_Z
+        bcc _pr_invalid
+_pr_zok:
+        lda vertex_cam_z_lo,x
+        sta cb_wz
+        lda vertex_cam_z_hi,x
+        sta cb_wz+1
 
         ; --- screen_x = (cx_world * 256) / wz ---
         lda #0
         sta MULTINA
         sta MULTINA+3
-        lda ca_out_lo
+        lda vertex_cam_x_lo,x
         sta MULTINA+1
-        lda ca_out_hi
+        lda vertex_cam_x_hi,x
         sta MULTINA+2
         lda cb_wz
         sta MULTINB
@@ -1276,26 +1321,14 @@ _pr_xneg:
         sta _pr_xhi
 _pr_xdone:
 
-        ; --- camera-space y = target_cy_world + ry ---
-        lda target_cy_world_lo
-        sta ca_base_lo
-        lda target_cy_world_hi
-        sta ca_base_hi
-        lda target_cy_world_sgn
-        sta ca_base_sgn
-        lda ry_mag
-        sta ca_delta_mag
-        lda ry_sgn
-        sta ca_delta_sgn
-        jsr camera_axis_add
-
         ; --- screen_y ---
+        ldx cb_idx
         lda #0
         sta MULTINA
         sta MULTINA+3
-        lda ca_out_lo
+        lda vertex_cam_y_lo,x
         sta MULTINA+1
-        lda ca_out_hi
+        lda vertex_cam_y_hi,x
         sta MULTINA+2
         lda cb_wz
         sta MULTINB
@@ -1309,7 +1342,7 @@ _pr_ywait:
         bmi _pr_ywait
         lda DIVOUT+5
         beq _pr_yq_ok
-        bit ca_out_sgn
+        bit vertex_cam_y_sgn,x
         bmi _pr_yoverflow_down
         lda #0                          ; above viewport
         jmp _pr_ystore
@@ -1319,7 +1352,7 @@ _pr_yoverflow_down:
 _pr_yq_ok:
         lda DIVOUT+4
         sta cb_tmp
-        bit ca_out_sgn
+        bit vertex_cam_y_sgn,x
         bmi _pr_yneg
         ; positive camera-y -> screen_y = CY - q
         sec
@@ -1374,18 +1407,15 @@ _pr_cx_sgn: .byte 0
 ; for the target's screen-side position.
 ;---------------------------------------------------------------------------------------
 compute_face_visibility:
-        ; Reduce the target-centre vector to 8-bit magnitudes. We can't just
-        ; pick "use hi if any hi != 0, else use lo" -- for typical mid-screen
-        ; ships z_hi is small (3 for z=850), and the per-component dot uses
-        ; elite_fmltu (which returns the high byte of an 8x8=16 product), so
-        ; face_normal * 3 / 256 = 0 for every face. Every dot collapses to
-        ; zero, the cmp #0 branch counts that as "visible", and back-face
-        ; culling silently fails.
+        ; Reduce the target-centre vector to 7-bit-ish magnitudes. We can't
+        ; just pick "use hi if any hi != 0, else use lo" -- that destroys the
+        ; x:y:z ratio for mid/far ships and makes the dot-product sign noisy.
         ;
         ; Mirror Elite's LL90 trick instead: right-shift all three components
-        ; together until every hi byte is zero, then dot-product on the low
-        ; bytes. Shifting by the same amount preserves the x:y:z ratios, so
-        ; the sign of each per-face dot is unchanged.
+        ; together until every high byte is zero, then shift once more if the
+        ; remaining low-byte magnitudes use bit 7. The later dot product uses
+        ; full 16-bit products, so this keeps the signed sum from overflowing
+        ; while preserving the target-centre direction.
         lda target_cx_world_lo
         sta _cf_cxmag
         lda target_cx_world_hi
@@ -1411,6 +1441,15 @@ _cf_scale_loop:
         ror _cf_czmag
         bra _cf_scale_loop
 _cf_scale_done:
+        lda _cf_cxmag
+        ora _cf_cymag
+        ora _cf_czmag
+        and #$80
+        beq _cf_signs
+        lsr _cf_cxmag
+        lsr _cf_cymag
+        lsr _cf_czmag
+_cf_signs:
         lda target_cx_world_sgn
         sta _cf_cxsgn
         lda target_cy_world_sgn
@@ -1449,51 +1488,88 @@ _cf_loop:
         ; used for vertices.
         jsr rotate_loaded_vector_combined
 
-        ; dot = nx*cx + ny*cy + nz*cz. Products are scaled by /256, but all
-        ; terms use the same scale so the sign of the sum is preserved enough
-        ; for culling.
+        ; dot = nx*cx + ny*cy + nz*cz. Use full 16-bit products here; the
+        ; target-centre reduction above keeps the signed 3-term sum in range.
         lda _cf_cxmag
-        sta em_Q
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
         lda rx_mag
-        jsr elite_fmltu
-        sta sa_a_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta sma_a_lo
+        lda MULTOUT+1
+        sta sma_a_hi
         lda rx_sgn
         eor _cf_cxsgn
         and #$80
-        sta sa_a_sgn
+        sta sma_a_sgn
 
         lda _cf_cymag
-        sta em_Q
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
         lda ry_mag
-        jsr elite_fmltu
-        sta sa_b_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta sma_b_lo
+        lda MULTOUT+1
+        sta sma_b_hi
         lda ry_sgn
         eor _cf_cysgn
         and #$80
-        sta sa_b_sgn
+        sta sma_b_sgn
 
-        jsr signed_add
-        sta sa_a_mag
-        stx sa_a_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta sma_a_lo
+        lda sma_out_hi
+        sta sma_a_hi
+        lda sma_out_sgn
+        sta sma_a_sgn
 
         lda _cf_czmag
-        sta em_Q
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
         lda rz_mag
-        jsr elite_fmltu
-        sta sa_b_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta sma_b_lo
+        lda MULTOUT+1
+        sta sma_b_hi
         lda rz_sgn
         eor _cf_czsgn
         and #$80
-        sta sa_b_sgn
+        sta sma_b_sgn
 
-        jsr signed_add                  ; A = |dot|, X = sign byte
+        jsr sm16_add
         ; Grazing angle counts as visible; without this, silhouette/detail
         ; edges blink out at exactly perpendicular views.
-        cmp #0
+        lda sma_out_lo
+        ora sma_out_hi
         beq _cf_visible
-        txa
-        and #$80
-        beq _cf_back                    ; positive sign -> back-facing
+        lda sma_out_sgn
+        bmi _cf_visible
+        bra _cf_back                    ; positive sign -> back-facing
 _cf_visible:
         lda #1
         bne _cf_store
@@ -1776,36 +1852,16 @@ _dc_draw:
         lda (cb_eptr),y
         lsr
         lsr
-        tax
-
-        ; Skip only unsafe vertices (behind/too near camera). Viewport clipping
-        ; happens per pixel in plot_pixel while plot_clip_enabled is set, so
-        ; partial silhouettes can slide through the cockpit window edges.
-        lda vertex_screen_valid,x
-        beq _dc_skip
-
-        lda vertex_screen_x_lo,x
-        sta line_x0
-        lda vertex_screen_x_hi,x
-        sta line_x0+1
-        lda vertex_screen_y,x
-        sta line_y0
+        sta edge_v0_idx
 
         ldy #3
         lda (cb_eptr),y
         lsr
         lsr
-        tax
+        sta edge_v1_idx
 
-        lda vertex_screen_valid,x
+        jsr prepare_clipped_edge_line
         beq _dc_skip
-
-        lda vertex_screen_x_lo,x
-        sta line_x1
-        lda vertex_screen_x_hi,x
-        sta line_x1+1
-        lda vertex_screen_y,x
-        sta line_y1
 
 .if COBRA_DEBUG_DETAIL_EDGES_WHITE != 0
         lda cobra_tmp
@@ -1830,6 +1886,447 @@ _dc_skip:
         lda #0
         sta plot_clip_enabled
         rts
+
+
+;---------------------------------------------------------------------------------------
+; prepare_clipped_edge_line - load an edge's two projected endpoints into the
+; global line_x*/line_y* slots. If exactly one endpoint is behind/too near the
+; camera, replace that endpoint with the true camera-space intersection at
+; COBRA_NEAR_Z before projecting. Returns A=1 to draw, A=0 to skip.
+;
+; Inputs:  edge_v0_idx, edge_v1_idx
+; Outputs: line_x0/y0, line_x1/y1
+;---------------------------------------------------------------------------------------
+prepare_clipped_edge_line:
+        ldx edge_v0_idx
+        lda vertex_screen_valid,x
+        sta edge_v0_valid
+        ldx edge_v1_idx
+        lda vertex_screen_valid,x
+        sta edge_v1_valid
+
+        lda edge_v0_valid
+        ora edge_v1_valid
+        beq _pec_skip                   ; both endpoints are behind/too near
+
+        lda edge_v0_valid
+        beq _pec_clip_v0
+        lda edge_v1_valid
+        beq _pec_clip_v1
+
+        ; Both endpoints are safe: copy their projected coordinates directly.
+        ldx edge_v0_idx
+        lda vertex_screen_x_lo,x
+        sta line_x0
+        lda vertex_screen_x_hi,x
+        sta line_x0+1
+        lda vertex_screen_y,x
+        sta line_y0
+
+        ldx edge_v1_idx
+        lda vertex_screen_x_lo,x
+        sta line_x1
+        lda vertex_screen_x_hi,x
+        sta line_x1+1
+        lda vertex_screen_y,x
+        sta line_y1
+        lda #1
+        rts
+
+_pec_clip_v0:
+        lda edge_v1_idx
+        sta clip_valid_idx
+        lda edge_v0_idx
+        sta clip_invalid_idx
+        jsr clip_endpoint_to_near
+        beq _pec_skip
+
+        lda clip_screen_x_lo
+        sta line_x0
+        lda clip_screen_x_hi
+        sta line_x0+1
+        lda clip_screen_y
+        sta line_y0
+
+        ldx edge_v1_idx
+        lda vertex_screen_x_lo,x
+        sta line_x1
+        lda vertex_screen_x_hi,x
+        sta line_x1+1
+        lda vertex_screen_y,x
+        sta line_y1
+        lda #1
+        rts
+
+_pec_clip_v1:
+        ldx edge_v0_idx
+        lda vertex_screen_x_lo,x
+        sta line_x0
+        lda vertex_screen_x_hi,x
+        sta line_x0+1
+        lda vertex_screen_y,x
+        sta line_y0
+
+        lda edge_v0_idx
+        sta clip_valid_idx
+        lda edge_v1_idx
+        sta clip_invalid_idx
+        jsr clip_endpoint_to_near
+        beq _pec_skip
+
+        lda clip_screen_x_lo
+        sta line_x1
+        lda clip_screen_x_hi
+        sta line_x1+1
+        lda clip_screen_y
+        sta line_y1
+        lda #1
+        rts
+
+_pec_skip:
+        lda #0
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; clip_endpoint_to_near - compute the near-plane intersection between one safe
+; vertex and one unsafe vertex:
+;
+;   t = (valid_z - near) / (valid_z - invalid_z)
+;   p = valid + (invalid - valid) * t
+;
+; The ratio is held as 8.8's fractional byte (0..255). X/Y are sign-magnitude
+; 16-bit camera-space values. The result is perspective-projected at z=near.
+;
+; Inputs:  clip_valid_idx, clip_invalid_idx
+; Outputs: clip_screen_x_lo/hi, clip_screen_y
+; Returns: A=1 on success, A=0 if the edge is degenerate.
+;---------------------------------------------------------------------------------------
+clip_endpoint_to_near:
+        ; numerator = valid_z - COBRA_NEAR_Z
+        ldx clip_valid_idx
+        sec
+        lda vertex_cam_z_lo,x
+        sbc #COBRA_NEAR_Z
+        sta clip_num_lo
+        lda vertex_cam_z_hi,x
+        sbc #0
+        sta clip_num_hi
+
+        ; denominator = valid_z - invalid_z
+        lda vertex_cam_z_lo,x
+        sta sma_a_lo
+        lda vertex_cam_z_hi,x
+        sta sma_a_hi
+        lda #0
+        sta sma_a_sgn
+        ldx clip_invalid_idx
+        lda vertex_cam_z_lo,x
+        sta sma_b_lo
+        lda vertex_cam_z_hi,x
+        sta sma_b_hi
+        lda vertex_cam_z_sgn,x
+        eor #$80
+        sta sma_b_sgn
+        jsr sm16_add
+
+        lda sma_out_sgn
+        bmi _cen_fail
+        lda sma_out_lo
+        ora sma_out_hi
+        beq _cen_fail
+        lda sma_out_lo
+        sta clip_den_lo
+        lda sma_out_hi
+        sta clip_den_hi
+
+        ; ratio = ((valid_z - near) << 8) / (valid_z - invalid_z)
+        lda #0
+        sta MULTINA
+        lda clip_num_lo
+        sta MULTINA+1
+        lda clip_num_hi
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+        lda clip_den_lo
+        sta MULTINB
+        lda clip_den_hi
+        sta MULTINB+1
+        lda #0
+        sta MULTINB+2
+        sta MULTINB+3
+_cen_ratio_wait:
+        bit DIVBUSY
+        bmi _cen_ratio_wait
+        lda DIVOUT+5
+        beq _cen_ratio_low
+        lda #255
+        bra _cen_ratio_done
+_cen_ratio_low:
+        lda DIVOUT+4
+_cen_ratio_done:
+        sta clip_ratio
+
+        jsr clip_axis_x
+        jsr clip_axis_y
+        jsr project_clipped_endpoint
+        lda #1
+        rts
+
+_cen_fail:
+        lda #0
+        rts
+
+
+clip_axis_x:
+        ; delta = invalid_x - valid_x
+        ldx clip_invalid_idx
+        lda vertex_cam_x_lo,x
+        sta sma_a_lo
+        lda vertex_cam_x_hi,x
+        sta sma_a_hi
+        lda vertex_cam_x_sgn,x
+        sta sma_a_sgn
+        ldx clip_valid_idx
+        lda vertex_cam_x_lo,x
+        sta sma_b_lo
+        lda vertex_cam_x_hi,x
+        sta sma_b_hi
+        lda vertex_cam_x_sgn,x
+        eor #$80
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_sgn
+        sta clip_delta_sgn
+
+        ; scaled_delta = delta * ratio / 256
+        lda sma_out_lo
+        sta MULTINA
+        lda sma_out_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda clip_ratio
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda clip_delta_sgn
+        sta sma_b_sgn
+
+        ; clip_x = valid_x + scaled_delta
+        ldx clip_valid_idx
+        lda vertex_cam_x_lo,x
+        sta sma_a_lo
+        lda vertex_cam_x_hi,x
+        sta sma_a_hi
+        lda vertex_cam_x_sgn,x
+        sta sma_a_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta clip_x_lo
+        lda sma_out_hi
+        sta clip_x_hi
+        lda sma_out_sgn
+        sta clip_x_sgn
+        rts
+
+
+clip_axis_y:
+        ; delta = invalid_y - valid_y
+        ldx clip_invalid_idx
+        lda vertex_cam_y_lo,x
+        sta sma_a_lo
+        lda vertex_cam_y_hi,x
+        sta sma_a_hi
+        lda vertex_cam_y_sgn,x
+        sta sma_a_sgn
+        ldx clip_valid_idx
+        lda vertex_cam_y_lo,x
+        sta sma_b_lo
+        lda vertex_cam_y_hi,x
+        sta sma_b_hi
+        lda vertex_cam_y_sgn,x
+        eor #$80
+        sta sma_b_sgn
+        jsr sm16_add
+        lda sma_out_sgn
+        sta clip_delta_sgn
+
+        ; scaled_delta = delta * ratio / 256
+        lda sma_out_lo
+        sta MULTINA
+        lda sma_out_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda clip_ratio
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta sma_b_lo
+        lda MULTOUT+2
+        sta sma_b_hi
+        lda clip_delta_sgn
+        sta sma_b_sgn
+
+        ; clip_y = valid_y + scaled_delta
+        ldx clip_valid_idx
+        lda vertex_cam_y_lo,x
+        sta sma_a_lo
+        lda vertex_cam_y_hi,x
+        sta sma_a_hi
+        lda vertex_cam_y_sgn,x
+        sta sma_a_sgn
+        jsr sm16_add
+        lda sma_out_lo
+        sta clip_y_lo
+        lda sma_out_hi
+        sta clip_y_hi
+        lda sma_out_sgn
+        sta clip_y_sgn
+        rts
+
+
+project_clipped_endpoint:
+        ; screen_x = CX +/- ((clip_x * 256) / COBRA_NEAR_Z)
+        lda #0
+        sta MULTINA
+        lda clip_x_lo
+        sta MULTINA+1
+        lda clip_x_hi
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+        lda #COBRA_NEAR_Z
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_pce_xwait:
+        bit DIVBUSY
+        bmi _pce_xwait
+        lda DIVOUT+5
+        beq _pce_xq_ok
+        bit clip_x_sgn
+        bmi _pce_xoverflow_neg
+        lda #0
+        sta clip_screen_x_lo
+        lda #2
+        sta clip_screen_x_hi
+        bra _pce_xdone
+_pce_xoverflow_neg:
+        lda #0
+        sta clip_screen_x_lo
+        lda #$FF
+        sta clip_screen_x_hi
+        bra _pce_xdone
+_pce_xq_ok:
+        lda DIVOUT+4
+        bit clip_x_sgn
+        bmi _pce_xneg
+        clc
+        adc #<COBRA_CX
+        sta clip_screen_x_lo
+        lda #>COBRA_CX
+        adc #0
+        sta clip_screen_x_hi
+        bra _pce_xdone
+_pce_xneg:
+        sta cb_tmp
+        sec
+        lda #<COBRA_CX
+        sbc cb_tmp
+        sta clip_screen_x_lo
+        lda #>COBRA_CX
+        sbc #0
+        sta clip_screen_x_hi
+_pce_xdone:
+
+        ; screen_y = CY -/+ ((clip_y * 256) / COBRA_NEAR_Z)
+        lda #0
+        sta MULTINA
+        lda clip_y_lo
+        sta MULTINA+1
+        lda clip_y_hi
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+        lda #COBRA_NEAR_Z
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_pce_ywait:
+        bit DIVBUSY
+        bmi _pce_ywait
+        lda DIVOUT+5
+        beq _pce_yq_ok
+        bit clip_y_sgn
+        bmi _pce_yoverflow_down
+        lda #0
+        sta clip_screen_y
+        rts
+_pce_yoverflow_down:
+        lda #255
+        sta clip_screen_y
+        rts
+_pce_yq_ok:
+        lda DIVOUT+4
+        sta cb_tmp
+        bit clip_y_sgn
+        bmi _pce_yneg
+        sec
+        lda #COBRA_CY
+        sbc cb_tmp
+        bcs _pce_ystore
+        lda #0
+        bra _pce_ystore
+_pce_yneg:
+        clc
+        lda #COBRA_CY
+        adc cb_tmp
+        bcc _pce_ystore
+        lda #255
+_pce_ystore:
+        sta clip_screen_y
+        rts
+
+
+edge_v0_idx:       .byte 0
+edge_v1_idx:       .byte 0
+edge_v0_valid:     .byte 0
+edge_v1_valid:     .byte 0
+clip_valid_idx:    .byte 0
+clip_invalid_idx:  .byte 0
+clip_num_lo:       .byte 0
+clip_num_hi:       .byte 0
+clip_den_lo:       .byte 0
+clip_den_hi:       .byte 0
+clip_ratio:        .byte 0
+clip_delta_sgn:    .byte 0
+clip_x_lo:         .byte 0
+clip_x_hi:         .byte 0
+clip_x_sgn:        .byte 0
+clip_y_lo:         .byte 0
+clip_y_hi:         .byte 0
+clip_y_sgn:        .byte 0
+clip_screen_x_lo:  .byte 0
+clip_screen_x_hi:  .byte 0
+clip_screen_y:     .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -2543,7 +3040,7 @@ _lcs_loop:
         and #$80
         beq _lcs_done
 
-        ; -------- $D610 buffer: Y exits the attract loop, others ignored --------
+        ; -------- $D610 buffer: Y/N exits the attract loop, others ignored --------
 _lcs_drain:
         lda $D610
         beq _lcs_render
@@ -2556,6 +3053,12 @@ _lcs_drain:
         cmp #'y'
         beq _lcs_done
         cmp #$D9                        ; PETSCII shifted 'Y'
+        beq _lcs_done
+        cmp #'N'
+        beq _lcs_done
+        cmp #'n'
+        beq _lcs_done
+        cmp #$CE                        ; PETSCII shifted 'N'
         beq _lcs_done
         bra _lcs_drain                  ; ignore everything else
 
@@ -2613,7 +3116,8 @@ _lcs_render:
         jsr cockpit_select_back_buffer
         lda #$00
         jsr clear_bitmap_viewport
-        jsr update_and_plot_stars
+        ; Original title/load screen uses a clean black backdrop; leave the
+        ; starfield for the in-game cockpit loop.
 
         ; Render only Cobra A.
         lda #COBRA_COLOR
@@ -3121,7 +3625,7 @@ _mva_beta_done:
         jsr mveit_advance_a
 _mva_after_advance:
 
-        ; Periodic TIDY -- every TIDY_PERIOD frames, restore sidev = nosev x roofv
+        ; Periodic TIDY -- every TIDY_PERIOD frames, restore sidev = roofv x nosev
         ; for both ships to keep the orientation matrix from drifting out of
         ; orthogonality due to the small-angle rotation approximation.
         inc tidy_tick
@@ -3370,12 +3874,13 @@ proj_packed:    .byte 0
 ;   1. NORM(nosev)            -- rescale nosev to unit length
 ;   2. roofv -= (roofv . nosev) * nosev  -- project roofv perpendicular to nosev
 ;   3. NORM(roofv)            -- rescale the now-perpendicular roofv to unit length
-;   4. sidev = nosev x roofv  -- cross product gives orthonormal sidev
+;   4. sidev = roofv x nosev  -- cross product gives orthonormal sidev
 ;
-; Cross product math (step 4):
-;   sidev_x = nosev_y * roofv_z - nosev_z * roofv_y
-;   sidev_y = nosev_z * roofv_x - nosev_x * roofv_z
-;   sidev_z = nosev_x * roofv_y - nosev_y * roofv_x
+; Cross product math (step 4). The code below computes nosev x roofv first,
+; then flips all three signs when storing, yielding sidev = roofv x nosev:
+;   raw_x = nosev_y * roofv_z - nosev_z * roofv_y
+;   raw_y = nosev_z * roofv_x - nosev_x * roofv_z
+;   raw_z = nosev_x * roofv_y - nosev_y * roofv_x
 ;
 ; Inputs:  cur_orient_ptr -> 12-byte orientation block
 ; Outputs: all three orientation vectors orthonormalized in place.
@@ -5922,6 +6427,19 @@ vertex_screen_x_lo:  .fill 28, 0
 vertex_screen_x_hi:  .fill 28, 0
 vertex_screen_y:     .fill 28, 0
 vertex_screen_valid: .fill 28, 0
+
+; Camera-space vertices mirror the projected arrays above. They let the edge
+; walker do true near-plane clipping when just one endpoint is unsafe.
+vertex_cam_x_lo:     .fill 28, 0
+vertex_cam_x_hi:     .fill 28, 0
+vertex_cam_x_sgn:    .fill 28, 0
+vertex_cam_y_lo:     .fill 28, 0
+vertex_cam_y_hi:     .fill 28, 0
+vertex_cam_y_sgn:    .fill 28, 0
+vertex_cam_z_lo:     .fill 28, 0
+vertex_cam_z_hi:     .fill 28, 0
+vertex_cam_z_sgn:    .fill 28, 0
+
 face_visible:        .fill 13, 0
 
 
