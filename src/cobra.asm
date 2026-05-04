@@ -1883,6 +1883,22 @@ animate_cobra:
         lda #1
         sta cb_b_speed
 
+        ; Per-ship self-rotation: A is static, B has a gentle roll + pitch
+        ; that combined produces a slow tumble while drifting forward.
+        lda #0
+        sta cb_a_self_alpha_mag
+        sta cb_a_self_alpha_sgn
+        sta cb_a_self_beta_mag
+        sta cb_a_self_beta_sgn
+        lda #2
+        sta cb_b_self_alpha_mag
+        lda #0
+        sta cb_b_self_alpha_sgn
+        lda #1
+        sta cb_b_self_beta_mag
+        lda #0
+        sta cb_b_self_beta_sgn
+
         ; Drain any stale keys queued from the previous screens.
         lda #0
         sta $D610
@@ -3310,12 +3326,54 @@ _mva_a_respawn:
         rts
 
 _mva_a_orient:
-        ; --- Step 4: rotate orientation vectors by alpha and beta -------------
+        ; --- Step 4: rotate orientation vectors by player alpha and beta ------
         lda #<cb_a_nosev
         sta orient_vec_ptr
         lda #>cb_a_nosev
         sta orient_vec_ptr+1
-        jmp mveit_rotate_orient_block   ; tail call
+        jsr mveit_rotate_orient_block
+
+        ; --- Step 5: ship A's own self-rotation (its own alpha/beta) ----------
+        ; Save player rates so they're still in mveit_alpha/beta for the next
+        ; ship's player rotation, then swap in A's self rates and rotate again.
+        lda cb_a_self_alpha_mag
+        ora cb_a_self_beta_mag
+        beq _mva_a_no_self              ; both zero -> skip
+
+        lda mveit_alpha_mag
+        pha
+        lda mveit_alpha_sgn
+        pha
+        lda mveit_beta_mag
+        pha
+        lda mveit_beta_sgn
+        pha
+
+        lda cb_a_self_alpha_mag
+        sta mveit_alpha_mag
+        lda cb_a_self_alpha_sgn
+        sta mveit_alpha_sgn
+        lda cb_a_self_beta_mag
+        sta mveit_beta_mag
+        lda cb_a_self_beta_sgn
+        sta mveit_beta_sgn
+
+        lda #<cb_a_nosev
+        sta orient_vec_ptr
+        lda #>cb_a_nosev
+        sta orient_vec_ptr+1
+        jsr mveit_rotate_orient_block
+
+        pla
+        sta mveit_beta_sgn
+        pla
+        sta mveit_beta_mag
+        pla
+        sta mveit_alpha_sgn
+        pla
+        sta mveit_alpha_mag
+_mva_a_no_self:
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -3472,7 +3530,47 @@ _mvb_orient:
         sta orient_vec_ptr
         lda #>cb_b_nosev
         sta orient_vec_ptr+1
-        jmp mveit_rotate_orient_block   ; tail call
+        jsr mveit_rotate_orient_block
+
+        ; Ship B's own self-rotation (Elite INWK byte 29/30 equivalent).
+        lda cb_b_self_alpha_mag
+        ora cb_b_self_beta_mag
+        beq _mvb_no_self
+
+        lda mveit_alpha_mag
+        pha
+        lda mveit_alpha_sgn
+        pha
+        lda mveit_beta_mag
+        pha
+        lda mveit_beta_sgn
+        pha
+
+        lda cb_b_self_alpha_mag
+        sta mveit_alpha_mag
+        lda cb_b_self_alpha_sgn
+        sta mveit_alpha_sgn
+        lda cb_b_self_beta_mag
+        sta mveit_beta_mag
+        lda cb_b_self_beta_sgn
+        sta mveit_beta_sgn
+
+        lda #<cb_b_nosev
+        sta orient_vec_ptr
+        lda #>cb_b_nosev
+        sta orient_vec_ptr+1
+        jsr mveit_rotate_orient_block
+
+        pla
+        sta mveit_beta_sgn
+        pla
+        sta mveit_beta_mag
+        pla
+        sta mveit_alpha_sgn
+        pla
+        sta mveit_alpha_mag
+_mvb_no_self:
+        rts
 
 
 mveit_alpha_mag:  .byte 0
@@ -3769,6 +3867,20 @@ cb_b_sidev:          .fill 4, 0
 ; motion along its own facing. See compute_ship_velocity.
 cb_a_speed:          .byte 0
 cb_b_speed:          .byte 0
+
+; Per-ship self-rotation rates (Elite INWK byte 29/30 equivalent: each ship
+; has its own roll and pitch counters that are applied to its orientation
+; vectors every frame in addition to the player's view rotation). Stored in
+; sign-magnitude so they can be plugged straight into mveit_alpha/beta for
+; mveit_rotate_orient_block. Set to 0 for a static ship.
+cb_a_self_alpha_mag: .byte 0
+cb_a_self_alpha_sgn: .byte 0
+cb_a_self_beta_mag:  .byte 0
+cb_a_self_beta_sgn:  .byte 0
+cb_b_self_alpha_mag: .byte 0
+cb_b_self_alpha_sgn: .byte 0
+cb_b_self_beta_mag:  .byte 0
+cb_b_self_beta_sgn:  .byte 0
 
 ; (Old cb_*_yaw_angle/rate state was removed -- per-ship rotation rates now
 ; live as direct mutations of nosev/roofv/sidev in MVEIT, matching Elite.)
