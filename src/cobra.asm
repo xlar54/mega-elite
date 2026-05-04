@@ -45,6 +45,10 @@ pos_a_ptr      = $D2                    ; word
 pos_b_ptr      = $D4                    ; word
 orient_vec_ptr = $D6                    ; word
 
+; ZP pointer to the active ship's blueprint header (used by
+; setup_blueprint_state, which parses the header bytes via (cur_blueprint_ptr),y).
+cur_blueprint_ptr = $D8                 ; word
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5
@@ -74,6 +78,9 @@ COBRA_Z_AMP     = 200                   ; amplitude in world units (peak sin*amp
 COBRA_CX        = 160
 COBRA_CY        = 70                    ; raised fore-view centre
 COBRA_COLOR     = $0d                   ; light green
+; Counts vary per ship type; setup_blueprint_state derives them from the
+; blueprint header bytes 8 (verts*6), 9 (edges), 12 (faces*4) at render
+; time. The Cobra Mk III happens to have 28/38/13.
 COBRA_NUM_VERTS = 28
 COBRA_NUM_EDGES = 38
 COBRA_NUM_FACES = 13
@@ -1405,9 +1412,9 @@ _cf_loop:
         asl
         asl
         clc
-        adc #<cobra_faces
+        adc cur_faces_lo
         sta cb_vptr
-        lda #>cobra_faces
+        lda cur_faces_hi
         adc #0
         sta cb_vptr+1
 
@@ -1483,7 +1490,7 @@ _cf_store:
         sta face_visible,x
 
         inx
-        cpx #COBRA_NUM_FACES
+        cpx cur_num_faces
         bne _cf_loop
         rts
 
@@ -1550,8 +1557,95 @@ _ctcp_done:
 
 
 ;---------------------------------------------------------------------------------------
-; draw_cobra_at - render the active cobra using the current per-frame camera
-; trig, per-ship yaw trig, and target_c[xyz]_world centre.
+; setup_blueprint_state - parse the active blueprint's header into the
+; cur_vertices/edges/faces address + count fields used by the render loops.
+;
+; Blueprint header layout (matches SHIPS.bin format):
+;   byte  3 = edge data offset (low)
+;   byte  4 = face data offset (low)
+;   byte  8 = number of vertices * 6
+;   byte  9 = number of edges
+;   byte 12 = number of faces * 4
+;   byte 16 = edge data offset (high)
+;   byte 17 = face data offset (high)
+;
+; Vertices always start at header offset 20.
+;
+; Inputs:  cur_blueprint_ptr -> blueprint header
+; Outputs: cur_vertices_lo/hi, cur_edges_lo/hi, cur_faces_lo/hi (addresses)
+;          cur_num_verts, cur_num_edges, cur_num_faces (counts)
+;---------------------------------------------------------------------------------------
+setup_blueprint_state:
+        ; vertices = blueprint + 20
+        clc
+        lda cur_blueprint_ptr
+        adc #20
+        sta cur_vertices_lo
+        lda cur_blueprint_ptr+1
+        adc #0
+        sta cur_vertices_hi
+
+        ; edges = blueprint + (header[3] | header[16] << 8)
+        ldy #3
+        lda (cur_blueprint_ptr),y
+        sta cur_edges_lo
+        ldy #16
+        lda (cur_blueprint_ptr),y
+        sta cur_edges_hi
+        clc
+        lda cur_edges_lo
+        adc cur_blueprint_ptr
+        sta cur_edges_lo
+        lda cur_edges_hi
+        adc cur_blueprint_ptr+1
+        sta cur_edges_hi
+
+        ; faces = blueprint + (header[4] | header[17] << 8)
+        ldy #4
+        lda (cur_blueprint_ptr),y
+        sta cur_faces_lo
+        ldy #17
+        lda (cur_blueprint_ptr),y
+        sta cur_faces_hi
+        clc
+        lda cur_faces_lo
+        adc cur_blueprint_ptr
+        sta cur_faces_lo
+        lda cur_faces_hi
+        adc cur_blueprint_ptr+1
+        sta cur_faces_hi
+
+        ; num_verts = header[8] / 6 (iterative subtract-6 loop)
+        ldy #8
+        lda (cur_blueprint_ptr),y
+        ldx #0
+_sbs_div6_loop:
+        sec
+        sbc #6
+        bcc _sbs_div6_done
+        inx
+        bcs _sbs_div6_loop              ; sbc didn't underflow -> C still set
+_sbs_div6_done:
+        stx cur_num_verts
+
+        ; num_edges = header[9]  (already a count)
+        ldy #9
+        lda (cur_blueprint_ptr),y
+        sta cur_num_edges
+
+        ; num_faces = header[12] / 4  (lsr lsr -- faces are 4 bytes each)
+        ldy #12
+        lda (cur_blueprint_ptr),y
+        lsr
+        lsr
+        sta cur_num_faces
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_cobra_at - render the active ship using the current per-frame camera
+; trig, the active ship's orientation, target_c[xyz]_world centre, and the
+; blueprint pointed to by cur_blueprint_ptr (set by the caller).
 ;---------------------------------------------------------------------------------------
 draw_cobra_at:
         ; Render-gate: skip the whole pipeline if compute_target_camera_position
@@ -1560,17 +1654,20 @@ draw_cobra_at:
         beq _dca_render_on
         rts
 _dca_render_on:
+        ; Parse the active blueprint header into per-render scratch (vertex,
+        ; edge, face pointers + counts).
+        jsr setup_blueprint_state
         ; Bake the active ship's orientation into camera frame once per frame.
         ; All vertex and face-normal multiplies below pull from eff_*.
         jsr compute_effective_orientation
         jsr compute_face_visibility
 
-        ; --- rotate + project all 28 vertices ---
+        ; --- rotate + project all the ship's vertices ---
         ldx #0
 _dc_vloop:
         stx cb_idx
 
-        ; cb_vptr = cobra_vertices + idx*6
+        ; cb_vptr = cur_vertices + idx*6
         txa
         asl
         sta cobra_tmp
@@ -1578,9 +1675,9 @@ _dc_vloop:
         clc
         adc cobra_tmp
         clc
-        adc #<cobra_vertices
+        adc cur_vertices_lo
         sta cb_vptr
-        lda #>cobra_vertices
+        lda cur_vertices_hi
         adc #0
         sta cb_vptr+1
 
@@ -1589,7 +1686,7 @@ _dc_vloop:
 
         ldx cb_idx
         inx
-        cpx #COBRA_NUM_VERTS
+        cpx cur_num_verts
         bne _dc_vloop
 
         ; --- walk 38 edges, drawing the visible ones ---
@@ -1634,9 +1731,9 @@ _dc_map_done:
         asl
         asl
         clc
-        adc #<cobra_edges
+        adc cur_edges_lo
         sta cb_eptr
-        lda #>cobra_edges
+        lda cur_edges_hi
         adc #0
         sta cb_eptr+1
 
@@ -1711,7 +1808,7 @@ _dc_col_done:
 _dc_skip:
         ldx cb_idx
         inx
-        cpx #COBRA_NUM_EDGES
+        cpx cur_num_edges
         bne _dc_eloop
         lda #0
         sta plot_clip_enabled
@@ -1898,6 +1995,18 @@ animate_cobra:
         sta cb_b_self_beta_mag
         lda #0
         sta cb_b_self_beta_sgn
+
+        ; Per-ship blueprint pick. A flies a Cobra Mk III; B flies a Sidewinder
+        ; for visual variety -- different vertex/edge/face counts derived from
+        ; the blueprint header at render time by setup_blueprint_state.
+        lda #<cobra_blueprint
+        sta cb_a_blueprint_ptr
+        lda #>cobra_blueprint
+        sta cb_a_blueprint_ptr+1
+        lda #<sidewinder_blueprint
+        sta cb_b_blueprint_ptr
+        lda #>sidewinder_blueprint
+        sta cb_b_blueprint_ptr+1
 
         ; Drain any stale keys queued from the previous screens.
         lda #0
@@ -2190,6 +2299,10 @@ _ac_after_speed:
         sta cb_b_cam_z_hi
         lda target_cz_world_sgn
         sta cb_b_cam_z_sgn
+        lda cb_b_blueprint_ptr
+        sta cur_blueprint_ptr
+        lda cb_b_blueprint_ptr+1
+        sta cur_blueprint_ptr+1
         jsr draw_cobra_at
 
         ; --- Cobra A (the chase target): full x/y/z world-relative position.
@@ -2236,6 +2349,10 @@ _ac_a_store_color:
         sta cb_a_cam_z_hi
         lda target_cz_world_sgn
         sta cb_a_cam_z_sgn
+        lda cb_a_blueprint_ptr
+        sta cur_blueprint_ptr
+        lda cb_a_blueprint_ptr+1
+        sta cur_blueprint_ptr+1
         jsr draw_cobra_at
 
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
@@ -3882,6 +3999,24 @@ cb_b_self_alpha_sgn: .byte 0
 cb_b_self_beta_mag:  .byte 0
 cb_b_self_beta_sgn:  .byte 0
 
+; Per-ship blueprint pointer. Each ship picks any blueprint we've loaded
+; from SHIPS.bin; setup_blueprint_state then derives vertex/edge/face
+; addresses and counts at render time from the blueprint header bytes.
+cb_a_blueprint_ptr:  .word 0
+cb_b_blueprint_ptr:  .word 0
+
+; Active ship's blueprint render state, computed by setup_blueprint_state
+; at the start of draw_cobra_at from cur_blueprint_ptr's header bytes.
+cur_vertices_lo:     .byte 0
+cur_vertices_hi:     .byte 0
+cur_edges_lo:        .byte 0
+cur_edges_hi:        .byte 0
+cur_faces_lo:        .byte 0
+cur_faces_hi:        .byte 0
+cur_num_verts:       .byte 0
+cur_num_edges:       .byte 0
+cur_num_faces:       .byte 0
+
 ; (Old cb_*_yaw_angle/rate state was removed -- per-ship rotation rates now
 ; live as direct mutations of nosev/roofv/sidev in MVEIT, matching Elite.)
 
@@ -4652,6 +4787,11 @@ draw_cobra:
         sta cb_zdist+1
         lda #0
         sta cb_a_z_sgn
+        ; Pick the Cobra Mk III blueprint for the static view.
+        lda #<cobra_blueprint
+        sta cur_blueprint_ptr
+        lda #>cobra_blueprint
+        sta cur_blueprint_ptr+1
         ; Identity-yaw orientation (nose pointing at the player).
         lda #<cb_a_nosev
         sta cur_orient_ptr
@@ -4698,3 +4838,12 @@ cobra_blueprint:
 cobra_vertices = cobra_blueprint + 20
 cobra_edges    = cobra_blueprint + 188
 cobra_faces    = cobra_blueprint + 340
+
+
+;---------------------------------------------------------------------------------------
+; Sidewinder blueprint (218 bytes from SHIPS.bin offset 3595).
+;   bytes   0..19   header (per-ship counts and offsets in here)
+;   15 vertices, 20 edges, 7 faces
+;---------------------------------------------------------------------------------------
+sidewinder_blueprint:
+        .binary "../target/SHIPS.bin", 3595, 218
