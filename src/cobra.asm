@@ -5194,8 +5194,9 @@ respawn_cobra_b:
 ;---------------------------------------------------------------------------------------
 ; redraw_sp_bar - keep the dashboard's SP gauge in sync with player_speed.
 ; The dashboard pixels survive the partial clear, so we have to actively erase
-; the bar before drawing the new width. Two filled rects: black at max width,
-; then green at the current width.
+; the bar before drawing the new width. Two filled rects: black at dashboard
+; gauge width, then yellow scaled from SPEED_MAX to the same 50px span as the
+; large right-panel bars.
 ;---------------------------------------------------------------------------------------
 redraw_sp_bar:
         lda bitmap_draw_bank
@@ -5210,7 +5211,7 @@ redraw_sp_bar:
         sta rect_x+1
         lda #DASH_RBAR_Y0
         sta rect_y
-        lda #SPEED_MAX
+        lda #DASH_GAUGE_W
         sta rect_w
         lda #$00
         sta rect_w+1
@@ -5223,8 +5224,18 @@ redraw_sp_bar:
         sec                             ; filled
         jsr draw_rect
 
-        ; Draw fill: yellow speed bar, width = player_speed
+        ; Draw fill: yellow speed bar, width = player_speed * 50 / 40.
+        ; Since SPEED_MAX is 40, this is exactly speed + speed/4.
         lda player_speed
+        lsr
+        lsr
+        clc
+        adc player_speed
+        ; Saturate defensively in case SPEED_MAX changes later.
+        cmp #DASH_GAUGE_W+1
+        bcc _rsb_width_ok
+        lda #DASH_GAUGE_W
+_rsb_width_ok:
         sta rect_w
         lda #$00
         sta rect_w+1
@@ -5654,7 +5665,7 @@ DASH_AL_COL     = $0d                   ; light green altitude bar
 DASH_SP_COL     = $07                   ; yellow speed bar
 DASH_RC_COL     = $0d                   ; green roll/climb tick bars
 DASH_E_COL      = $04                   ; purple energy banks 1..4
-DASH_SCAN_COL   = $0e
+DASH_SCAN_COL   = $09                   ; maroon/brown scanner oval
 COCKPIT_BORDER_COL = $07                ; yellow, matching the C64 cockpit rim
 
 ; Bars: 6 (left) at rows 18..23, 7 (right) at rows 18..24, 8px spacing
@@ -5662,6 +5673,7 @@ COCKPIT_BORDER_COL = $07                ; yellow, matching the C64 cockpit rim
 DASH_BAR_Y0     = 146
 DASH_BAR_DY     = 8
 DASH_BAR_H      = 4
+DASH_GAUGE_W    = 50                    ; full-width gauge bar length
 DASH_RBAR_Y0    = DASH_BAR_Y0
 ; Left bars start AFTER the 2-char col-1/2 label; right bars start at the
 ; near edge of the right panel and end JUST BEFORE the col-37 label.
@@ -5674,8 +5686,8 @@ DASH_RBAR_X     = 244                   ; col 30 -- 4px past DASH_RDIV
 ; (4 bytes per entry: ptr_lo, ptr_hi, row, col) and renders each via
 ; draw_petscii_string. Labels go into screen RAM so they outlive clear_bitmap.
 ;
-; The first 6 entries are the left panel (yellow, matching the frame); the
-; remaining 7 are the right panel (white, like Elite's right-side gauges).
+; The first 6 entries are the left panel, the next 7 are the right panel,
+; and the final entry is the scanner title.
 ;---------------------------------------------------------------------------------------
 dashboard_setup_labels:
         ldx #0
@@ -5689,11 +5701,16 @@ _dsl_loop:
         lda dash_label_table+3,x
         sta str_col
         ; FS, AS (entries 0..1) -> white shield labels; FU..AL (2..5) ->
-        ; cyan; right panel (6..12) -> white.
+        ; cyan; right panel (6..12) -> white; scanner title -> cyan.
+        cpx #4*13
+        beq _dsl_scanner_title
         cpx #4*2
         bcc _dsl_white
         cpx #4*6
         bcs _dsl_white
+        lda #DASH_LLBL_COL
+        bra _dsl_have_color
+_dsl_scanner_title:
         lda #DASH_LLBL_COL
         bra _dsl_have_color
 _dsl_white:
@@ -5707,7 +5724,7 @@ _dsl_have_color:
         clc
         adc #4
         tax
-        cpx #4*13                       ; 6 left + 7 right = 13 labels
+        cpx #4*14                       ; 6 left + 7 right + scanner title
         bne _dsl_loop
         rts
 
@@ -5937,22 +5954,17 @@ dnl_idx:   .byte 0
 
 
 draw_scanner_background:
-        ; Elite-style radar: outer ellipse representing the equatorial plane
-        ; from above + a smaller inner ellipse for closer range, plus a single
-        ; vertical centre line marking the front-back axis. Dots and sticks
-        ; sit inside the ellipse, with the stick base on the ellipse's "horizon".
-        ;
-        ; Outer ellipse: cx=160, cy=170, rx=66, ry=24 (fits inside scanner box
-        ; at x=90..230, y=144..196 with a 4/2px margin).
+        ; Incremental scanner baseline: one 1px-wide maroon oval. The ELITE
+        ; label is screen-RAM text and is drawn once by dashboard_setup_labels.
         lda #<160
         sta elip_cx
         lda #>160
         sta elip_cx+1
-        lda #170
+        lda #169
         sta elip_cy
         lda #66
         sta elip_rx
-        lda #24
+        lda #22
         sta elip_ry
         lda #DASH_SCAN_COL
         sta elip_col
@@ -5961,27 +5973,208 @@ draw_scanner_background:
         clc
         jsr draw_ellipse
 
-        ; Inner ellipse: half-size, marks the close-range threshold.
-        lda #<160
-        sta elip_cx
-        lda #>160
-        sta elip_cx+1
+        ; Horizontal range lines: centre line plus halfway splits for the
+        ; upper and lower halves. All use 2px-on / 2px-off dots.
+        lda #DASH_SCAN_COL
+        sta line_col
+        lda #96
+        sta scan_dash_x0
+        lda #225
+        sta scan_dash_x1
         lda #170
-        sta elip_cy
-        lda #33
-        sta elip_rx
-        lda #12
-        sta elip_ry
-        lda #DASH_SCAN_COL
-        sta elip_col
-        lda #0
-        sta elip_grad
-        clc
-        jsr draw_ellipse
+        sta scan_dash_y
+        jsr scanner_dotted_hline
 
-        ; Vertical front-back axis line.
-        DD_VLINE 160, 148, 192, DASH_SCAN_COL
+        lda #108
+        sta scan_dash_x0
+        lda #213
+        sta scan_dash_x1
+        lda #158
+        sta scan_dash_y
+        jsr scanner_dotted_hline
+
+        lda #108
+        sta scan_dash_x0
+        lda #213
+        sta scan_dash_x1
+        lda #182
+        sta scan_dash_y
+        jsr scanner_dotted_hline
+
+        lda #160
+        sta scan_dash_vx
+        lda #148
+        sta scan_dash_y0
+        lda #190
+        sta scan_dash_y1
+        jsr scanner_dotted_vline
+
+        jsr scanner_draw_side_slices
+        jsr scanner_draw_forward_lines
+
+        ; "Me" indicator at scanner centre: two pixels left/right and two up.
+        DD_HLINE 158, 162, 170, DASH_FRAME_COL
+        DD_VLINE 160, 168, 170, DASH_FRAME_COL
         rts
+
+
+scanner_dotted_hline:
+        lda scan_dash_x0
+        sta scan_dash_x
+_sdh_loop:
+        lda scan_dash_x
+        cmp scan_dash_x1
+        bcs _sdh_done
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        clc
+        lda scan_dash_x
+        adc #1
+        sta line_x1
+        lda #0
+        adc #0
+        sta line_x1+1
+        lda scan_dash_y
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        clc
+        lda scan_dash_x
+        adc #4
+        sta scan_dash_x
+        bra _sdh_loop
+_sdh_done:
+        rts
+
+
+scanner_dotted_vline:
+        lda scan_dash_y0
+        sta scan_dash_ycur
+_sdv_loop:
+        lda scan_dash_ycur
+        cmp scan_dash_y1
+        bcs _sdv_done
+        lda scan_dash_vx
+        sta line_x0
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda scan_dash_ycur
+        sta line_y0
+        clc
+        adc #1
+        sta line_y1
+        jsr draw_line
+        clc
+        lda scan_dash_ycur
+        adc #4
+        sta scan_dash_ycur
+        bra _sdv_loop
+_sdv_done:
+        rts
+
+
+scanner_draw_side_slices:
+        ldx #0
+_sdsl_loop:
+        lda scanner_side_slice_pts,x
+        cmp #$ff
+        beq _sdsl_done
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        inx
+        lda scanner_side_slice_pts,x
+        sta line_y0
+        inx
+        stx scan_dash_idx
+
+        clc
+        lda line_x0
+        adc #1
+        sta line_x1
+        lda #0
+        adc #0
+        sta line_x1+1
+        lda line_y0
+        sta line_y1
+        jsr draw_line
+
+        ldx scan_dash_idx
+        bra _sdsl_loop
+_sdsl_done:
+        rts
+
+
+scanner_draw_forward_lines:
+        lda #DASH_BAR_COL
+        sta line_col
+        ldx #0
+_sdfl_loop:
+        lda scanner_forward_line_pts,x
+        cmp #$ff
+        beq _sdfl_done
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        inx
+        lda scanner_forward_line_pts,x
+        sta line_y0
+        inx
+        stx scan_dash_idx
+
+        clc
+        lda line_x0
+        adc #1
+        sta line_x1
+        lda #0
+        adc #0
+        sta line_x1+1
+        lda line_y0
+        sta line_y1
+        jsr draw_line
+
+        ldx scan_dash_idx
+        bra _sdfl_loop
+_sdfl_done:
+        lda #DASH_SCAN_COL
+        sta line_col
+        rts
+
+scan_dash_x0: .byte 0
+scan_dash_x1: .byte 0
+scan_dash_y:  .byte 0
+scan_dash_x:  .byte 0
+scan_dash_vx:   .byte 0
+scan_dash_y0:   .byte 0
+scan_dash_y1:   .byte 0
+scan_dash_ycur: .byte 0
+scan_dash_idx:  .byte 0
+
+scanner_side_slice_pts:
+        ; Full perspective side slices, mirrored. Each side is a straight
+        ; diagonal at the 8/4 o'clock angle from the top arc to the main oval.
+        ; Dashes are every other scanline for a one-row gap.
+        .byte 138,150, 136,152, 135,154, 133,156, 132,158
+        .byte 130,160, 129,162, 127,164, 126,166, 124,168
+        .byte 123,170, 121,172, 120,174, 118,176, 117,178
+        .byte 115,180, 114,182, 112,184
+        .byte 182,150, 184,152, 185,154, 187,156, 188,158
+        .byte 190,160, 191,162, 193,164, 194,166, 196,168
+        .byte 197,170, 199,172, 200,174, 202,176, 203,178
+        .byte 205,180, 206,182, 208,184
+        .byte $ff
+
+scanner_forward_line_pts:
+        ; Forward radar wedge: green dotted sight lines from scanner centre
+        ; to the top endpoints of the 8/4 o'clock perspective slices.
+        .byte 160,170, 158,168, 156,166, 153,164, 151,162
+        .byte 149,160, 147,158, 144,156, 142,154, 140,152, 138,150
+        .byte 160,170, 162,168, 164,166, 167,164, 169,162
+        .byte 171,160, 173,158, 176,156, 178,154, 180,152, 182,150
+        .byte $ff
 
 dd_idx: .byte 0
 
@@ -6057,10 +6250,9 @@ _su_undraw_b:
         jsr scanner_draw_stick
 
 _su_redraw_crosshair:
-        ; Repair the scanner outline + axis line where last frame's sticks may
-        ; have nicked them. draw_scanner_background redraws both ellipses + the vertical
-        ; line in roughly ~500 plot_pixel calls, which is cheap enough to do
-        ; every frame and avoids any per-stick column-saving bookkeeping.
+        ; Repair the scanner oval where last frame's sticks may have nicked it.
+        ; This is cheap enough to do every frame and avoids any per-stick
+        ; column-saving bookkeeping.
         jsr draw_scanner_background
 
         ; --- Cobra A ---
@@ -6343,6 +6535,7 @@ e1_lbl: .text "1", $00
 e2_lbl: .text "2", $00
 e3_lbl: .text "3", $00
 e4_lbl: .text "4", $00
+elite_dash_lbl: .text "ELITE", $00
 
 DASH_RLBL_COL   = 37                    ; right-panel label column (x = 296)
 
@@ -6378,6 +6571,9 @@ dash_label_table:
         .byte 23, DASH_RLBL_COL
         .word e4_lbl
         .byte 24, DASH_RLBL_COL
+        ; scanner title centred under the dish
+        .word elite_dash_lbl
+        .byte 24, 18
 
 
 ;---------------------------------------------------------------------------------------
