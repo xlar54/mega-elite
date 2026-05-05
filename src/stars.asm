@@ -333,15 +333,12 @@ _us_x_exp_done:
         lda cb_roll_rate
         beq _us_after_roll
 
-        ; |alpha|, |x_hi|, sign tracking. Scale alpha by 4 so the roll term
-        ; competes with the perspective expansion term (Q*x_hi) at high speed.
+        ; |alpha|, |x_hi|, sign tracking.
         bpl _us_alpha_pos5
         eor #$FF
         clc
         adc #1
 _us_alpha_pos5:
-        asl
-        asl
         sta MULTINA
         ldx st_idx
         lda stars_sx_hi,x
@@ -393,8 +390,6 @@ _us_roll_x:
         clc
         adc #1
 _us_alpha_pos6:
-        asl
-        asl
         sta MULTINA
         ldx st_idx
         lda stars_sy_hi,x

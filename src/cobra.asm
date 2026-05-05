@@ -1628,21 +1628,23 @@ compute_target_camera_position:
         sta target_cz_world_lo
         lda tgt_wz_hi
         sta target_cz_world_hi
-        ; Caller sets cz_sgn via the per-ship z_sgn copy when filling tgt_w*;
-        ; here we just propagate it (currently always 0 for in-front ships,
-        ; since mveit_advance respawns when z goes negative).
-        lda #0
+        lda tgt_wz_sgn
         sta target_cz_world_sgn
 
         lda #0
         sta cobra_off_screen
 
-        ; Off-screen if cz too close to / behind the camera.
+        ; Off-screen flag is for the laser hit test: only ships in front of
+        ; us at safe distance count. Behind ships (z_sgn=$80) and front
+        ; ships closer than COBRA_NEAR_Z both fail.
+        lda target_cz_world_sgn
+        bmi _ctcp_off
         lda target_cz_world_hi
         bne _ctcp_done
         lda target_cz_world_lo
         cmp #COBRA_NEAR_Z
         bcs _ctcp_done
+_ctcp_off:
         lda #1
         sta cobra_off_screen
 _ctcp_done:
@@ -2832,6 +2834,8 @@ _ac_after_speed:
         sta tgt_wz_lo
         lda cb_b_zdist+1
         sta tgt_wz_hi
+        lda cb_b_z_sgn
+        sta tgt_wz_sgn
         jsr compute_target_camera_position
         ; Snapshot camera-frame position for the radar (compute_target_camera_position
         ; clobbers target_c* on the next call).
@@ -2877,6 +2881,8 @@ _ac_after_speed:
         sta tgt_wz_lo
         lda cb_zdist+1
         sta tgt_wz_hi
+        lda cb_a_z_sgn
+        sta tgt_wz_sgn
         jsr compute_target_camera_position
         ; Snapshot camera-frame position for the radar (always, so the dot
         ; tracks the explosion centre too).
@@ -3142,6 +3148,8 @@ _lcs_render:
         sta tgt_wz_lo
         lda cb_zdist+1
         sta tgt_wz_hi
+        lda cb_a_z_sgn
+        sta tgt_wz_sgn
         jsr compute_target_camera_position
         lda cb_a_blueprint_ptr
         sta cur_blueprint_ptr
@@ -4846,8 +4854,13 @@ mveit_advance_a:
         sta cb_a_z_sgn
 
         ; --- Step 3: z -= player_speed (with respawn / clamp checks) -----------
+        ; Behind-camera ships keep whatever position the rotation in Step 2
+        ; gave them -- their orientation still tumbles, but no speed-based z
+        ; update applies. Step 2's pitch rotation will eventually bring them
+        ; back to positive z if the player keeps pitching, so the compass
+        ; dot can wrap around the ring instead of teleporting back to centre.
         lda cb_a_z_sgn
-        bmi _mva_a_respawn              ; ship behind camera -> respawn
+        bmi _mva_a_orient
 
         sec
         lda cb_zdist
@@ -4856,16 +4869,14 @@ mveit_advance_a:
         lda cb_zdist+1
         sbc #0
         sta cb_zdist+1
-        bcc _mva_a_respawn              ; underflow -> ship past us
+        bcc _mva_a_respawn              ; underflow -> ship flew through us
 
-        lda cb_zdist+1
-        cmp #>COBRA_Z_MIN
-        bcc _mva_a_respawn
-        bne _mva_a_z_check_max
-        lda cb_zdist
-        cmp #<COBRA_Z_MIN
-        bcc _mva_a_respawn
-_mva_a_z_check_max:
+        ; The previous COBRA_Z_MIN close-pass respawn used to fire here, but
+        ; rotation in Step 2 naturally pulls z through small values as the
+        ; ship orbits behind the player. Tripping a respawn there teleports
+        ; the cobra back to Z_MAX before the compass dot can wrap, so the
+        ; check is gone now -- only a real "flew through" underflow above
+        ; or the Z_MAX clamp below intervene.
         lda cb_zdist+1
         cmp #>COBRA_Z_MAX
         bcc _mva_a_orient
@@ -5047,8 +5058,11 @@ mveit_advance_b:
         sta cb_b_z_sgn
 
         ; --- Step 3: z -= player_speed -----------------------------------------
+        ; Mirror mveit_advance_a: behind-camera ships keep their rotated
+        ; position so the compass can show their direction continuously
+        ; instead of triggering a respawn back to the front.
         lda cb_b_z_sgn
-        bmi _mvb_respawn
+        bmi _mvb_orient
 
         sec
         lda cb_b_zdist
@@ -5057,16 +5071,12 @@ mveit_advance_b:
         lda cb_b_zdist+1
         sbc #0
         sta cb_b_zdist+1
-        bcc _mvb_respawn
+        bcc _mvb_respawn                ; underflow -> ship flew through us
 
-        lda cb_b_zdist+1
-        cmp #>COBRA_Z_MIN
-        bcc _mvb_respawn
-        bne _mvb_z_check_max
-        lda cb_b_zdist
-        cmp #<COBRA_Z_MIN
-        bcc _mvb_respawn
-_mvb_z_check_max:
+        ; COBRA_Z_MIN close-pass respawn dropped here too -- see the comment
+        ; in mveit_advance_a. Rotation in Step 2 pulls z through small
+        ; values as the ship rotates behind the player, and tripping a
+        ; respawn there breaks the compass wrap.
         lda cb_b_zdist+1
         cmp #>COBRA_Z_MAX
         bcc _mvb_orient
@@ -5401,6 +5411,7 @@ tgt_wy_hi:           .byte 0
 tgt_wy_sgn:          .byte 0
 tgt_wz_lo:           .byte 0
 tgt_wz_hi:           .byte 0
+tgt_wz_sgn:          .byte 0
 ; Cobra B world-relative position.
 cb_b_wx_lo:          .byte 0
 cb_b_wx_hi:          .byte 0
@@ -5743,6 +5754,7 @@ draw_dashboard:
         jsr _dd_bars_right
         jsr _dd_dividers
         jsr draw_scanner_background
+        jsr draw_compass
         rts
 
 
@@ -6153,6 +6165,188 @@ scan_dash_y1:   .byte 0
 scan_dash_ycur: .byte 0
 scan_dash_idx:  .byte 0
 
+
+;---------------------------------------------------------------------------------------
+; Compass: yellow ring at the top of the centre panel (above the scanner)
+; with a small dot whose offset from centre points at the active target.
+;
+; Ported from Elite's COMPAS / SP2 / DOT routines:
+;   * dot_x = COMPASS_CX + cam_x_hi / 2     (truncated to fit inside ring)
+;   * dot_y = COMPASS_CY - cam_y_hi / 2     (screen y inverted vs camera y)
+;   * yellow 2x2 dot when cobra is in front (cam_z_sgn = 0)
+;   * green  2x1 dot when cobra is behind   (cam_z_sgn bit 7 set)
+;
+; Drawn each frame from scanner_update so the ring stays clean even when
+; the dot's bounding rect nicks its inner edge -- same idea as the per-frame
+; draw_scanner_background that repairs the radar oval.
+;---------------------------------------------------------------------------------------
+; Compass tucks into the upper-right corner of the centre panel like the
+; C64 dashboard. Right edge sits 1px inside the yellow centre/right divider
+; at DASH_RDIV=240, so the ring is "right against" the rim.
+COMPASS_CX = 229
+COMPASS_CY = 151
+COMPASS_R  = 10
+
+draw_compass:
+        ; --- Erase last frame's dot (2x2 black) ---
+        ; The ring's outline gets repainted right after this; only the
+        ; INTERIOR pixels of the previous dot survive a ring redraw, so we
+        ; have to clear them explicitly or the dot leaves a yellow trail
+        ; whenever it moves.
+        lda #$00
+        sta line_col
+        lda dco_prev_dot_x
+        sta line_x0
+        clc
+        adc #1
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda dco_prev_dot_y
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        lda dco_prev_dot_y
+        clc
+        adc #1
+        sta line_y0
+        sta line_y1
+        lda dco_prev_dot_x
+        sta line_x0
+        clc
+        adc #1
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        jsr draw_line
+
+        ; --- Yellow ring (always redrawn so the moving dot can't erode it) ---
+        lda #<COMPASS_CX
+        sta elip_cx
+        lda #>COMPASS_CX
+        sta elip_cx+1
+        lda #COMPASS_CY
+        sta elip_cy
+        lda #COMPASS_R
+        sta elip_rx
+        sta elip_ry
+        lda #DASH_FRAME_COL
+        sta elip_col
+        lda #0
+        sta elip_grad
+        clc
+        jsr draw_ellipse
+
+        ; --- Dot offset from cobra A's camera-frame high bytes ---
+        ; Clamp |cam_x_hi| to (R-2)*2 = 16 so dot/2 stays in -8..+8; that
+        ; keeps the 2-pixel dot fully inside a radius-10 ring with a 1px
+        ; margin around it.
+        lda cb_a_cam_x_hi
+        cmp #17
+        bcc _dco_x_clamp_done
+        lda #16
+_dco_x_clamp_done:
+        lsr
+        sta dco_dx
+        bit cb_a_cam_x_sgn
+        bmi _dco_x_neg
+        clc
+        lda #COMPASS_CX
+        adc dco_dx
+        sta dco_dot_x
+        bra _dco_y
+
+_dco_x_neg:
+        sec
+        lda #COMPASS_CX
+        sbc dco_dx
+        sta dco_dot_x
+
+_dco_y:
+        lda cb_a_cam_y_hi
+        cmp #17
+        bcc _dco_y_clamp_done
+        lda #16
+_dco_y_clamp_done:
+        lsr
+        sta dco_dy
+        ; cam_y positive (target above us) -> dot above compass centre,
+        ; which is a smaller screen y. cam_y negative -> dot below centre.
+        bit cb_a_cam_y_sgn
+        bmi _dco_y_neg
+        sec
+        lda #COMPASS_CY
+        sbc dco_dy
+        sta dco_dot_y
+        bra _dco_pick_colour
+
+_dco_y_neg:
+        clc
+        lda #COMPASS_CY
+        adc dco_dy
+        sta dco_dot_y
+
+_dco_pick_colour:
+        ; Yellow when cobra is in front of us, green when behind.
+        bit cb_a_cam_z_sgn
+        bmi _dco_green
+        lda #DASH_FRAME_COL              ; yellow
+        bra _dco_draw_top
+_dco_green:
+        lda #DASH_BAR_COL                ; light green
+
+_dco_draw_top:
+        sta line_col
+        ; Top row of the dot (always drawn).
+        lda dco_dot_x
+        sta line_x0
+        clc
+        adc #1
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda dco_dot_y
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+
+        ; Second row only for the yellow (in-front) dot.
+        bit cb_a_cam_z_sgn
+        bmi _dco_done
+        lda dco_dot_y
+        clc
+        adc #1
+        sta line_y0
+        sta line_y1
+        lda dco_dot_x
+        sta line_x0
+        clc
+        adc #1
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        jsr draw_line
+_dco_done:
+        ; Remember this frame's position so the next frame can erase it.
+        lda dco_dot_x
+        sta dco_prev_dot_x
+        lda dco_dot_y
+        sta dco_prev_dot_y
+        rts
+
+dco_dx:        .byte 0
+dco_dy:        .byte 0
+dco_dot_x:     .byte 0
+dco_dot_y:     .byte 0
+; Initialised to compass centre so the very first erase paints harmlessly
+; over the spot where the new dot is about to land.
+dco_prev_dot_x: .byte COMPASS_CX
+dco_prev_dot_y: .byte COMPASS_CY
+
 scanner_side_slice_pts:
         ; Full perspective side slices, mirrored. Each side is a straight
         ; diagonal at the 8/4 o'clock angle from the top arc to the main oval.
@@ -6254,6 +6448,7 @@ _su_redraw_crosshair:
         ; This is cheap enough to do every frame and avoids any per-stick
         ; column-saving bookkeeping.
         jsr draw_scanner_background
+        jsr draw_compass
 
         ; --- Cobra A ---
         ; Use the camera-frame snapshot from this frame's render so radar
@@ -6607,6 +6802,7 @@ draw_cobra:
         sta tgt_wy_lo
         sta tgt_wy_hi
         sta tgt_wy_sgn
+        sta tgt_wz_sgn                  ; static-view wrapper: ship in front
         lda cb_zdist
         sta tgt_wz_lo
         lda cb_zdist+1
