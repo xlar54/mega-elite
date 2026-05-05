@@ -2393,11 +2393,17 @@ DEATH_FLASH_FRAMES = 30                 ; ~0.6 sec for the expanding particle ri
 LASER_COLOR        = $02                ; red
 COBRA_DEATH_COLOR  = $02                ; red, used while HP-flash is active
 
-; Laser endpoints. Bottom corners of the viewport up to the crosshair centre.
-LASER_L_X       = 0
-LASER_R_X       = 319
+; Laser endpoints. Elite draws each pulse laser as a paired beam that starts
+; inboard of the viewport corners and converges near the crosshair.
+LASER_L_OUT_X   = 38
+LASER_L_IN_X    = 58
+LASER_R_IN_X    = 261
+LASER_R_OUT_X   = 281
 LASER_BOTTOM_Y  = COBRA_VP_BOT - 1      ; just inside the viewport
-LASER_TIP_X     = COBRA_CX
+LASER_L_OUT_TIP_X = COBRA_CX
+LASER_L_IN_TIP_X  = COBRA_CX
+LASER_R_IN_TIP_X  = COBRA_CX
+LASER_R_OUT_TIP_X = COBRA_CX
 LASER_TIP_Y     = COBRA_CY
 
 
@@ -3427,24 +3433,24 @@ hit_sq_hi: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; draw_lasers - if cb_fire_flash > 0, overlay two red laser lines from the
-; bottom corners of the viewport up to the crosshair centre. No-op otherwise.
+; draw_lasers - if cb_fire_flash > 0, overlay paired red laser lines from
+; inboard viewport-bottom points up to the crosshair area. No-op otherwise.
 ; Drawn after the cobra so the lasers visually cross over the ship body.
 ;---------------------------------------------------------------------------------------
 draw_lasers:
         lda cb_fire_flash
         beq _dl_done
 
-        ; Left laser: (LASER_L_X, LASER_BOTTOM_Y) -> (LASER_TIP_X, LASER_TIP_Y)
-        lda #<LASER_L_X
+        ; Left laser outer beam.
+        lda #<LASER_L_OUT_X
         sta line_x0
-        lda #>LASER_L_X
+        lda #>LASER_L_OUT_X
         sta line_x0+1
         lda #LASER_BOTTOM_Y
         sta line_y0
-        lda #<LASER_TIP_X
+        lda #<LASER_L_OUT_TIP_X
         sta line_x1
-        lda #>LASER_TIP_X
+        lda #>LASER_L_OUT_TIP_X
         sta line_x1+1
         lda #LASER_TIP_Y
         sta line_y1
@@ -3452,16 +3458,50 @@ draw_lasers:
         sta line_col
         jsr draw_line
 
-        ; Right laser: (LASER_R_X, LASER_BOTTOM_Y) -> (LASER_TIP_X, LASER_TIP_Y)
-        lda #<LASER_R_X
+        ; Left laser inner beam.
+        lda #<LASER_L_IN_X
         sta line_x0
-        lda #>LASER_R_X
+        lda #>LASER_L_IN_X
         sta line_x0+1
         lda #LASER_BOTTOM_Y
         sta line_y0
-        lda #<LASER_TIP_X
+        lda #<LASER_L_IN_TIP_X
         sta line_x1
-        lda #>LASER_TIP_X
+        lda #>LASER_L_IN_TIP_X
+        sta line_x1+1
+        lda #LASER_TIP_Y
+        sta line_y1
+        lda #LASER_COLOR
+        sta line_col
+        jsr draw_line
+
+        ; Right laser inner beam.
+        lda #<LASER_R_IN_X
+        sta line_x0
+        lda #>LASER_R_IN_X
+        sta line_x0+1
+        lda #LASER_BOTTOM_Y
+        sta line_y0
+        lda #<LASER_R_IN_TIP_X
+        sta line_x1
+        lda #>LASER_R_IN_TIP_X
+        sta line_x1+1
+        lda #LASER_TIP_Y
+        sta line_y1
+        lda #LASER_COLOR
+        sta line_col
+        jsr draw_line
+
+        ; Right laser outer beam.
+        lda #<LASER_R_OUT_X
+        sta line_x0
+        lda #>LASER_R_OUT_X
+        sta line_x0+1
+        lda #LASER_BOTTOM_Y
+        sta line_y0
+        lda #<LASER_R_OUT_TIP_X
+        sta line_x1
+        lda #>LASER_R_OUT_TIP_X
         sta line_x1+1
         lda #LASER_TIP_Y
         sta line_y1
