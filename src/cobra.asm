@@ -2344,6 +2344,7 @@ clip_screen_y:     .byte 0
 ; wider range than ALPHA's 8-bit ALP1/ALP2.
 RATE_MAX        = 8                     ; max alpha (per-frame roll, signed)
 RATE_MIN        = $F8                   ; -8 in 2's complement
+ROLL_TICK_DIV   = 2                     ; frames per roll acceleration/deceleration step
 
 ; Throttle model: A increments player_speed (capped at MAX_SPEED), Z decrements
 ; (capped at MIN_SPEED). Each frame, target positions move opposite the current
@@ -2401,7 +2402,8 @@ LASER_TIP_Y     = COBRA_CY
 
 
 ; cb_pitch_rate is 16-bit signed (low + hi), capped at +/- PITCH_RATE_MAX.
-; Each tap of S/X nudges the rate by INC; mveit_advance reads the high byte
+; Holding S/X nudges the rate by INC; releasing both lets it return to zero.
+; mveit_advance reads the high byte
 ; (cb_pitch_rate_hi) as beta -- the per-frame small-angle pitch applied to
 ; every ship. The 16-bit width gives sub-degree precision while ramping
 ; the rate up so tap-vs-hold has a real ramp instead of binary on/off.
@@ -2415,6 +2417,7 @@ LASER_TIP_Y     = COBRA_CY
 PITCH_RATE_MAX       = 3280
 PITCH_RATE_MIN       = -3280
 PITCH_RATE_INC       = 128
+PITCH_TICK_DIV       = 1
 ; Deadzone: when |cb_pitch_rate| < this, snap to 0. Without it, decelerating
 ; with the opposite key can leave a tiny residual rate that keeps the world
 ; slowly drifting after the player has stopped tapping. Keep this equal to
@@ -2437,7 +2440,11 @@ animate_cobra:
         sta cb_pitch_rate_hi
         sta ac_speed_tick
         sta ac_kbd_row7
+        sta ac_kbd_row2
+        sta ac_kbd_row5
         sta cb_visible_page
+        sta ac_roll_tick
+        sta ac_pitch_tick
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
@@ -2545,6 +2552,13 @@ _ac_loop:
         lda $DC01                       ; cleared bits = pressed columns
         sta ac_kbd_row1
 
+        ; -------- Matrix scan for X (pitch up / pull up) --------
+        ; X lives on row 2, col 7. Cleared bits = pressed.
+        lda #$FB                        ; %11111011 -- select row 2
+        sta $DC00
+        lda $DC01
+        sta ac_kbd_row2
+
         ; -------- Matrix scan for SPACE / RUN-STOP (row 7) --------
         ; SPACE = col 4, RUN/STOP = col 7. Cleared bits = pressed.
         lda #$7F                        ; %01111111 -- select row 7
@@ -2553,6 +2567,13 @@ _ac_loop:
         sta ac_kbd_row7
         and #$80                        ; bit 7 = STOP column
         beq _ac_done                    ; STOP held -> exit cockpit
+
+        ; -------- Matrix scan for roll keys (row 5) --------
+        ; Row 5: "." = col 4, "," = col 7. Cleared bits = pressed.
+        lda #$DF                        ; %11011111 -- select row 5
+        sta $DC00
+        lda $DC01
+        sta ac_kbd_row5
 
         inc ac_speed_tick
         lda ac_speed_tick
@@ -2581,6 +2602,165 @@ _ac_check_z:
         sbc #1
         sta player_speed
 _ac_after_throttle:
+
+        ; -------- Held roll input with automatic return-to-centre --------
+        inc ac_roll_tick
+        lda ac_roll_tick
+        cmp #ROLL_TICK_DIV
+        bcc _ac_after_roll_input
+        lda #0
+        sta ac_roll_tick
+
+        ; "," held alone -> roll left. "." held alone -> roll right.
+        ; If neither or both are held, bleed the roll rate back toward zero.
+        lda ac_kbd_row5
+        and #$80                        ; comma column clear = pressed
+        beq _ac_roll_comma_down
+        lda ac_kbd_row5
+        and #$10                        ; period column clear = pressed
+        beq _ac_roll_right
+        bra _ac_roll_neutral
+
+_ac_roll_comma_down:
+        lda ac_kbd_row5
+        and #$10
+        beq _ac_roll_neutral            ; both pressed: neutral input
+_ac_roll_left:
+        lda cb_roll_rate
+        cmp #RATE_MIN
+        beq _ac_after_roll_input
+        sec
+        sbc #1
+        sta cb_roll_rate
+        bra _ac_after_roll_input
+
+_ac_roll_right:
+        lda cb_roll_rate
+        cmp #RATE_MAX
+        beq _ac_after_roll_input
+        clc
+        adc #1
+        sta cb_roll_rate
+        bra _ac_after_roll_input
+
+_ac_roll_neutral:
+        lda cb_roll_rate
+        beq _ac_after_roll_input
+        bmi _ac_roll_neutral_neg
+        sec
+        sbc #1
+        sta cb_roll_rate
+        bra _ac_after_roll_input
+_ac_roll_neutral_neg:
+        clc
+        adc #1
+        sta cb_roll_rate
+
+_ac_after_roll_input:
+
+        ; -------- Held pitch input with automatic return-to-centre --------
+        inc ac_pitch_tick
+        lda ac_pitch_tick
+        cmp #PITCH_TICK_DIV
+        bcc _ac_after_pitch_input
+        lda #0
+        sta ac_pitch_tick
+
+        ; S held alone -> pitch down / dive (negative beta, marker left).
+        ; X held alone -> pitch up / pull up (positive beta, marker right).
+        ; If neither or both are held, bleed the pitch rate back toward zero.
+        lda ac_kbd_row1
+        and #$20                        ; S column clear = pressed
+        beq _ac_pitch_s_down
+        lda ac_kbd_row2
+        and #$80                        ; X column clear = pressed
+        beq _ac_pitch_input_up
+        bra _ac_pitch_neutral
+
+_ac_pitch_s_down:
+        lda ac_kbd_row2
+        and #$80
+        beq _ac_pitch_neutral           ; both pressed: neutral input
+
+_ac_pitch_input_down:
+        sec
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_INC
+        sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        ; Clamp to MIN.
+        sec
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_MIN
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_MIN
+        bpl _ac_after_pitch_input
+        lda #<PITCH_RATE_MIN
+        sta cb_pitch_rate
+        lda #>PITCH_RATE_MIN
+        sta cb_pitch_rate_hi
+        bra _ac_after_pitch_input
+
+_ac_pitch_input_up:
+        clc
+        lda cb_pitch_rate
+        adc #<PITCH_RATE_INC
+        sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        adc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        ; Clamp to MAX.
+        sec
+        lda #<PITCH_RATE_MAX
+        sbc cb_pitch_rate
+        lda #>PITCH_RATE_MAX
+        sbc cb_pitch_rate_hi
+        bpl _ac_after_pitch_input
+        lda #<PITCH_RATE_MAX
+        sta cb_pitch_rate
+        lda #>PITCH_RATE_MAX
+        sta cb_pitch_rate_hi
+        bra _ac_after_pitch_input
+
+_ac_pitch_neutral:
+        lda cb_pitch_rate_hi
+        bmi _ac_pitch_neutral_neg
+        ora cb_pitch_rate
+        beq _ac_after_pitch_input
+        ; Positive: step down toward zero, snapping if we cross it.
+        sec
+        lda cb_pitch_rate
+        sbc #<PITCH_RATE_INC
+        sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        sbc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        bpl _ac_after_pitch_input
+        lda #0
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        bra _ac_after_pitch_input
+
+_ac_pitch_neutral_neg:
+        ; Negative: step up toward zero, snapping if we cross it.
+        clc
+        lda cb_pitch_rate
+        adc #<PITCH_RATE_INC
+        sta cb_pitch_rate
+        lda cb_pitch_rate_hi
+        adc #>PITCH_RATE_INC
+        sta cb_pitch_rate_hi
+        bmi _ac_after_pitch_input
+        lda cb_pitch_rate_hi
+        ora cb_pitch_rate
+        beq _ac_after_pitch_input
+        lda #0
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+
+_ac_after_pitch_input:
 
         ; -------- Pulse-laser cooldowns + death flash bookkeeping --------
         lda cb_fire_cd
@@ -2632,8 +2812,8 @@ _ac_fire_hit:
         sta cb_death_flash
 
         ; -------- $D610 buffer for the other keys --------
-        ; A/Z and SPACE/STOP events from the buffer are ignored -- those live on
-        ; the matrix-scan path above. Everything else (S/X/,/.) gets dispatched.
+        ; Held flight controls live on the matrix-scan path above; the buffer
+        ; is only used for discrete controls such as function-key view changes.
 _ac_drain:
         lda $D610
         beq _ac_render
@@ -2661,6 +2841,16 @@ _ac_drain:
         cmp #' '
         beq _ac_drain
 
+        ; Drain roll keys without acting -- matrix scan owns held roll now.
+        cmp #','
+        beq _ac_drain
+        cmp #'<'
+        beq _ac_drain
+        cmp #'.'
+        beq _ac_drain
+        cmp #'>'
+        beq _ac_drain
+
         ; Function keys -- swap view by rotating every ship's position +
         ; orientation around world Y. Each handler tail-calls switch_view,
         ; which is a no-op when the view is already current.
@@ -2673,20 +2863,11 @@ _ac_drain:
         cmp #$88                        ; F7 = right
         beq _ac_view_right
 
-        cmp #','
-        beq _ac_yaw_left
-        cmp #'<'
-        beq _ac_yaw_left
-        cmp #'.'
-        beq _ac_yaw_right
-        cmp #'>'
-        beq _ac_yaw_right
-
         and #$5F                        ; case-fold for letters
         cmp #$53                        ; 'S'
-        beq _ac_pitch_up
+        beq _ac_drain                   ; matrix scan owns held pitch now
         cmp #$58                        ; 'X'
-        beq _ac_pitch_dn
+        beq _ac_drain                   ; matrix scan owns held pitch now
         jmp _ac_drain                   ; unrecognised key -- check next buffered
 
 _ac_view_front:
@@ -2916,6 +3097,8 @@ _ac_a_after_render:
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
+        jsr redraw_rl_bar               ; live roll-rate centre gauge
+        jsr redraw_dc_bar               ; live pitch-rate centre gauge
         jsr scanner_update              ; radar dots+sticks for both cobras
         jsr wait_vblank
         jsr cockpit_flip_buffers
@@ -5259,6 +5442,332 @@ _rsb_width_ok:
 
 
 ;---------------------------------------------------------------------------------------
+; draw_rl_bar_base - static roll-rate gauge rails.
+; redraw_rl_bar    - live roll-rate marker only.
+;
+; cb_roll_rate is signed -8..+8. Map that range to the 50px right-panel gauge:
+; left roll puts the 2px marker at the left edge, no roll centres it, right
+; roll puts it at the right edge.
+;---------------------------------------------------------------------------------------
+draw_rl_bar_base:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase the RL gauge band.
+        lda #<DASH_RBAR_X
+        sta rect_x
+        lda #>DASH_RBAR_X
+        sta rect_x+1
+        lda #DASH_RL_TOP
+        sta rect_y
+        lda #DASH_GAUGE_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #(DASH_RL_BOTTOM - DASH_RL_TOP + 1)
+        sta rect_h
+        lda #$00
+        sta rect_col
+        sta rect_grad
+        sec
+        jsr draw_rect
+
+        ; Top rail.
+        lda #<DASH_RBAR_X
+        sta line_x0
+        lda #>DASH_RBAR_X
+        sta line_x0+1
+        lda #<(DASH_RBAR_X + DASH_GAUGE_W - 1)
+        sta line_x1
+        lda #>(DASH_RBAR_X + DASH_GAUGE_W - 1)
+        sta line_x1+1
+        lda #DASH_RL_TOP
+        sta line_y0
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        ; Bottom rail with Elite-style notches.
+        lda #DASH_RBAR_X
+        sta dnl_xbase
+        lda #DASH_RL_BOTTOM
+        sta dnl_y
+        jsr draw_notched_line
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+redraw_rl_bar:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase previous 2px-wide moving marker without touching the static
+        ; top rail or lower notched rail.
+        lda #$00
+        sta line_col
+        lda rl_prev_marker_x_lo
+        sta line_x0
+        sta line_x1
+        lda rl_prev_marker_x_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_RL_MARK_TOP
+        sta line_y0
+        lda #DASH_RL_MARK_BOTTOM
+        sta line_y1
+        jsr draw_line
+        clc
+        lda rl_prev_marker_x_lo
+        adc #1
+        sta line_x0
+        sta line_x1
+        lda rl_prev_marker_x_hi
+        adc #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_RL_MARK_TOP
+        sta line_y0
+        lda #DASH_RL_MARK_BOTTOM
+        sta line_y1
+        jsr draw_line
+
+        ; Draw current marker.
+        lda cb_roll_rate
+        clc
+        adc #8                          ; -8..+8 -> table index 0..16
+        tax
+        lda rl_marker_x_lo_tbl,x
+        sta rl_marker_x_lo
+        sta rl_prev_marker_x_lo
+        sta line_x0
+        sta line_x1
+        lda rl_marker_x_hi_tbl,x
+        sta rl_marker_x_hi
+        sta rl_prev_marker_x_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_RL_MARK_TOP
+        sta line_y0
+        lda #DASH_RL_MARK_BOTTOM
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        clc
+        lda rl_marker_x_lo
+        adc #1
+        sta line_x0
+        sta line_x1
+        lda rl_marker_x_hi
+        adc #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_RL_MARK_TOP
+        sta line_y0
+        lda #DASH_RL_MARK_BOTTOM
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_dc_bar_base - static pitch-rate gauge rails.
+; redraw_dc_bar    - live pitch-rate marker only.
+;
+; cb_pitch_rate_hi is the signed beta used by MVEIT. Negative beta is the
+; S/dive side of the control and moves the marker left; positive beta is the
+; X/pull-up side and moves it right.
+;---------------------------------------------------------------------------------------
+draw_dc_bar_base:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase the DC gauge band.
+        lda #<DASH_RBAR_X
+        sta rect_x
+        lda #>DASH_RBAR_X
+        sta rect_x+1
+        lda #DASH_DC_TOP
+        sta rect_y
+        lda #DASH_GAUGE_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #(DASH_DC_BOTTOM - DASH_DC_TOP + 1)
+        sta rect_h
+        lda #$00
+        sta rect_col
+        sta rect_grad
+        sec
+        jsr draw_rect
+
+        ; Top rail.
+        lda #<DASH_RBAR_X
+        sta line_x0
+        lda #>DASH_RBAR_X
+        sta line_x0+1
+        lda #<(DASH_RBAR_X + DASH_GAUGE_W - 1)
+        sta line_x1
+        lda #>(DASH_RBAR_X + DASH_GAUGE_W - 1)
+        sta line_x1+1
+        lda #DASH_DC_TOP
+        sta line_y0
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        ; Bottom rail with Elite-style notches.
+        lda #DASH_RBAR_X
+        sta dnl_xbase
+        lda #DASH_DC_BOTTOM
+        sta dnl_y
+        jsr draw_notched_line
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+redraw_dc_bar:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase previous 2px marker, preserving the static rails.
+        lda #$00
+        sta line_col
+        lda dc_prev_marker_x_lo
+        sta line_x0
+        sta line_x1
+        lda dc_prev_marker_x_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_DC_MARK_TOP
+        sta line_y0
+        lda #DASH_DC_MARK_BOTTOM
+        sta line_y1
+        jsr draw_line
+        clc
+        lda dc_prev_marker_x_lo
+        adc #1
+        sta line_x0
+        sta line_x1
+        lda dc_prev_marker_x_hi
+        adc #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_DC_MARK_TOP
+        sta line_y0
+        lda #DASH_DC_MARK_BOTTOM
+        sta line_y1
+        jsr draw_line
+
+        ; Map beta high byte to the same 17 marker positions as RL.
+        lda cb_pitch_rate_hi
+        bmi _rdc_negative
+        cmp #13
+        bcc _rdc_pos_ok
+        lda #12
+_rdc_pos_ok:
+        tax
+        lda dc_pitch_pos_idx_tbl,x
+        bra _rdc_have_idx
+
+_rdc_negative:
+        eor #$FF
+        clc
+        adc #1
+        cmp #14
+        bcc _rdc_neg_ok
+        lda #13
+_rdc_neg_ok:
+        tax
+        lda dc_pitch_neg_idx_tbl,x
+
+_rdc_have_idx:
+        tax
+        lda rl_marker_x_lo_tbl,x
+        sta rl_marker_x_lo
+        sta dc_prev_marker_x_lo
+        sta line_x0
+        sta line_x1
+        lda rl_marker_x_hi_tbl,x
+        sta rl_marker_x_hi
+        sta dc_prev_marker_x_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_DC_MARK_TOP
+        sta line_y0
+        lda #DASH_DC_MARK_BOTTOM
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        clc
+        lda rl_marker_x_lo
+        adc #1
+        sta line_x0
+        sta line_x1
+        lda rl_marker_x_hi
+        adc #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #DASH_DC_MARK_TOP
+        sta line_y0
+        lda #DASH_DC_MARK_BOTTOM
+        sta line_y1
+        lda #DASH_RC_COL
+        sta line_col
+        jsr draw_line
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+dc_pitch_pos_idx_tbl:
+        .byte 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 15, 15, 16
+dc_pitch_neg_idx_tbl:
+        .byte 8, 7, 7, 6, 6, 5, 4, 4, 3, 2, 2, 1, 1, 0
+
+rl_marker_x_lo_tbl:
+        .byte <(DASH_RBAR_X+0),  <(DASH_RBAR_X+3),  <(DASH_RBAR_X+6)
+        .byte <(DASH_RBAR_X+9),  <(DASH_RBAR_X+12), <(DASH_RBAR_X+15)
+        .byte <(DASH_RBAR_X+18), <(DASH_RBAR_X+21), <(DASH_RBAR_X+24)
+        .byte <(DASH_RBAR_X+27), <(DASH_RBAR_X+30), <(DASH_RBAR_X+33)
+        .byte <(DASH_RBAR_X+36), <(DASH_RBAR_X+39), <(DASH_RBAR_X+42)
+        .byte <(DASH_RBAR_X+45), <(DASH_RBAR_X+48)
+rl_marker_x_hi_tbl:
+        .byte >(DASH_RBAR_X+0),  >(DASH_RBAR_X+3),  >(DASH_RBAR_X+6)
+        .byte >(DASH_RBAR_X+9),  >(DASH_RBAR_X+12), >(DASH_RBAR_X+15)
+        .byte >(DASH_RBAR_X+18), >(DASH_RBAR_X+21), >(DASH_RBAR_X+24)
+        .byte >(DASH_RBAR_X+27), >(DASH_RBAR_X+30), >(DASH_RBAR_X+33)
+        .byte >(DASH_RBAR_X+36), >(DASH_RBAR_X+39), >(DASH_RBAR_X+42)
+        .byte >(DASH_RBAR_X+45), >(DASH_RBAR_X+48)
+rl_marker_x_lo: .byte 0
+rl_marker_x_hi: .byte 0
+rl_prev_marker_x_lo: .byte <(DASH_RBAR_X+24)
+rl_prev_marker_x_hi: .byte >(DASH_RBAR_X+24)
+dc_prev_marker_x_lo: .byte <(DASH_RBAR_X+24)
+dc_prev_marker_x_hi: .byte >(DASH_RBAR_X+24)
+
+
+;---------------------------------------------------------------------------------------
 ; cockpit_double_buffer_setup - clone the one-time bitmap contents to page 1.
 ;
 ; The screen map stays permanently at SCREEN_RAM. Page flipping retargets only
@@ -5367,8 +5876,12 @@ cb_roll_rate:        .byte 0
 cb_pitch_rate:       .byte 0
 cb_pitch_rate_hi:    .byte 0
 ac_kbd_row1:         .byte 0
+ac_kbd_row2:         .byte 0
+ac_kbd_row5:         .byte 0
 ac_kbd_row7:         .byte 0
 ac_speed_tick:       .byte 0
+ac_roll_tick:        .byte 0
+ac_pitch_tick:       .byte 0
 cb_visible_page:     .byte 0
 cb_draw_page:        .byte 1
 cdb_count:           .word 0
@@ -5686,6 +6199,14 @@ DASH_BAR_DY     = 8
 DASH_BAR_H      = 4
 DASH_GAUGE_W    = 50                    ; full-width gauge bar length
 DASH_RBAR_Y0    = DASH_BAR_Y0
+DASH_RL_TOP     = DASH_RBAR_Y0 + DASH_BAR_DY - 3
+DASH_RL_BOTTOM  = DASH_RBAR_Y0 + DASH_BAR_DY + DASH_BAR_H + 1
+DASH_RL_MARK_TOP    = DASH_RL_TOP + 1
+DASH_RL_MARK_BOTTOM = DASH_RL_BOTTOM - 3
+DASH_DC_TOP     = DASH_RBAR_Y0 + (DASH_BAR_DY * 2) - 3
+DASH_DC_BOTTOM  = DASH_RBAR_Y0 + (DASH_BAR_DY * 2) + DASH_BAR_H + 1
+DASH_DC_MARK_TOP    = DASH_DC_TOP + 1
+DASH_DC_MARK_BOTTOM = DASH_DC_BOTTOM - 3
 ; Left bars start AFTER the 2-char col-1/2 label; right bars start at the
 ; near edge of the right panel and end JUST BEFORE the col-37 label.
 DASH_LBAR_X     = 24                    ; col 3 -- past the 2-char left label
@@ -5753,6 +6274,10 @@ draw_dashboard:
         jsr _dd_bars_left
         jsr _dd_bars_right
         jsr _dd_dividers
+        jsr draw_rl_bar_base
+        jsr draw_dc_bar_base
+        jsr redraw_rl_bar
+        jsr redraw_dc_bar
         jsr draw_scanner_background
         jsr draw_compass
         rts
