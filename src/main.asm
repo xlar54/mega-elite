@@ -229,6 +229,7 @@ act_table:
         .include "physics.asm"
         .include "render.asm"
         .include "ships.asm"
+        .include "cockpit.asm"
         .include "cobra.asm"
         .include "tactics.asm"
         .include "stars.asm"
