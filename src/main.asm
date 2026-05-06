@@ -227,6 +227,7 @@ act_table:
 ;=======================================================================================
         .include "elite_math.asm"
         .include "cobra.asm"
+        .include "tactics.asm"
         .include "stars.asm"
         .include "audio.asm"
 
