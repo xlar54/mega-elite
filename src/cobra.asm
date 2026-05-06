@@ -2375,6 +2375,15 @@ COBRA_B_WX_HI   = >800
 COBRA_B_WX_SGN  = $00                   ; positive = to the right of the player
 COBRA_B_INIT_Z  = 3500                  ; starting world-z for cobra B
 
+; Cobra A spawn offsets. Mirrors B to the left so tactics_update_a has
+; non-zero geometry to work with from frame 1 -- without an off-centre
+; start the dot products of A's orient vs (-A_pos) all collapse to zero
+; and A never picks up any AI rotation.
+COBRA_A_WX_LO   = <800
+COBRA_A_WX_HI   = >800
+COBRA_A_WX_SGN  = $80                   ; bit 7 = negative -> left of player
+COBRA_A_INIT_YAW = 224                  ; ~315 deg, mirror of B's 32 deg yaw
+
 
 ; Pulse laser: SPACE held + cooldown == 0 fires both laser lines for a couple of
 ; frames. The hit test follows Elite's HITCH: a shot connects when the line of
@@ -2501,12 +2510,13 @@ animate_cobra:
         jsr set_orientation_from_yaw
 
         ; Per-ship forward speed (Elite-equivalent INWK+27 range, ~0..40).
-        ; Cobra A is stationary; B drifts gently along its own nosev. The /64
-        ; scaling in compute_ship_velocity makes 1 unit a small per-frame
-        ; nudge -- for reference, a Cobra Mk III at full Elite speed = 28.
-        lda #0
+        ; Both cobras drift along their own nosev now that tactics_update_*
+        ; turns them toward the player every frame. The /64 scaling in
+        ; compute_ship_velocity makes 1 unit a small per-frame nudge -- for
+        ; reference, a Cobra Mk III at full Elite speed = 28.
+        lda #2
         sta cb_a_speed
-        lda #1
+        lda #2
         sta cb_b_speed
 
         ; Per-ship self-rotation: A is static, B has a gentle roll + pitch
@@ -2804,6 +2814,10 @@ _ac_check_fire:
         lda #FIRE_FLASH_FRAMES
         sta cb_fire_flash
 
+        ; SID: pulse-laser zap (sfxplas).
+        lda #0
+        jsr audio_play
+
         ; Hit if the line of fire passes through the cobra's bounding sphere.
         ; check_laser_hit returns C set when the cobra's projected centre is
         ; within sqrt(COBRA_TGT_AREA) world-units of the crosshair.
@@ -2816,6 +2830,9 @@ _ac_fire_hit:
         ; HP just hit zero -- start the death flash.
         lda #DEATH_FLASH_FRAMES
         sta cb_death_flash
+        ; SID: cobra exploding (sfxhit).
+        lda #2
+        jsr audio_play
 
         ; -------- $D610 buffer for the other keys --------
         ; Held flight controls live on the matrix-scan path above; the buffer
@@ -2982,6 +2999,14 @@ _ac_render:
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
 
+        ; --- AI: both cobras chase the player. Each sets its own
+        ;     cb_*_self_alpha/beta from dot products of its orientation
+        ;     with the vector from itself to the player, so the next
+        ;     mveit_advance rotates its orient toward us. Runs BEFORE
+        ;     mveit_advance so the new rates take effect this frame.
+        jsr tactics_update_a
+        jsr tactics_update_b
+
         ; Elite-style MVEIT physics: in-place mutation of every ship's
         ; (camera-frame) position and orientation by the player's per-frame
         ; alpha (cb_roll_rate) and beta (cb_pitch_rate_hi). No more world-frame
@@ -3106,11 +3131,14 @@ _ac_a_after_render:
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
         jsr scanner_update              ; radar dots+sticks for both cobras
+        jsr audio_update_frame          ; tick SID voices: counter, freq drift
+        jsr engine_update               ; drive engine drone from player_speed
         jsr wait_vblank
         jsr cockpit_flip_buffers
         jmp _ac_loop
 
 _ac_done:
+        jsr engine_stop                 ; silence the noise rumble on cockpit exit
         rts
 
 
@@ -3365,6 +3393,283 @@ _lcs_done:
 ; testing target_cy_lo^2 against COBRA_TGT_AREA. Adding camera roll/yaw later
 ; composes target_cx and the full sum-of-squares form takes over naturally.
 ;---------------------------------------------------------------------------------------
+;---------------------------------------------------------------------------------------
+; tactics_update_b - simplified port of Elite TACTICS Part 7. Each frame,
+; sets cobra B's self alpha/beta so it pitches and rolls toward the player.
+;
+; Algorithm:
+;   1. Build v = -B_pos (vector from B to player, in camera frame). Use
+;      hi-byte magnitudes from cb_b_w*_hi / cb_b_zdist+1 with the sign
+;      flipped on each axis.
+;   2. Load B's nosev/roofv/sidev into eff_* via compute_effective_orientation.
+;   3. dot_roofv = roofv . v -> sign drives pitch direction.
+;      dot_sidev = sidev . v -> sign drives roll direction.
+;   4. self_beta_mag = self_alpha_mag = TACTICS_RATE; signs come from the
+;      dot products so B always tries to bring its nose toward the player.
+;
+; The dot's signed result is the same sign convention the rotation primitive
+; expects, so once we work out which direction the rotation actually goes
+; (positive beta tilts the nose down per Minsky-form math), we may flip a
+; sign. For V1 we mirror the result and tune empirically.
+;
+; No firing yet -- that's the next step.
+;---------------------------------------------------------------------------------------
+TACTICS_RATE = 4
+
+tactics_update_b:
+        ; Load B's orientation into eff_* (clobbers the eff_* used by render,
+        ; but draw_cobra_at re-loads them each ship via compute_effective_-
+        ; orientation, so that's fine).
+        lda #<cb_b_nosev
+        sta cur_orient_ptr
+        lda #>cb_b_nosev
+        sta cur_orient_ptr+1
+        jsr compute_effective_orientation
+
+        ; v = -B_pos (hi-byte magnitudes; flip the sign byte per axis).
+        lda cb_b_wx_hi
+        sta tac_vx_mag
+        lda cb_b_wx_sgn
+        eor #$80
+        and #$80
+        sta tac_vx_sgn
+
+        lda cb_b_wy_hi
+        sta tac_vy_mag
+        lda cb_b_wy_sgn
+        eor #$80
+        and #$80
+        sta tac_vy_sgn
+
+        lda cb_b_zdist+1
+        sta tac_vz_mag
+        lda cb_b_z_sgn
+        eor #$80
+        and #$80
+        sta tac_vz_sgn
+
+        ; --- ROOFV . v -> drives pitch. ---
+        lda eff_roofv_xmag
+        sta em_Q
+        lda tac_vx_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda eff_roofv_xsgn
+        eor tac_vx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda eff_roofv_ymag
+        sta em_Q
+        lda tac_vy_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_roofv_ysgn
+        eor tac_vy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda eff_roofv_zmag
+        sta em_Q
+        lda tac_vz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_roofv_zsgn
+        eor tac_vz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        ; A = magnitude, X = sign byte. If magnitude is zero, leave the
+        ; pitch counter alone so B doesn't pointlessly oscillate when the
+        ; player happens to lie on B's roofv plane.
+        cmp #0
+        beq _tub_pitch_done
+        lda #TACTICS_RATE
+        sta cb_b_self_beta_mag
+        stx cb_b_self_beta_sgn
+_tub_pitch_done:
+
+        ; --- SIDEV . v -> drives roll. ---
+        lda eff_sidev_xmag
+        sta em_Q
+        lda tac_vx_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda eff_sidev_xsgn
+        eor tac_vx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda eff_sidev_ymag
+        sta em_Q
+        lda tac_vy_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_sidev_ysgn
+        eor tac_vy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda eff_sidev_zmag
+        sta em_Q
+        lda tac_vz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_sidev_zsgn
+        eor tac_vz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        cmp #0
+        beq _tub_roll_done
+        lda #TACTICS_RATE
+        sta cb_b_self_alpha_mag
+        stx cb_b_self_alpha_sgn
+_tub_roll_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; tactics_update_a - same chase AI as tactics_update_b but on cobra A.
+; Reads cb_a position and cb_a_nosev/roofv/sidev, drives cb_a_self_alpha
+; and cb_a_self_beta. Z component lives split across cb_zdist (16-bit
+; magnitude) + cb_a_z_sgn rather than the contiguous cb_b_zdist+cb_b_z_sgn
+; layout, so we copy from those.
+;---------------------------------------------------------------------------------------
+tactics_update_a:
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr compute_effective_orientation
+
+        lda cb_a_wx_hi
+        sta tac_vx_mag
+        lda cb_a_wx_sgn
+        eor #$80
+        and #$80
+        sta tac_vx_sgn
+
+        lda cb_a_wy_hi
+        sta tac_vy_mag
+        lda cb_a_wy_sgn
+        eor #$80
+        and #$80
+        sta tac_vy_sgn
+
+        lda cb_zdist+1
+        sta tac_vz_mag
+        lda cb_a_z_sgn
+        eor #$80
+        and #$80
+        sta tac_vz_sgn
+
+        ; --- ROOFV . v -> drives pitch ---
+        lda eff_roofv_xmag
+        sta em_Q
+        lda tac_vx_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda eff_roofv_xsgn
+        eor tac_vx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda eff_roofv_ymag
+        sta em_Q
+        lda tac_vy_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_roofv_ysgn
+        eor tac_vy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda eff_roofv_zmag
+        sta em_Q
+        lda tac_vz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_roofv_zsgn
+        eor tac_vz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        cmp #0
+        beq _tua_pitch_done
+        lda #TACTICS_RATE
+        sta cb_a_self_beta_mag
+        stx cb_a_self_beta_sgn
+_tua_pitch_done:
+
+        ; --- SIDEV . v -> drives roll ---
+        lda eff_sidev_xmag
+        sta em_Q
+        lda tac_vx_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda eff_sidev_xsgn
+        eor tac_vx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda eff_sidev_ymag
+        sta em_Q
+        lda tac_vy_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_sidev_ysgn
+        eor tac_vy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda eff_sidev_zmag
+        sta em_Q
+        lda tac_vz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_sidev_zsgn
+        eor tac_vz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        cmp #0
+        beq _tua_roll_done
+        lda #TACTICS_RATE
+        sta cb_a_self_alpha_mag
+        stx cb_a_self_alpha_sgn
+_tua_roll_done:
+        rts
+
+
+tac_vx_mag: .byte 0
+tac_vx_sgn: .byte 0
+tac_vy_mag: .byte 0
+tac_vy_sgn: .byte 0
+tac_vz_mag: .byte 0
+tac_vz_sgn: .byte 0
+
+
 check_laser_hit:
         lda cobra_off_screen
         bne _hit_miss
@@ -5377,10 +5682,16 @@ z_temp_sgn:       .byte 0
 
 
 respawn_cobra_a:
-        lda #0
+        ; Spawn off-centre (mirroring B) so the chase AI has non-trivial
+        ; geometry to act on from frame 1 instead of getting all-zero dot
+        ; products and standing still.
+        lda #COBRA_A_WX_LO
         sta cb_a_wx_lo
+        lda #COBRA_A_WX_HI
         sta cb_a_wx_hi
+        lda #COBRA_A_WX_SGN
         sta cb_a_wx_sgn
+        lda #0
         sta cb_a_wy_lo
         sta cb_a_wy_hi
         sta cb_a_wy_sgn
@@ -5389,12 +5700,13 @@ respawn_cobra_a:
         sta cb_zdist
         lda #>COBRA_Z_MAX
         sta cb_zdist+1
-        ; Reset orientation to identity (nose pointing at player)
+        ; Yaw the orientation so A's nose roughly points at the player
+        ; rather than along world +z.
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
         sta cur_orient_ptr+1
-        lda #0
+        lda #COBRA_A_INIT_YAW
         jsr set_orientation_from_yaw
         rts
 
@@ -5428,8 +5740,8 @@ respawn_cobra_b:
 ; redraw_sp_bar - keep the dashboard's SP gauge in sync with player_speed.
 ; The dashboard pixels survive the partial clear, so we have to actively erase
 ; the bar before drawing the new width. Two filled rects: black at dashboard
-; gauge width, then yellow scaled from SPEED_MAX to the same 50px span as the
-; large right-panel bars.
+; gauge width, then yellow/red scaled from SPEED_MAX to the same 50px span as
+; the large right-panel bars.
 ;---------------------------------------------------------------------------------------
 redraw_sp_bar:
         lda bitmap_draw_bank
@@ -5472,7 +5784,14 @@ _rsb_width_ok:
         sta rect_w
         lda #$00
         sta rect_w+1
+        lda player_speed
+        cmp #SPEED_MAX
+        bcc _rsb_yellow
+        lda #DASH_SP_FULL_COL
+        bra _rsb_have_col
+_rsb_yellow:
         lda #DASH_SP_COL
+_rsb_have_col:
         sta rect_col
         sec
         jsr draw_rect
@@ -6226,7 +6545,8 @@ DASH_LBL_COL    = $01                   ; white (right panel labels)
 DASH_SHIELD_COL = $04                   ; purple FS/AS shield bars
 DASH_FUEL_COL   = $09                   ; brown FU/CT/LT bars
 DASH_AL_COL     = $0d                   ; light green altitude bar
-DASH_SP_COL     = $07                   ; yellow speed bar
+DASH_SP_COL     = $07                   ; yellow speed bar below max
+DASH_SP_FULL_COL = $02                  ; red speed bar at full speed
 DASH_RC_COL     = $0d                   ; green roll/climb tick bars
 DASH_E_COL      = $04                   ; purple energy banks 1..4
 DASH_SCAN_COL   = $09                   ; maroon/brown scanner oval

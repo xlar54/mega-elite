@@ -50,6 +50,10 @@ MULTOUT                 = $D778
 DIVOUT                  = $D768
 DIVBUSY                 = $D70F
 
+; Primary SID at $D400. Three voices, each occupying a contiguous 7-byte
+; block at SID + 7*voice. Master volume / filter type is at SID+$18.
+SID                     = $D400
+
 SCREEN_RAM              = $10000
 SCREEN_RAM_ALT          = $12000
 CHAR_DATA               = $40000
@@ -173,6 +177,7 @@ setup_cockpit_chrome:
         jsr draw_dashboard                      ; one-time bitmap render of bars/scanner
         jsr cockpit_double_buffer_setup         ; clone screen+bitmap into the hidden page
         jsr init_stars                          ; populate static star backdrop
+        jsr audio_init                          ; clear SID, raise master volume
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -223,6 +228,7 @@ act_table:
         .include "elite_math.asm"
         .include "cobra.asm"
         .include "stars.asm"
+        .include "audio.asm"
 
 ;=======================================================================================
 ; Graphics library (copied from m65-fcm; do not edit in place - re-sync from upstream).
