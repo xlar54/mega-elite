@@ -226,6 +226,7 @@ act_table:
 ; Cherry-picked Elite routines (pure 6502, run unchanged on 45GS02).
 ;=======================================================================================
         .include "elite_math.asm"
+        .include "physics.asm"
         .include "cobra.asm"
         .include "tactics.asm"
         .include "stars.asm"
