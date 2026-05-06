@@ -1,21 +1,20 @@
 ;=======================================================================================
-; cobra.asm - Cobra Mk III rotating wireframe with back-face culling.
+; flight_loop.asm - the in-cockpit gameplay loop.
 ;
-; Cherry-picks the Cobra Mk III blueprint from SHIPS.bin (offset 2243, 392 bytes
-; -- 20-byte header + 28 vertices + 38 edges + 13 faces) and renders it as a
-; rotating wireframe.
+; animate_cobra is the per-frame loop: read keyboard, update player state
+; (speed, roll/pitch rates, view, fire/death timers), step physics for every
+; ship (mveit_advance via tactics_update_x), render the visible target into
+; the back buffer, refresh the radar/compass, then flip pages and wait for
+; vblank. Exits to BASIC on '.'. load_commander_screen is the lighter
+; companion loop for the attract/title screen: same render + double-buffer
+; cadence, but only Y/N input and no physics.
 ;
-; Pipeline (per frame, per target ship):
-;   1. Look up camera pitch/roll trig once, and per-ship yaw trig per target.
-;   2. compute_face_visibility: rotate each face normal into camera space and
-;      cull it by normal dot target-centre.
-;   3. For each of 28 vertices: rotate_vertex_combined, then project_rotated.
-;   4. For each of 38 edges: skip unless at least one of its two adjacent faces
-;      is visible. Otherwise draw_line between the projected endpoints.
-;
-; Sign-magnitude arithmetic throughout, matching Elite's vertex format:
-;   vertex bytes [0..2] = |x|, |y|, |z|; byte [3] = sign byte (bit7=sgn_x,
-;   bit6=sgn_y, bit5=sgn_z, bits4..0=visibility distance).
+; Beyond the loop bodies, this file also currently owns the global ZP map
+; for the rendering/physics pipeline (cb_*, sa_*, rx_/ry_/rz_*, cur_orient_ptr,
+; etc.) plus the per-frame control state (ac_*, cb_pitch_rate, cb_visible_page,
+; cb_fire_*, cb_hp/color, etc.) and a handful of render scratch slots
+; (target_*, tgt_*, cur_*, eff_*, cobra_off_screen). The render scratch can
+; migrate to render.asm in a follow-up cleanup; the rest belongs here.
 ;=======================================================================================
 
 ; ZP slots (after elite_math which ends at $A6)

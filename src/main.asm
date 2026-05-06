@@ -223,14 +223,36 @@ act_table:
         .binary "../temp_c64_elite/3-assembled-output/LODATA.bin", 992, 32
 
 ;=======================================================================================
-; Cherry-picked Elite routines (pure 6502, run unchanged on 45GS02).
+; Game modules. Split out of the original cobra.asm monolith into discrete
+; areas of responsibility so a screen change (combat -> map -> hyperspace ->
+; trading -> docking) only touches the modules it actually owns.
+;
+;   elite_math   - HW multiplier/divider wrappers + the FMLTU / DVID
+;                  routines lifted from upstream Elite.
+;   physics      - sign-magnitude rotation primitives, MVEIT, TIDY,
+;                  per-ship velocity integration, compute_zdist.
+;   render       - 3D wireframe pipeline: orientation, vertex rotation,
+;                  near-plane projection, face culling, edge clipping,
+;                  blueprint .binary slices.
+;   ships        - per-ship persistent state (positions, orient, speed,
+;                  self-rotation rates, blueprint pointer, scan cache)
+;                  plus respawn_cobra_a/b.
+;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
+;                  explosion, gauges, scanner, compass) + the double-buffer
+;                  infra (cockpit_double_buffer_setup, cockpit_flip_buffers,
+;                  cockpit_retarget_view).
+;   flight_loop  - animate_cobra (the per-frame in-cockpit loop) and
+;                  load_commander_screen (the title/attract loop).
+;   tactics      - per-ship "turn toward player" AI (tactics_update_a/b).
+;   stars        - parallax star backdrop.
+;   audio        - SID-based engine drone + sound-effects pipeline.
 ;=======================================================================================
         .include "elite_math.asm"
         .include "physics.asm"
         .include "render.asm"
         .include "ships.asm"
         .include "cockpit.asm"
-        .include "cobra.asm"
+        .include "flight_loop.asm"
         .include "tactics.asm"
         .include "stars.asm"
         .include "audio.asm"
