@@ -138,25 +138,6 @@ COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0
 COBRA_VP_RIGHT_LO = 64
 
 
-; Cobra B (the wingman): a second target ship at a right-forward offset, used
-; mainly as a fixed reference for the radar. It has its own world-space position
-; and moves by the same camera-forward vector as A, just no HP / hit detection.
-; Order matters in _ac_render: B is drawn first so
-; target_c[xyz]_world ends the frame holding A's data, which is what
-; check_laser_hit and the death-flash logic expect.
-COBRA_B_WX_LO   = <800
-COBRA_B_WX_HI   = >800
-COBRA_B_WX_SGN  = $00                   ; positive = to the right of the player
-COBRA_B_INIT_Z  = 3500                  ; starting world-z for cobra B
-
-; Cobra A spawn offsets. Mirrors B to the left so tactics_update_a has
-; non-zero geometry to work with from frame 1 -- without an off-centre
-; start the dot products of A's orient vs (-A_pos) all collapse to zero
-; and A never picks up any AI rotation.
-COBRA_A_WX_LO   = <800
-COBRA_A_WX_HI   = >800
-COBRA_A_WX_SGN  = $80                   ; bit 7 = negative -> left of player
-COBRA_A_INIT_YAW = 224                  ; ~315 deg, mirror of B's 32 deg yaw
 
 
 ; Pulse laser: SPACE held + cooldown == 0 fires both laser lines for a couple of
@@ -1511,58 +1492,6 @@ _de_dy_sgn:       .byte 0
 
 
 
-respawn_cobra_a:
-        ; Spawn off-centre (mirroring B) so the chase AI has non-trivial
-        ; geometry to act on from frame 1 instead of getting all-zero dot
-        ; products and standing still.
-        lda #COBRA_A_WX_LO
-        sta cb_a_wx_lo
-        lda #COBRA_A_WX_HI
-        sta cb_a_wx_hi
-        lda #COBRA_A_WX_SGN
-        sta cb_a_wx_sgn
-        lda #0
-        sta cb_a_wy_lo
-        sta cb_a_wy_hi
-        sta cb_a_wy_sgn
-        sta cb_a_z_sgn                  ; z is positive after respawn (in front)
-        lda #<COBRA_Z_MAX
-        sta cb_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_zdist+1
-        ; Yaw the orientation so A's nose roughly points at the player
-        ; rather than along world +z.
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda #COBRA_A_INIT_YAW
-        jsr set_orientation_from_yaw
-        rts
-
-respawn_cobra_b:
-        lda #COBRA_B_WX_LO
-        sta cb_b_wx_lo
-        lda #COBRA_B_WX_HI
-        sta cb_b_wx_hi
-        lda #COBRA_B_WX_SGN
-        sta cb_b_wx_sgn
-        lda #0
-        sta cb_b_wy_lo
-        sta cb_b_wy_hi
-        sta cb_b_wy_sgn
-        sta cb_b_z_sgn
-        lda #<COBRA_Z_MAX
-        sta cb_b_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_b_zdist+1
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda #32
-        jsr set_orientation_from_yaw
-        rts
 
 
 
@@ -2079,18 +2008,6 @@ cb_fire_flash:       .byte 0
 cb_death_flash:      .byte 0
 cb_hp:               .byte COBRA_HP_MAX
 cb_color:            .byte COBRA_COLOR
-; Cobra A world-relative position. Z stays in the original cb_zdist zero-page
-; slot because projection code already treats that as the primary target depth.
-cb_a_wx_lo:          .byte 0
-cb_a_wx_hi:          .byte 0
-cb_a_wx_sgn:         .byte 0
-cb_a_wy_lo:          .byte 0
-cb_a_wy_hi:          .byte 0
-cb_a_wy_sgn:         .byte 0
-; Z sign byte for cobra A. cb_zdist (ZP) holds the 16-bit magnitude; this byte
-; tracks the sign so MVEIT pitch rotation can move ships to negative-z (which
-; we then catch in mveit_advance_a as "ship behind camera -> respawn").
-cb_a_z_sgn:          .byte 0
 ; Camera-space target centre after applying player pitch to a world-relative
 ; target position (tgt_w*). target_c[xy]_world also drive the line-of-fire hit
 ; test on whichever target was rendered last this frame.
@@ -2114,63 +2031,10 @@ tgt_wy_sgn:          .byte 0
 tgt_wz_lo:           .byte 0
 tgt_wz_hi:           .byte 0
 tgt_wz_sgn:          .byte 0
-; Cobra B world-relative position.
-cb_b_wx_lo:          .byte 0
-cb_b_wx_hi:          .byte 0
-cb_b_wx_sgn:         .byte 0
-cb_b_wy_lo:          .byte 0
-cb_b_wy_hi:          .byte 0
-cb_b_wy_sgn:         .byte 0
-cb_b_zdist:          .word 0
-cb_b_z_sgn:          .byte 0
 
-; Per-ship world-frame orientation matrix (Elite-style 3 orthonormal vectors).
-; Each ship carries:
-;   nosev = ship-local +Z (nose) direction in world frame
-;   roofv = ship-local +Y (top)  direction in world frame
-;   sidev = ship-local +X (right) direction in world frame
-; Stored in packed sign-byte format (matches blueprint vertex layout): four
-; bytes per vector -- xmag, ymag, zmag, sign_byte where bit7=sgn_x,
-; bit6=sgn_y, bit5=sgn_z. Set via set_orientation_from_yaw or by hand.
-;
-; cur_orient_ptr (zero page, declared at top of file) addresses the active
-; ship's 12-byte block (nosev first, then roofv at +4, then sidev at +8).
-; compute_effective_orientation reads through this pointer and bakes camera
-; rotation into the eff_* scratch below.
 
-cb_a_nosev:          .fill 4, 0
-cb_a_roofv:          .fill 4, 0
-cb_a_sidev:          .fill 4, 0
 
-cb_b_nosev:          .fill 4, 0
-cb_b_roofv:          .fill 4, 0
-cb_b_sidev:          .fill 4, 0
 
-; Per-ship forward speed (8-bit unsigned). Each frame, ship.position +=
-; ship.nosev * ship.speed (in world frame), giving each cobra independent
-; motion along its own facing. See compute_ship_velocity.
-cb_a_speed:          .byte 0
-cb_b_speed:          .byte 0
-
-; Per-ship self-rotation rates (Elite INWK byte 29/30 equivalent: each ship
-; has its own roll and pitch counters that are applied to its orientation
-; vectors every frame in addition to the player's view rotation). Stored in
-; sign-magnitude so they can be plugged straight into mveit_alpha/beta for
-; mveit_rotate_orient_block. Set to 0 for a static ship.
-cb_a_self_alpha_mag: .byte 0
-cb_a_self_alpha_sgn: .byte 0
-cb_a_self_beta_mag:  .byte 0
-cb_a_self_beta_sgn:  .byte 0
-cb_b_self_alpha_mag: .byte 0
-cb_b_self_alpha_sgn: .byte 0
-cb_b_self_beta_mag:  .byte 0
-cb_b_self_beta_sgn:  .byte 0
-
-; Per-ship blueprint pointer. Each ship picks any blueprint we've loaded
-; from SHIPS.bin; setup_blueprint_state then derives vertex/edge/face
-; addresses and counts at render time from the blueprint header bytes.
-cb_a_blueprint_ptr:  .word 0
-cb_b_blueprint_ptr:  .word 0
 
 ; Current view direction (Elite F1/F3/F5/F7). 0=front, 1=right (90 CW),
 ; 2=rear (180), 3=left (270 CW). switch_view rotates every ship's position
@@ -2192,22 +2056,6 @@ cur_num_faces:       .byte 0
 ; (Old cb_*_yaw_angle/rate state was removed -- per-ship rotation rates now
 ; live as direct mutations of nosev/roofv/sidev in MVEIT, matching Elite.)
 
-; Per-ship camera-space position high bytes + signs, snapshotted right after
-; each compute_target_camera_position call in _ac_render. The radar reads
-; these so dots rotate with the player's view, matching Elite's SCAN which
-; consumes camera-frame INWK rather than world-frame coordinates.
-cb_a_cam_x_hi:       .byte 0
-cb_a_cam_x_sgn:      .byte 0
-cb_a_cam_y_hi:       .byte 0
-cb_a_cam_y_sgn:      .byte 0
-cb_a_cam_z_hi:       .byte 0
-cb_a_cam_z_sgn:      .byte 0
-cb_b_cam_x_hi:       .byte 0
-cb_b_cam_x_sgn:      .byte 0
-cb_b_cam_y_hi:       .byte 0
-cb_b_cam_y_sgn:      .byte 0
-cb_b_cam_z_hi:       .byte 0
-cb_b_cam_z_sgn:      .byte 0
 
 ; Effective orientation = R_camera * ship_orientation. Computed once per ship
 ; per frame (compute_effective_orientation) and read 9 times per vertex inside
@@ -3354,14 +3202,6 @@ sc_base_y:  .byte 0
 sc_visible: .byte 0
 sc_color:   .byte 0
 
-cb_a_scan_x:        .byte 0
-cb_a_scan_dot_y:    .byte 0
-cb_a_scan_base_y:   .byte 0
-cb_a_scan_visible:  .byte 0
-cb_b_scan_x:        .byte 0
-cb_b_scan_dot_y:    .byte 0
-cb_b_scan_base_y:   .byte 0
-cb_b_scan_visible:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
