@@ -58,6 +58,13 @@ cur_blueprint_ptr = $D8                 ; word
 cur_pos_ptr   = $DC                     ; word -- &ship.wx_lo (8-byte block)
 cur_self_ptr  = $DE                     ; word -- &ship.self_alpha (2-byte pair)
 
+; Pair pointers used by mvs5 (Elite-style 16-bit Minsky-form orient pair
+; rotation). MVS5 reads/writes (lo, hi) at (mvs5_x_ptr),y and
+; (mvs5_y_ptr),y, with Y as the per-component byte offset within the
+; orient vector (0/2/4 for x/y/z).
+mvs5_x_ptr    = $E0                     ; word -- &first orient vector base
+mvs5_y_ptr    = $E2                     ; word -- &second orient vector base
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5

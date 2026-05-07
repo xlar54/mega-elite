@@ -18,6 +18,11 @@
 ;     rotate_orient_xy_inplace / rotate_orient_yz_inplace : packed 8-bit
 ;       rotation of two components of a 4-byte orient vector
 ;     rotate_8bit_pair       : shared back-end for the orient_*_inplace pair
+;     mvs5                   : upstream Elite MVS5 -- rotate one orient pair
+;       (e.g. roofv_x/nosev_x) by a fixed 1/16 rad with (1-1/512) damping,
+;       16-bit precision. Operates on lo+hi pairs; replaces the 8-bit
+;       rotate_orient_*_inplace primitives once the orient widening
+;       refactor is complete.
 ;
 ; Higher-level physics (compute_ship_velocity, mveit_advance, tidy_ship,
 ; etc.) will move here in subsequent commits.
@@ -728,6 +733,159 @@ rot8_b_mag:        .byte 0
 rot8_b_sgn:        .byte 0
 ro_packed_orig:   .byte 0
 ro_repack_tmp:    .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; mvs5 - rotate one orient component pair by a fixed 1/16 rad with damping.
+;
+; Direct port of upstream Elite's MVS5: rotates two 16-bit signed-magnitude
+; values in place using Minsky form, with a (1 - 1/512) multiplier on each
+; that provides the orthonormalisation back-pressure (TIDY then catches the
+; residual error every 16 frames).
+;
+;   if direction positive (mvs5_dir bit 7 clear):
+;     X_new = X * (1 - 1/512) + Y / 16
+;     Y_new = Y * (1 - 1/512) - X_new / 16
+;   if direction negative (mvs5_dir bit 7 set):
+;     X_new = X * (1 - 1/512) - Y / 16
+;     Y_new = Y * (1 - 1/512) + X_new / 16
+;
+; The rotation magnitude is FIXED at 1/16 rad (~3.6 degrees). To achieve a
+; non-trivial angular rate, call mvs5 once per frame for as many frames as
+; the rate counter (INWK+29 / +30 magnitude) permits. This is what makes
+; the upstream "duration counter with damping" model possible -- each
+; counter unit is one mvs5 step.
+;
+; Inputs:  mvs5_x_ptr -> base of first orient vector  (e.g. roofv_x_lo)
+;          mvs5_y_ptr -> base of second orient vector (e.g. nosev_x_lo)
+;          Y          = byte offset of the component pair within the vector
+;                       (0 = x, 2 = y, 4 = z, when mvs5_*_ptr points at vec_x_lo)
+;          mvs5_dir   = direction byte (sign in bit 7)
+;
+; Outputs: both pairs at offsets Y..Y+1 mutated in place.
+; Clobbers: A, X, em_P/Q/R/S/T/T1/U. Y is preserved.
+;
+; No consumers yet -- this is the standalone primitive. Wiring it into
+; mveit_rotate_orient_block / mveit_rotate_self_block (replacing the 8-bit
+; rotate_orient_*_inplace pair) is the next step in the orient-widening
+; refactor.
+;---------------------------------------------------------------------------------------
+mvs5:
+        sty mvs5_y_off                  ; stash component offset
+
+        ; --- Step 1: (em_S em_R) = X * (1 - 1/512) = X - |X|/512
+        iny                             ; X_hi at offset Y+1
+        lda (mvs5_x_ptr),y
+        and #$7F
+        lsr
+        sta em_T                        ; T = |X_hi|/2  (= |X|/512, ignoring lo/512)
+
+        dey                             ; back to X_lo offset
+        lda (mvs5_x_ptr),y
+        sec
+        sbc em_T                        ; lo - T (lo of |X|/512)
+        sta em_R                        ; R = new lo
+
+        iny
+        lda (mvs5_x_ptr),y
+        sbc #0                          ; propagate borrow into hi (sign untouched)
+        sta em_S                        ; S = new hi
+
+        ; --- Step 2: (A em_P) = Y/16, signed by Y's sign and direction
+        ldy mvs5_y_off
+        lda (mvs5_y_ptr),y
+        sta em_P                        ; P = Y_lo
+        iny
+        lda (mvs5_y_ptr),y
+        sta mvs5_tmp                    ; cache Y_hi
+        and #$80
+        sta em_T                        ; T = sign(Y_hi)
+        lda mvs5_tmp
+        and #$7F                        ; A = |Y_hi|
+
+        lsr                             ; (A P) = (A P) / 16
+        ror em_P
+        lsr
+        ror em_P
+        lsr
+        ror em_P
+        lsr
+        ror em_P
+
+        ora em_T                        ; restore Y's sign
+        eor mvs5_dir                    ; flip if direction negative
+        jsr elite_add                   ; (A X) = (A em_P) + (em_S em_R) = X_new
+
+        ; Store X_new back at offsets mvs5_y_off..+1
+        sta mvs5_tmp                    ; A = X_new hi
+        ldy mvs5_y_off
+        txa                             ; X = X_new lo
+        sta (mvs5_x_ptr),y
+        iny
+        lda mvs5_tmp
+        sta (mvs5_x_ptr),y
+
+        ; --- Step 3: (em_S em_R) = Y * (1 - 1/512)
+        ldy mvs5_y_off
+        iny
+        lda (mvs5_y_ptr),y
+        and #$7F
+        lsr
+        sta em_T                        ; T = |Y_hi|/2
+
+        dey
+        lda (mvs5_y_ptr),y
+        sec
+        sbc em_T
+        sta em_R                        ; R = new lo
+
+        iny
+        lda (mvs5_y_ptr),y
+        sbc #0
+        sta em_S                        ; S = new hi
+
+        ; --- Step 4: (A em_P) = -X_new/16, signed (the leading minus sign
+        ;     in the y_new formula means we EOR with $80 in addition to dir).
+        ldy mvs5_y_off
+        lda (mvs5_x_ptr),y
+        sta em_P                        ; P = X_new_lo
+        iny
+        lda (mvs5_x_ptr),y
+        sta mvs5_tmp                    ; cache X_new_hi
+        and #$80
+        sta em_T                        ; T = sign(X_new)
+        lda mvs5_tmp
+        and #$7F                        ; A = |X_new_hi|
+
+        lsr
+        ror em_P
+        lsr
+        ror em_P
+        lsr
+        ror em_P
+        lsr
+        ror em_P
+
+        ora em_T                        ; restore X_new sign
+        eor mvs5_dir
+        eor #$80                        ; the leading minus in the y formula
+        jsr elite_add                   ; (A X) = Y_new
+
+        ; Store Y_new back at offsets mvs5_y_off..+1
+        sta mvs5_tmp
+        ldy mvs5_y_off
+        txa
+        sta (mvs5_y_ptr),y
+        iny
+        lda mvs5_tmp
+        sta (mvs5_y_ptr),y
+
+        ldy mvs5_y_off                  ; restore Y to caller's expectation
+        rts
+
+mvs5_dir:    .byte 0
+mvs5_y_off:  .byte 0
+mvs5_tmp:    .byte 0
 
 
 ;=======================================================================================
