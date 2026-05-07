@@ -161,10 +161,13 @@ _sof_pack_sgn: .byte 0
 ;
 ; The renderer's matrix-vector multiply (elite_fmltu) takes 8-bit
 ; magnitudes in the historic 0..255 range. Storage is on the upstream
-; Elite $60 = 1.0 scale (hi byte mag bits in 0..96), so each hi byte
-; is rescaled up to 0..255 via unscale_orient_mag (HW divide, mag * 256 / 96,
-; clamped at $FF). This keeps world geometry / Z constants / blueprint
-; vertex magnitudes on their historic scale while storage matches Elite.
+; Elite $6000 = 1.0 scale (15-bit magnitude across (lo, hi & $7F)), so
+; each (lo, hi) pair is rescaled up to 0..255 via _ceo_unpack_axis (HW
+; 16-bit divide, full_mag / 96, clamped at $FF). The lo byte is folded
+; into the magnitude per upstream LL21 -- crucial for MVS4 rotations
+; whose per-frame change lives in lo until ~3 frames overflow into hi.
+; This keeps world geometry / Z constants / blueprint vertex magnitudes
+; on their historic scale while storage matches Elite's full precision.
 ;
 ; Inputs:  cur_orient_ptr -> 18-byte orient block
 ; Outputs: eff_nosev_*, eff_roofv_*, eff_sidev_* (mag + sgn per component)
@@ -230,31 +233,67 @@ compute_effective_orientation:
 
 
 ;---------------------------------------------------------------------------------------
-; _ceo_unpack_axis - read one orient hi byte and split into rescaled
-; magnitude (0..255 via unscale_orient_mag) + sign byte (bit 7).
+; _ceo_unpack_axis - read one orient (lo, hi) pair and produce a rescaled
+; 8-bit magnitude (0..255) plus sign byte (bit 7 of hi).
 ;
-; Inputs:  Y = hi-byte offset within orient block
+; Folds the lo byte into the magnitude before rescaling. This matches
+; upstream Elite's LL21 (elite-source.asm:37926), which does
+; `asl lo / rol hi` to incorporate the top bit of lo into the magnitude
+; before LL28's 256/Q divide. Without this, MVS4 rotations whose per-
+; frame contribution lives in the lo byte (rate=1 only adds 96 raw per
+; frame, sub-hi for the first ~3 frames) are invisible to the renderer
+; -- the ship appears static, then "jumps" when lo finally overflows
+; into hi. With the lo byte folded in, motion is smooth.
+;
+; Implemented as a 16-bit divide: numerator = (|hi| << 8) | lo (full
+; 15-bit magnitude on the $6000 = 1.0 scale), divisor = 96. Result is
+; 0..256, clamped to 0..255.
+;
+; Inputs:  Y = hi-byte offset within orient block (lo byte at Y-1)
 ;          cur_orient_ptr -> orient block
-; Outputs: A = rescaled magnitude (0..255)
+; Outputs: A = rescaled magnitude (0..255, where $FF = 1.0)
 ;          ceo_sgn = sign byte (bit 7 only)
 ;---------------------------------------------------------------------------------------
 _ceo_unpack_axis:
-        lda (cur_orient_ptr),y
+        lda (cur_orient_ptr),y          ; hi byte
         sta ceo_hi
         and #$80
         sta ceo_sgn
+        dey
+        lda (cur_orient_ptr),y          ; lo byte
+        sta MULTINA                     ; numerator low = lo
+        iny
         lda ceo_hi
-        and #$7F                        ; mag bits (0..96)
-        ; fall through into unscale_orient_mag
+        and #$7F                        ; hi mag bits (0..96)
+        sta MULTINA+1                   ; numerator high = |hi|
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96                         ; divisor = 96 ($60 = 1.0 -> output $100, clamp $FF)
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_ceo_up_wait:
+        bit DIVBUSY
+        bmi _ceo_up_wait
+        lda DIVOUT+5                    ; quotient hi
+        bne _ceo_up_clamp               ; overflows 8 bits ($60 scale -> $100)
+        lda DIVOUT+4
+        rts
+_ceo_up_clamp:
+        lda #$FF
+        rts
 
 
 ;---------------------------------------------------------------------------------------
-; unscale_orient_mag - rescale an orient magnitude from the storage range
-; (0..96, where $60 = 1.0) up to the renderer's expected range (0..255,
-; where $FF = 1.0). HW divide A * 256 / 96; clamp at $FF if the quotient
-; overflows. Used by compute_effective_orientation and
-; compute_ship_velocity (both feed values into elite_fmltu, which expects
-; the historic 0..255 magnitude range).
+; unscale_orient_mag - 8-bit rescale: hi-byte mag (0..96) -> 0..255 scale.
+; Used by compute_ship_velocity, which works from the hi byte alone (per-
+; frame velocity precision is dominated by the speed * mag product, not
+; sub-hi orient precision -- the lo byte fold matters most for direct
+; visual orientation, which compute_effective_orientation handles via
+; _ceo_unpack_axis above).
 ;
 ; Inputs:  A = magnitude on $60 scale (0..96)
 ; Outputs: A = magnitude on $FF scale (0..255, clamped at $FF)
@@ -271,14 +310,14 @@ unscale_orient_mag:
         sta MULTINB+1
         sta MULTINB+2
         sta MULTINB+3
-_ceo_us_wait:
+_uom_wait:
         bit DIVBUSY
-        bmi _ceo_us_wait
+        bmi _uom_wait
         lda DIVOUT+5                    ; quotient hi
-        bne _ceo_us_clamp               ; quotient overflows 8 bits
+        bne _uom_clamp                  ; quotient overflows 8 bits
         lda DIVOUT+4
         rts
-_ceo_us_clamp:
+_uom_clamp:
         lda #$FF
         rts
 

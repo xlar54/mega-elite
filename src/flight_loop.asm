@@ -979,12 +979,30 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; Use MVS4 (rate-based: rotation amount proportional to alpha/beta
-        ; magnitude) with a small alpha=8/beta=8 instead of MVS5 (fixed 1/16
-        ; rad step regardless of magnitude). MVS5 would give 3.6 deg/frame =
-        ; 180 deg/sec on each axis, an unwatchable spin; MVS4 with the same
-        ; magnitude 8 gives ~1.8 deg/frame = ~90 deg/sec, the gentle tumble
-        ; the pre-MVS5 build had.
+        ; Step 0: TIDY every 16 frames (matches upstream MVEIT Step 0 order:
+        ; orthonormalise BEFORE the per-frame rotation, not after). tidy_ship
+        ; clears the orient lo bytes; running it AFTER mveit_rotate_orient_block
+        ; would discard that frame's MVS4 rate contribution (which lives
+        ; entirely in lo at small rates -- rate=1 adds 96 raw per frame, so
+        ; ~3 frames pass before it overflows into hi). Same MCNT-EOR-XSAV
+        ; cadence the in-game pipeline uses, with a local lcs_tick counter
+        ; since the title loop bypasses mveit_advance and so doesn't tick mcnt.
+        inc lcs_tick
+        lda lcs_tick
+        and #$0F
+        bne _lcs_skip_tidy
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
+_lcs_skip_tidy:
+
+        ; Step 4: MVS4 rate-based rotation (rotation amount proportional to
+        ; alpha/beta magnitude). MVS5 (fixed 1/16 rad step regardless of
+        ; magnitude) would give 3.6 deg/frame = 180 deg/sec on each axis,
+        ; an unwatchable spin; MVS4 with magnitude LCS_TITLE_RATE gives the
+        ; gentle tumble the pre-MVS5 build had.
         lda #LCS_TITLE_RATE
         sta mveit_alpha_mag
         lda #0
@@ -998,26 +1016,6 @@ _lcs_render:
         lda #>cb_a_nosev
         sta orient_vec_ptr+1
         jsr mveit_rotate_orient_block
-
-        ; TIDY every 16 frames, NOT every frame. Reason: tidy_ship clears
-        ; the orient lo bytes (matching upstream's TIL1), and at small
-        ; LCS_TITLE_RATE values the per-frame MVS4 contribution lives
-        ; entirely in the lo byte (rate=1 adds 96 raw per frame; needs
-        ; ~3 frames before that overflows past 256 and bumps the hi byte).
-        ; Clearing lo every frame would mean the hi byte never advances
-        ; and the cobra appears static. Same MCNT-EOR-XSAV cadence the
-        ; in-game pipeline uses, just with a local lcs_tick counter since
-        ; the title loop bypasses mveit_advance and so doesn't tick mcnt.
-        inc lcs_tick
-        lda lcs_tick
-        and #$0F
-        bne _lcs_skip_tidy
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr tidy_ship
-_lcs_skip_tidy:
 
         jsr cockpit_select_back_buffer
         lda #$00
