@@ -600,7 +600,7 @@ elite_mad:
 ;          em_Q  = positive divisor (must be > 0; caller guarantees)
 ; Outputs: A     = signed-mag quotient on the $60 = 1.0 scale (clamped to
 ;                  +/- 96 if |A| >= Q)
-; Clobbers: em_T (sign byte), em_T1 (intermediate quotient)
+; Clobbers: em_T (sign byte), em_T1/em_U (staged numerator / quotient)
 ;=======================================================================================
 elite_tis2:
         sta em_T                        ; stash original A (with sign)
@@ -622,10 +622,18 @@ elite_tis2:
         sta MULTINB+2
         sta MULTINB+3
 
-        ; (16-bit |A|*96) / Q
+        ; (16-bit |A|*96) / Q. Stage MULTOUT before writing MULTINA:
+        ; MEGA65's multiplier result changes as soon as any MULTINA byte is
+        ; written, so copying MULTOUT directly into MULTINA byte-by-byte would
+        ; corrupt the high byte.
         lda MULTOUT
-        sta MULTINA
+        sta em_T1
         lda MULTOUT+1
+        sta em_U
+
+        lda em_T1
+        sta MULTINA
+        lda em_U
         sta MULTINA+1
         lda #0
         sta MULTINA+2

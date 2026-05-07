@@ -990,16 +990,10 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; Step 0: TIDY every 16 frames (matches in-game cadence).
-        inc lcs_tick
-        lda lcs_tick
-        and #$0F
-        bne _lcs_skip_tidy
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr tidy_ship
+        ; The title Cobra uses MVS4 as a free-running attract-screen tumble.
+        ; Keep TIDY out of this attract path: the original game's title ship
+        ; is not a live MVEIT object, and the MEGA65 renderer displays the
+        ; fractional lo-byte motion that TIDY would periodically rewrite.
 _lcs_skip_tidy:
 
         ; Step 4: MVS4 rate-based rotation (rotation amount proportional to

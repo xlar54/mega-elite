@@ -1005,92 +1005,111 @@ mva_xsav:         .byte 0           ; FRIN-loop slot save across mveit_advance_o
 ; the cost of orthonormalising every ship.
 TIDY_MASK = $0F
 
+; Enable the conservative TIDY pass. It fires on a staggered every-16-frame
+; cadence and keeps the two primary orientation vectors length-normalised after
+; MVS4/MVS5's small-angle rotations accumulate drift.
+ENABLE_TIDY = 1
+TIDY_REBUILD_SIDEV = 0                  ; full side-vector rebuild is still being revalidated
+TIDY_CLEAR_LO_BYTES = 0                 ; preserve MVS4/MVS5 fractional lows for smooth render
+TIDY_PERP_ROOFV = 0                     ; full roof-perp correction is still being revalidated
+
 mcnt:             .byte 0           ; free-running per-frame counter
 
 
 
 
 ;---------------------------------------------------------------------------------------
-; tidy_ship - orthonormalise the ship's 18-byte orient block in place.
+; tidy_ship - tidy the ship's 18-byte orient block in place.
 ;
-; STABLE-AXIS variant: ports upstream Elite's TIDY shape (TIS3 / TI1 / TI2)
-; with 16-bit precision rescaling and lo-byte preservation. The upstream
-; algorithm is conservative: identify the strongest nosev axis, then
-; recompute exactly ONE roofv component analytically to make roofv
-; perpendicular to nosev, instead of doing dot-product Gram-Schmidt across
-; all three axes (which can drive roofv near zero through cancellation).
+; Conservative production variant. The original Elite TIDY fully
+; orthonormalises the matrix: normalise nosev, adjust roofv to be perpendicular
+; to nosev, normalise roofv, rebuild sidev, then clear orientation lo bytes.
+; This MEGA65 port stores 16-bit orientation components and renders the lo
+; byte, so the upstream lo-byte clear visibly pops the wireframe. The stable
+; path therefore keeps only the safe 16-bit-preserving NORM passes enabled.
 ;
-; Algorithm (per upstream Elite TIDY at elite-source.asm:35947):
+; Enabled path:
 ;
-;   1. NORM(nosev)             -- normalise nosev to unit length; uses
-;                                 hi-byte sqrt (elite_ll5, proven stable)
-;                                 but rescales the full 16-bit (lo, hi)
-;                                 magnitude through the divide so lo-byte
-;                                 precision is preserved.
-;   2. Pick the "big" nosev axis (top 2 magnitude bits set in some hi
-;      byte). Set roofv[big] = -(n[A]*r[A] + n[B]*r[B]) / n[big] so that
-;      roofv . nosev = 0. Done analytically per axis -- never tries to
-;      project across the small axis where the divide would blow up.
-;   3. NORM(roofv) (same shape as step 1).
-;   4. sidev = roofv x nosev (16-bit cross product, /$6000 to land on
-;      $6000 scale; handedness flipped from upstream's nosev x roofv
-;      because this port uses +z forward).
+;   1. NORM(nosev) -- estimate length from hi bytes, rescale full lo+hi pair.
+;   2. NORM(roofv) -- same.
 ;
-; Lo bytes preserved through NORM via the 16-bit rescale. No final lo-byte
-; clear -- pre-TIDY lo precision flows through into post-TIDY lo precision,
-; so the renderer's lo+hi fold sees a continuous orient across TIDY events.
+; The full upstream-style roof perpendicular correction and sidev rebuild are
+; still present below behind TIDY_PERP_ROOFV / TIDY_REBUILD_SIDEV. They stay
+; compiled out until their 16-bit MEGA65 math paths are revalidated separately.
 ;
 ; Inputs:  cur_orient_ptr -> 18-byte orient block (nosev at +0, roofv at +6,
 ;          sidev at +12; each vector laid out x_lo, x_hi, y_lo, y_hi, z_lo, z_hi)
 ; Outputs: orient block orthonormalised in place.
 ;---------------------------------------------------------------------------------------
 tidy_ship:
-        ; --- Phase 0: zero all orient lo bytes upfront ---
-        ; Match upstream's pure 8-bit TIDY: all subsequent NORM / perp /
-        ; cross math operates on the hi-byte basis. Without this clear
-        ; ordering, the perp/cross helpers below (which use 16-bit math
-        ; via _tidy_load_a/b_from_orient) would mix MVS5's accumulated
-        ; lo bytes with NORM's rescaled hi bytes -- a math hybrid that
-        ; stretches/squashes the basis over time.
-        ldy #16
-        lda #0
+        ; --- Optional Phase 0: zero all orient lo bytes upfront ---
+        ; This matches upstream Elite's pure 8-bit TIDY, but it is disabled in
+        ; the MEGA65 path because the renderer folds lo bytes into the visible
+        ; orientation. Clearing them makes the ship visibly snap.
+        .if TIDY_CLEAR_LO_BYTES != 0
+            ldy #16
+            lda #0
 _ts_clear_lo:
-        sta (cur_orient_ptr),y
-        dey
-        dey
-        bpl _ts_clear_lo
+            sta (cur_orient_ptr),y
+            dey
+            dey
+            bpl _ts_clear_lo
+        .endif
 
-        ; --- Phase 1: NORM nosev (hi bytes; lo is 0 from above) ---
+        ; --- Phase 1: NORM nosev, preserving lo-byte precision ---
         lda #0
         sta tidy_base
         jsr _tidy_norm_inplace
 
-        ; --- Phase 2: stable-axis perpendicular for roofv ---
-        jsr _tidy_perp_roofv_stable
+        ; --- Optional Phase 2: stable-axis perpendicular for roofv ---
+        .if TIDY_PERP_ROOFV != 0
+            jsr _tidy_perp_roofv_stable
+        .endif
 
-        ; --- Phase 3: NORM roofv ---
+        ; --- Phase 3: NORM roofv, preserving lo-byte precision ---
         lda #6
         sta tidy_base
         jsr _tidy_norm_inplace
 
-        ; --- Phase 4: sidev = roofv x nosev ---
-        jmp _tidy_cross_to_sidev16      ; tail call
+        ; --- Optional Phase 4: sidev = roofv x nosev ---
+        .if TIDY_REBUILD_SIDEV != 0
+            jsr _tidy_cross_to_sidev_hi
+        .endif
+
+        ; --- Optional Phase 5: upstream TIL1-style low-byte clear ---
+        .if TIDY_CLEAR_LO_BYTES != 0
+            jmp _tidy_clear_orient_lo_bytes ; tail call
+        .else
+            rts
+        .endif
 
 
 ;---------------------------------------------------------------------------------------
-; _tidy_norm_inplace - normalise the 8-bit signed-mag 3-vector at orient
-; offset tidy_base (0=nosev, 6=roofv) to unit length on the $60 scale.
+; _tidy_clear_orient_lo_bytes - clear all x/y/z low bytes in nosev, roofv,
+; and sidev for the active 18-byte orientation block.
+;---------------------------------------------------------------------------------------
+_tidy_clear_orient_lo_bytes:
+        ldy #16
+        lda #0
+_tcol_loop:
+        sta (cur_orient_ptr),y
+        dey
+        dey
+        bpl _tcol_loop
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_norm_inplace - normalise the 16-bit signed-mag 3-vector at orient
+; offset tidy_base (0=nosev, 6=roofv) to unit length on the $6000 scale.
 ;
-; UPSTREAM-EXACT: matches Elite's NORM at elite-source.asm. Operates on
-; hi bytes only. Lo bytes are zeroed by the final clear-loop in tidy_ship,
-; so the orient is a pure hi-byte orthonormal basis after each TIDY pass.
+; Length is estimated from the hi bytes with upstream Elite's SQUA/LL5 path,
+; but each component is rescaled as a full 16-bit value:
 ;
-;   |v|^2 = sum of |hi_i|^2          (16-bit unsigned)
-;   |v|   = elite_ll5(|v|^2)         (8-bit unsigned)
-;   for each axis: hi_axis = elite_tis2(hi_axis, |v|)
-;                                    (8-bit signed-mag, $60 = 1.0)
+;   component = component * 96 / length_hi
 ;
-; If |v| is zero (degenerate vector), bail without touching orient.
+; That preserves MVS4/MVS5's fractional low-byte rotation state instead of
+; snapping the orientation to an 8-bit basis every TIDY tick.
 ;---------------------------------------------------------------------------------------
 _tidy_norm_inplace:
         ; --- |v|^2 in (em_R em_Q) ---
@@ -1142,44 +1161,94 @@ _tidy_norm_inplace:
 
         lda em_Q
         beq _tnp_done                   ; degenerate, bail
+        sta tidy_divisor                ; 8-bit length estimate from hi bytes
 
-        ; --- Divide each hi byte by Q with $60 = 1.0 scaling ---
-        ldy tidy_base
-        iny                             ; x_hi
-        lda (cur_orient_ptr),y
-        jsr elite_tis2
-        ldy tidy_base
-        iny
-        sta (cur_orient_ptr),y
-
-        ldy tidy_base
-        iny
-        iny
-        iny                             ; y_hi
-        lda (cur_orient_ptr),y
-        jsr elite_tis2
-        ldy tidy_base
-        iny
-        iny
-        iny
-        sta (cur_orient_ptr),y
-
-        ldy tidy_base
-        iny
-        iny
-        iny
-        iny
-        iny                             ; z_hi
-        lda (cur_orient_ptr),y
-        jsr elite_tis2
-        ldy tidy_base
-        iny
-        iny
-        iny
-        iny
-        iny
-        sta (cur_orient_ptr),y
+        jsr _tidy_load_xyz
+        ldy #0
+        jsr _tidy_scale_component_by_q8
+        ldy #2
+        jsr _tidy_scale_component_by_q8
+        ldy #4
+        jsr _tidy_scale_component_by_q8
+        jsr _tidy_store_xyz
 _tnp_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_scale_component_by_q8 - scale tidy_x_lo/hi + Y by 96/tidy_divisor.
+; Y selects x/y/z in the contiguous tidy_x_lo scratch block (0/2/4).
+;---------------------------------------------------------------------------------------
+_tidy_scale_component_by_q8:
+        lda tidy_x_hi,y
+        and #$80
+        sta tidy_acc_sgn
+
+        lda tidy_x_lo,y
+        sta MULTINA
+        lda tidy_x_hi,y
+        and #$7F
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda #96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        ; Stage the product before feeding it to the divider. MEGA65's
+        ; multiplier is combinatorial: writing MULTINA below changes MULTOUT
+        ; immediately, so reading MULTOUT byte-by-byte while also writing
+        ; MULTINA would corrupt the numerator.
+        lda MULTOUT
+        sta tidy_q_lo
+        lda MULTOUT+1
+        sta tidy_q_hi
+        lda MULTOUT+2
+        sta tidy_t
+
+        lda tidy_q_lo
+        sta MULTINA
+        lda tidy_q_hi
+        sta MULTINA+1
+        lda tidy_t
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+
+        lda tidy_divisor
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_tscbq_wait:
+        bit DIVBUSY
+        bmi _tscbq_wait
+
+        lda DIVOUT+6
+        ora DIVOUT+7
+        bne _tscbq_clamp
+        lda DIVOUT+5
+        and #$80
+        bne _tscbq_clamp
+        lda DIVOUT+4
+        sta tidy_x_lo,y
+        lda DIVOUT+5
+        and #$7F
+        ora tidy_acc_sgn
+        sta tidy_x_hi,y
+        rts
+_tscbq_clamp:
+        lda #$FF
+        sta tidy_x_lo,y
+        lda #$7F
+        ora tidy_acc_sgn
+        sta tidy_x_hi,y
         rts
 
 
@@ -1209,14 +1278,25 @@ _tidy_scale_one_component:
         sta MULTINB+3
 
         ; MULTOUT[3:0] = |comp| * $6000 (24-bit value, fits in 32 with leading zeros).
-        ; Stage as numerator for divide.
+        ; Stage the product before writing MULTINA. MEGA65's multiplier is
+        ; combinatorial, so writing MULTINA byte-by-byte while still reading
+        ; MULTOUT would corrupt the later numerator bytes.
         lda MULTOUT
-        sta MULTINA
+        sta tidy_q_lo
         lda MULTOUT+1
-        sta MULTINA+1
+        sta tidy_q_hi
         lda MULTOUT+2
-        sta MULTINA+2
+        sta tidy_num_hi
         lda MULTOUT+3
+        sta tidy_t
+
+        lda tidy_q_lo
+        sta MULTINA
+        lda tidy_q_hi
+        sta MULTINA+1
+        lda tidy_num_hi
+        sta MULTINA+2
+        lda tidy_t
         sta MULTINA+3
 
         ; Divisor = |v| (16-bit)
@@ -1481,42 +1561,114 @@ _tps_check_y:
         sta tidy_perp_s_idx
 
 _tps_compute:
-        ; Term 1: tidy_acc = n[A] * r[A]  (signed)
+        ; Term 1: (em_S em_R) = n[A] * r[A]  (signed 8x8 -> 16)
         ldy tidy_perp_a_idx
-        jsr _tidy_load_a_from_orient    ; tidy_a = n[A]
-        lda tidy_perp_a_idx
-        clc
-        adc #6
-        tay
-        jsr _tidy_load_b_from_orient    ; tidy_b = r[A]
-        jsr _tidy_mul_a_b_to_acc        ; acc = n[A] * r[A]
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy tidy_perp_a_idx
+        jsr _tidy_load_r_hi_by_idx
+        jsr elite_mult1
+        sta em_S
+        lda em_P
+        sta em_R
 
-        ; Term 2: tidy_acc += n[B] * r[B]  (signed-mag add)
+        ; Term 2: (A X) = n[A]*r[A] + n[B]*r[B]
         ldy tidy_perp_b_idx
-        jsr _tidy_load_a_from_orient    ; tidy_a = n[B]
-        lda tidy_perp_b_idx
-        clc
-        adc #6
-        tay
-        jsr _tidy_load_b_from_orient    ; tidy_b = r[B]
-        jsr _tidy_madd_a_b_to_acc       ; acc += n[B] * r[B]
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy tidy_perp_b_idx
+        jsr _tidy_load_r_hi_by_idx
+        jsr elite_mad
+        stx em_P
 
-        ; Divide acc by n[S] -> 16-bit signed-mag in (tidy_v_lo/hi, tidy_acc_sgn)
-        ldy tidy_perp_s_idx
-        jsr _tidy_load_a_from_orient    ; tidy_a = n[S] (used as divisor)
-        jsr _tidy_acc_div_smag16        ; tidy_v = |acc / n[S]|; sign = acc_sgn ^ a_sgn
-
-        ; Negate (we want -sum / n[S])
-        lda tidy_acc_sgn
+        ; A = -(sum high), em_P = sum low.
         eor #$80
-        sta tidy_acc_sgn
+        sta tidy_t
+        ldy tidy_perp_s_idx
+        jsr _tidy_load_n_hi_by_idx
+        sta tidy_divisor
+        lda tidy_t
+        jsr _tidy_div_ap_by_divisor     ; A = -(sum) / n[S], signed-mag byte
+        sta tidy_t
 
-        ; Store result as new r[S] at orient[s_idx + 6]
+        ; Store result as new r[S]_hi at orient[7 + s_idx].
         lda tidy_perp_s_idx
         clc
-        adc #6
+        adc #7
         tay
-        jmp _tidy_store_v_to_orient_at_y         ; tail call
+        lda tidy_t
+        sta (cur_orient_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_load_n_hi_by_idx / _tidy_load_r_hi_by_idx - load one hi-byte component
+; selected by Y = 0/2/4. N lives at orient +1/+3/+5; R at +7/+9/+11.
+;---------------------------------------------------------------------------------------
+_tidy_load_n_hi_by_idx:
+        iny
+        lda (cur_orient_ptr),y
+        rts
+
+_tidy_load_r_hi_by_idx:
+        tya
+        clc
+        adc #7
+        tay
+        lda (cur_orient_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_div_ap_by_divisor - divide a signed-mag 16-bit numerator (A em_P)
+; by signed-mag tidy_divisor, returning an 8-bit signed-mag quotient in A.
+; This is the MEGA65 equivalent of Elite's DVIDT/TIS1 result shape.
+;---------------------------------------------------------------------------------------
+_tidy_div_ap_by_divisor:
+        sta tidy_num_hi
+        eor tidy_divisor
+        and #$80
+        sta tidy_acc_sgn
+
+        lda em_P
+        sta MULTINA
+        lda tidy_num_hi
+        and #$7F
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda tidy_divisor
+        and #$7F
+        beq _tdabd_zero
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_tdabd_wait:
+        bit DIVBUSY
+        bmi _tdabd_wait
+
+        lda DIVOUT+5
+        ora DIVOUT+6
+        ora DIVOUT+7
+        bne _tdabd_clamp
+        lda DIVOUT+4
+        and #$80
+        bne _tdabd_clamp
+        lda DIVOUT+4
+        beq _tdabd_zero                 ; canonical +0, no negative zero
+        ora tidy_acc_sgn
+        rts
+_tdabd_clamp:
+        lda #$7F
+        ora tidy_acc_sgn
+        rts
+_tdabd_zero:
+        lda #0
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -1874,75 +2026,97 @@ _tsa_done:
 
 
 ;---------------------------------------------------------------------------------------
-; _tidy_cross_to_sidev16 - sidev = roofv x nosev. Each component:
+; _tidy_cross_to_sidev_hi - sidev = roofv x nosev. Each component:
 ;
-;   sidev_x = (r.y * n.z - r.z * n.y) / $6000
-;   sidev_y = (r.z * n.x - r.x * n.z) / $6000
-;   sidev_z = (r.x * n.y - r.y * n.x) / $6000
+;   sidev_x = (r.y * n.z - r.z * n.y) / 96
+;   sidev_y = (r.z * n.x - r.x * n.z) / 96
+;   sidev_z = (r.x * n.y - r.y * n.x) / 96
 ;
-; All multiplications and the subtraction are done at 16-bit signed-mag
-; precision; the final divide by $6000 brings the result back to the
-; $6000 = 1.0 scale as a 16-bit signed-mag value.
+; This is the same hi-byte result shape as upstream TIDY/TIS1. Low bytes are
+; left zero by tidy_ship's final clear.
 ;
 ; Inputs:  cur_orient_ptr -> orient block (n at 0..5, r at 6..11)
-; Outputs: orient[12..17] = sidev (16-bit signed-mag, lo + hi+sign per component)
+; Outputs: orient[13], [15], [17] = sidev hi bytes
 ;---------------------------------------------------------------------------------------
-_tidy_cross_to_sidev16:
-        ; --- sidev.x = (r.y * n.z - r.z * n.y) / $6000 ---
-        ldy #8                          ; r.y
-        jsr _tidy_load_a_from_orient
+_tidy_cross_to_sidev_hi:
+        ; --- sidev.x = (r.y * n.z - r.z * n.y) / 96 ---
         ldy #4                          ; n.z
-        jsr _tidy_load_b_from_orient
-        jsr _tidy_mul_a_b_to_acc        ; acc = r.y * n.z
-        ldy #10                         ; r.z
-        jsr _tidy_load_a_from_orient
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #2                          ; r.y
+        jsr _tidy_load_r_hi_by_idx
+        jsr elite_mult1
+        sta em_S
+        lda em_P
+        sta em_R
         ldy #2                          ; n.y
-        jsr _tidy_load_b_from_orient
-        ; Negate sign of (r.z * n.y) so madd subtracts it.
-        ; _tidy_madd_a_b_to_acc uses sign(a) XOR sign(b), so flip a's sign.
-        lda tidy_a_sgn
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #4                          ; r.z
+        jsr _tidy_load_r_hi_by_idx
         eor #$80
-        sta tidy_a_sgn
-        jsr _tidy_madd_a_b_to_acc       ; acc = r.y*n.z - r.z*n.y (signed-mag)
-        jsr _tidy_acc_div_6000          ; tidy_v = |acc| / $6000
-        ldy #12                         ; sidev.x
-        jsr _tidy_store_v_to_orient_at_y
+        jsr elite_mad
+        stx em_P
+        sta tidy_t
+        lda #96
+        sta tidy_divisor
+        lda tidy_t
+        jsr _tidy_div_ap_by_divisor
+        ldy #13
+        sta (cur_orient_ptr),y
 
-        ; --- sidev.y = (r.z * n.x - r.x * n.z) / $6000 ---
-        ldy #10                         ; r.z
-        jsr _tidy_load_a_from_orient
+        ; --- sidev.y = (r.z * n.x - r.x * n.z) / 96 ---
         ldy #0                          ; n.x
-        jsr _tidy_load_b_from_orient
-        jsr _tidy_mul_a_b_to_acc
-        ldy #6                          ; r.x
-        jsr _tidy_load_a_from_orient
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #4                          ; r.z
+        jsr _tidy_load_r_hi_by_idx
+        jsr elite_mult1
+        sta em_S
+        lda em_P
+        sta em_R
         ldy #4                          ; n.z
-        jsr _tidy_load_b_from_orient
-        lda tidy_a_sgn
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #0                          ; r.x
+        jsr _tidy_load_r_hi_by_idx
         eor #$80
-        sta tidy_a_sgn
-        jsr _tidy_madd_a_b_to_acc
-        jsr _tidy_acc_div_6000
-        ldy #14                         ; sidev.y
-        jsr _tidy_store_v_to_orient_at_y
+        jsr elite_mad
+        stx em_P
+        sta tidy_t
+        lda #96
+        sta tidy_divisor
+        lda tidy_t
+        jsr _tidy_div_ap_by_divisor
+        ldy #15
+        sta (cur_orient_ptr),y
 
-        ; --- sidev.z = (r.x * n.y - r.y * n.x) / $6000 ---
-        ldy #6                          ; r.x
-        jsr _tidy_load_a_from_orient
+        ; --- sidev.z = (r.x * n.y - r.y * n.x) / 96 ---
         ldy #2                          ; n.y
-        jsr _tidy_load_b_from_orient
-        jsr _tidy_mul_a_b_to_acc
-        ldy #8                          ; r.y
-        jsr _tidy_load_a_from_orient
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #0                          ; r.x
+        jsr _tidy_load_r_hi_by_idx
+        jsr elite_mult1
+        sta em_S
+        lda em_P
+        sta em_R
         ldy #0                          ; n.x
-        jsr _tidy_load_b_from_orient
-        lda tidy_a_sgn
+        jsr _tidy_load_n_hi_by_idx
+        sta em_Q
+        ldy #2                          ; r.y
+        jsr _tidy_load_r_hi_by_idx
         eor #$80
-        sta tidy_a_sgn
-        jsr _tidy_madd_a_b_to_acc
-        jsr _tidy_acc_div_6000
-        ldy #16                         ; sidev.z
-        jmp _tidy_store_v_to_orient_at_y     ; tail call
+        jsr elite_mad
+        stx em_P
+        sta tidy_t
+        lda #96
+        sta tidy_divisor
+        lda tidy_t
+        jsr _tidy_div_ap_by_divisor
+        ldy #17
+        sta (cur_orient_ptr),y
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -2000,6 +2174,8 @@ tidy_dot_sgn:    .byte 0
 tidy_base:       .byte 0       ; orient offset of vector being normalised (0/6)
 tidy_iter:       .byte 0       ; loop iteration index
 tidy_t:          .byte 0       ; general scratch
+tidy_num_hi:     .byte 0       ; signed high byte for DVIDT-style divide
+tidy_divisor:    .byte 0       ; signed-mag divisor for DVIDT-style divide
 
 ; Stable-axis perp scratch: indices of the three axes during perp_roofv.
 ; A and B are the "small" axes (their roofv components stay unchanged);
@@ -2362,11 +2538,14 @@ mveit_advance_one:
         ; clears the orient lo bytes, so running it every frame would
         ; discard the fractional rotation precision MVS4/MVS5 was
         ; accumulating in those bytes between TIDY passes.
-        lda mcnt
-        eor mvad_slot
-        and #TIDY_MASK
-        bne _mvad_skip_tidy
-        jsr tidy_ship
+        ;
+        .if ENABLE_TIDY != 0
+            lda mcnt
+            eor mvad_slot
+            and #TIDY_MASK
+            bne _mvad_skip_tidy
+            jsr tidy_ship
+        .endif
 _mvad_skip_tidy:
 
         ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for

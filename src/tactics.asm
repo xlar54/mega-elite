@@ -123,11 +123,11 @@ tactics_update:
         sta sa_b_sgn
 
         jsr signed_add
-        ; A = magnitude, X = sign byte. If magnitude is zero, leave the
-        ; pitch counter alone so the ship doesn't pointlessly oscillate when
-        ; the player happens to lie on its roofv plane.
-        cmp #0
-        beq _tu_pitch_done
+        ; A = magnitude, X = sign byte. Match the original TACTICS threshold:
+        ; tiny errors should damp out instead of constantly reseeding the
+        ; pitch counter and trapping the ship in a visible banking loop.
+        cmp #TACTICS_RATE
+        bcc _tu_pitch_done
         txa
         and #$80
         ora #TACTICS_RATE                       ; INWK+30-shape: bit7=sgn, 0..6=mag
@@ -171,8 +171,8 @@ _tu_pitch_done:
         sta sa_b_sgn
 
         jsr signed_add
-        cmp #0
-        beq _tu_roll_done
+        cmp #TACTICS_RATE
+        bcc _tu_roll_done
         txa
         and #$80
         ora #TACTICS_RATE                       ; INWK+29-shape
