@@ -208,43 +208,20 @@ animate_cobra:
         lda #`CHAR_DATA_ALT
         sta bitmap_draw_bank
 
-        ; Spawn the target ship far ahead so the player has something to chase.
+        ; Spawn both cobras through respawn_ship for symmetric init: each
+        ; gets parked at COBRA_Z_MAX with the orient yawed by its
+        ; ship_init_yaw[X] entry. Then pull cobra B in to COBRA_B_INIT_Z
+        ; so it's visible off to the right from frame 1 instead of starting
+        ; as a far dot.
         ldx #0
-        jsr respawn_ship
+        jsr respawn_ship                ; cobra A
+        ldx #1
+        jsr respawn_ship                ; cobra B
 
-        ; Cobra B starts mid-distance so it's visible right away off to the
-        ; right while A is far. Uses the same throttle-driven physics as A.
-        lda #SPAWN_X_LO
-        sta cb_b_wx_lo
-        lda #SPAWN_X_HI
-        sta cb_b_wx_hi
-        lda #COBRA_B_X_SGN
-        sta cb_b_wx_sgn
-        lda #0
-        sta cb_b_wy_lo
-        sta cb_b_wy_hi
-        sta cb_b_wy_sgn
         lda #<COBRA_B_INIT_Z
         sta cb_b_zdist
         lda #>COBRA_B_INIT_Z
         sta cb_b_zdist+1
-
-        ; Seed each ship's orientation matrix once. After this MVEIT mutates
-        ; the orientation vectors in place every frame using the player's
-        ; alpha/beta deltas (and any per-ship rotation rates we add later).
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda #0                          ; A faces the player
-        jsr set_orientation_from_yaw
-
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda #32                         ; B starts at ~45deg yaw
-        jsr set_orientation_from_yaw
 
         ; Per-ship forward speed (Elite-equivalent INWK+27 range, ~0..40).
         ; Both cobras drift along their own nosev now that tactics_update_*
