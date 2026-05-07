@@ -183,21 +183,9 @@ _tu_roll_done:
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship pointer LUTs. Indexed by slot (0 = A, 1 = B). Adding a third
-; ship means adding a row to each table; the routine itself doesn't change.
-;---------------------------------------------------------------------------------------
-ship_orient_lo: .byte <cb_a_nosev,      <cb_b_nosev
-ship_orient_hi: .byte >cb_a_nosev,      >cb_b_nosev
-ship_pos_lo:    .byte <cb_a_wx_lo,      <cb_b_wx_lo
-ship_pos_hi:    .byte >cb_a_wx_lo,      >cb_b_wx_lo
-ship_self_lo:   .byte <cb_a_self_alpha, <cb_b_self_alpha
-ship_self_hi:   .byte >cb_a_self_alpha, >cb_b_self_alpha
-
-
-;---------------------------------------------------------------------------------------
-; Per-axis -ship_pos scratch. Shared across both invocations of tactics_update
-; per frame (caller for ship A overwrites them when calling for ship B); only
-; live for the duration of a single tactics_update call.
+; Per-axis -ship_pos scratch. Reused across every per-frame invocation of
+; tactics_update (each invocation overwrites it before any reads); only
+; live for the duration of a single call.
 ;---------------------------------------------------------------------------------------
 tac_vx_mag: .byte 0
 tac_vx_sgn: .byte 0

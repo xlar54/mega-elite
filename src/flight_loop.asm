@@ -52,10 +52,9 @@ orient_vec_ptr = $D6                    ; word
 cur_blueprint_ptr = $D8                 ; word
 
 ; ZP pointers to the active ship's position block and self-rotation byte
-; pair. Used by the unified tactics_update (and a future unified
-; mveit_advance) to address either cobra through a single routine instead
-; of one routine per ship. Note: $DA-$DB is INF (the K_PCT slot pointer)
-; declared in inwk.asm.
+; pair. Used by tactics_update, mveit_advance_one, and respawn_ship to
+; address any cobra through a single routine instead of one per ship.
+; Note: $DA-$DB is INF (the K_PCT slot pointer) declared in inwk.asm.
 cur_pos_ptr   = $DC                     ; word -- &ship.wx_lo (8-byte block)
 cur_self_ptr  = $DE                     ; word -- &ship.self_alpha (2-byte pair)
 
