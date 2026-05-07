@@ -1518,16 +1518,20 @@ _mrob_skip_b:
 ;         mveit_alpha_mag/sgn  -> self roll  (mix roofv with sidev)
 ;---------------------------------------------------------------------------------------
 mveit_rotate_self_block:
-        lda mveit_alpha_mag
-        ora mveit_alpha_sgn
-        sta mveit_alpha
-        lda mveit_beta_mag
-        ora mveit_beta_sgn
-        sta mveit_beta
-
         ; --- self pitch by beta: rotate (roofv, nosev) component pairs ---
-        lda mveit_beta
+        ; mvs5_dir must carry ONLY the sign bit (bit 7), NOT the full
+        ; mag|sgn byte. MVS5 step 2 does `ora em_T; eor mvs5_dir` to flip
+        ; the sign of the rotation term -- if mvs5_dir has any bit other
+        ; than bit 7 set, EOR clobbers magnitude bits in the term, producing
+        ; a corrupted rotation that visibly distorts the ship after a few
+        ; frames (TACTICS_RATE = 4 sets bit 2 in mvs5_dir, so every MVS5
+        ; step XORs bit 2 into the rotation magnitude). Upstream Elite's
+        ; MVEIT Part 8 explicitly extracts the sign with AND #128 before
+        ; calling MVS5 (see elite-source.asm RAT2 setup).
+        lda mveit_beta_mag
         beq _mrs_after_pitch
+        lda mveit_beta_sgn
+        and #$80
         sta mvs5_dir
         ; mvs5_x_ptr = roofv (cur_orient_ptr + 6)
         clc
@@ -1551,8 +1555,10 @@ mveit_rotate_self_block:
 
 _mrs_after_pitch:
         ; --- self roll by alpha: rotate (roofv, sidev) component pairs ---
-        lda mveit_alpha
+        lda mveit_alpha_mag
         beq _mrs_done
+        lda mveit_alpha_sgn
+        and #$80
         sta mvs5_dir
         ; mvs5_x_ptr = roofv (still pointing at it from above, but recompute
         ; in case _mrs_after_pitch was reached without setting it)
