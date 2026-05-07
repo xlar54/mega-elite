@@ -990,11 +990,7 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; Step 0: TIDY every 16 frames (matches in-game cadence). With the
-        ; full 16-bit-precision TIDY rewrite, NORM produces a result
-        ; consistent with the renderer's lo-byte fold, so TIDY's correction
-        ; is a tiny per-pass adjustment instead of the visible snap the
-        ; old hi-byte-only NORM produced.
+        ; Step 0: TIDY every 16 frames (matches in-game cadence).
         inc lcs_tick
         lda lcs_tick
         and #$0F

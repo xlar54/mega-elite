@@ -1179,24 +1179,29 @@ _tnp_div_wait:
         bit DIVBUSY
         bmi _tnp_div_wait
 
-        ; Quotient is 16-bit (since |comp| <= |v| typically; if |comp| > |v|
-        ; the input vector wasn't unit-bounded, which shouldn't happen in
-        ; practice). Take DIVOUT+0..+1 as the new magnitude.
-        ; Clamp to $7FFF if quotient overflows 15 bits.
-        lda DIVOUT+2
-        ora DIVOUT+3
+        ; INTEGER quotient is at DIVOUT+4..+7 (DIVOUT+0..+3 is the fractional
+        ; part). For unit-bounded inputs the integer quotient fits in 16-bit
+        ; at DIVOUT+4..+5; clamp if the upper bytes are nonzero (overflow)
+        ; or if bit 15 is set (would collide with the sign bit).
+        lda DIVOUT+6
+        ora DIVOUT+7
         bne _tnp_clamp
-        lda DIVOUT+1
+        lda DIVOUT+5
         and #$80
-        bne _tnp_clamp                  ; bit 15 set -> would collide with sign bit
-        lda DIVOUT+1                    ; new_hi (sign-clear)
-        bra _tnp_have_hi
+        bne _tnp_clamp
+        lda DIVOUT+5                    ; new_hi (sign-clear)
+        bra _tnp_have_hi_lo
 _tnp_clamp:
-        lda #$7F                        ; saturate magnitude
-_tnp_have_hi:
+        lda #$7F                        ; saturate hi -> $7F
+        sta tidy_t
+        lda #$FF                        ; saturate lo -> $FF
+        sta tidy_x_lo,y
+        bra _tnp_have_hi
+_tnp_have_hi_lo:
         sta tidy_t                      ; new_hi without sign
-        lda DIVOUT
+        lda DIVOUT+4
         sta tidy_x_lo,y                 ; new_lo
+_tnp_have_hi:
 
         ; Restore sign bit on hi byte.
         pla
@@ -1333,17 +1338,29 @@ _ts_div_wait:
         bit DIVBUSY
         bmi _ts_div_wait
 
-        ; y_new = (y + q) / 2. y is 16-bit, q is 16-bit (DIVOUT+0..+1).
-        ; Sum could carry into 17 bits, but for inputs near $6000^2 the
-        ; result is bounded; even for a 2x off case sum <= 2 * $C000 = $18000
-        ; which fits in 17 bits. We propagate the carry through the right
-        ; shift to keep the high bit.
+        ; y_new = (y + q) / 2. y is 16-bit, q is 16-bit (DIVOUT+4..+5 are the
+        ; integer quotient on MEGA65; +0..+3 are fractional bits). Sum could
+        ; carry into bit 16, propagate that through the shift.
+        ;
+        ; If q overflows 16-bit (DIVOUT+6 / +7 nonzero), clamp q to $FFFF
+        ; via a local copy so Newton's method stays bounded on huge inputs.
+        lda DIVOUT+4
+        sta tidy_q_lo
+        lda DIVOUT+5
+        sta tidy_q_hi
+        lda DIVOUT+6
+        ora DIVOUT+7
+        beq _ts_q_ok
+        lda #$FF
+        sta tidy_q_lo
+        sta tidy_q_hi
+_ts_q_ok:
         clc
         lda tidy_v_lo
-        adc DIVOUT
+        adc tidy_q_lo
         sta tidy_v_lo
         lda tidy_v_hi
-        adc DIVOUT+1
+        adc tidy_q_hi
         ; A = sum_hi, C = carry-out into bit 16
         ror                             ; bit 16 (C) -> bit 7 of A; bit 0 of A -> C
         sta tidy_v_hi
@@ -1687,16 +1704,18 @@ _tad_wait:
         bit DIVBUSY
         bmi _tad_wait
 
-        ; Take DIVOUT+0..+1 as 16-bit quotient. Clamp if higher bytes nonzero.
-        lda DIVOUT+2
-        ora DIVOUT+3
+        ; Integer quotient is at DIVOUT+4..+7 (MEGA65 puts fraction at +0..+3).
+        ; Clamp to $7FFF if the upper bytes are nonzero or bit 15 of the
+        ; 16-bit quotient is set (would collide with the sign bit).
+        lda DIVOUT+6
+        ora DIVOUT+7
         bne _tad_clamp
-        lda DIVOUT+1
+        lda DIVOUT+5
         and #$80
-        bne _tad_clamp                  ; would set sign bit
-        lda DIVOUT
+        bne _tad_clamp
+        lda DIVOUT+4
         sta tidy_v_lo
-        lda DIVOUT+1
+        lda DIVOUT+5
         sta tidy_v_hi
         rts
 _tad_clamp:
@@ -1883,6 +1902,11 @@ tidy_acc_sgn:    .byte 0
 ; 16-bit unsigned magnitude (sqrt result, also used for divide quotient).
 tidy_v_lo:       .byte 0
 tidy_v_hi:       .byte 0
+
+; 16-bit quotient buffer for Newton's iteration (so we can clamp on overflow
+; before adding to the running estimate).
+tidy_q_lo:       .byte 0
+tidy_q_hi:       .byte 0
 
 ; 16-bit signed-mag dot product on $6000 scale (Gram-Schmidt scratch).
 tidy_dot_lo:     .byte 0
