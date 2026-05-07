@@ -1883,24 +1883,31 @@ _mvad_orient:
         ; bits 0..6 = magnitude) at offsets 0/1 in the ship's self block.
         ; Now that mveit_rotate_self_block is fixed-step MVS5, the magnitude
         ; bits behave exactly like upstream INWK+29/+30: a frame-count for
-        ; how long this rotation continues. Apply the upstream Part 8
-        ; decrement here -- magnitude shrinks by 1 each frame unless it is
-        ; the no-damping marker $7F (then C is set by the CMP and SBC #0
-        ; leaves the value unchanged). Sign is preserved.
+        ; how long this rotation continues.
+        ;
+        ; Order matches upstream MVEIT Part 8: cache the PRE-damp byte
+        ; (that's what gates "rotate this frame"), then decrement (mag-1
+        ; unless mag == $7F, the no-damping marker), write back to the
+        ; slot, and feed the PRE-damp byte to mveit_rotate_self_block. The
+        ; damp is a side effect for the NEXT frame; it must not influence
+        ; this frame's decision (otherwise a counter of 1 would damp to 0
+        ; and skip its final rotation -- losing one MVS5 step per
+        ; tactics_update window).
         ldy #0
         lda (cur_self_ptr),y
-        jsr _mvad_damp_counter
-        sta mvad_alpha_byte
+        sta mvad_alpha_byte             ; PRE-damp alpha
+        jsr _mvad_damp_counter          ; A = damped alpha
         ldy #0
-        sta (cur_self_ptr),y
+        sta (cur_self_ptr),y            ; write damped back for next frame
 
         ldy #1
         lda (cur_self_ptr),y
+        sta mvad_beta_byte              ; PRE-damp beta
         jsr _mvad_damp_counter
-        sta mvad_beta_byte
         ldy #1
         sta (cur_self_ptr),y
 
+        ; Use the PRE-damp values to gate this frame's rotation.
         lda mvad_alpha_byte
         ora mvad_beta_byte
         and #$7F
