@@ -227,20 +227,31 @@ act_table:
 ; areas of responsibility so a screen change (combat -> map -> hyperspace ->
 ; trading -> docking) only touches the modules it actually owns.
 ;
+; Per-ship engine work (tactics, mveit, respawn, render, scanner) is
+; routed through the upstream-Elite-shaped slot model: every routine
+; takes a slot index in X and reads the ship's state through the per-ship
+; pointer LUTs in ships.asm. Adding ships is just adding LUT rows and
+; populating more slots; no algorithm changes.
+;
 ;   elite_math   - HW multiplier/divider wrappers + the FMLTU / DVID
 ;                  routines lifted from upstream Elite.
+;   inwk         - INWK / K% / FRIN scratch + ZINF / GINF / NIOS load+store
+;                  (the upstream Elite ship-workspace primitives, not yet
+;                  the source of truth for state -- see ships.asm).
 ;   physics      - sign-magnitude rotation primitives, MVEIT, TIDY,
-;                  per-ship velocity integration, compute_zdist.
+;                  per-ship velocity integration, compute_zdist; staggered
+;                  TIDY via mcnt EOR slot. mveit_advance_one is the
+;                  per-ship kernel; mveit_advance is its dispatcher.
 ;   render       - 3D wireframe pipeline: orientation, vertex rotation,
 ;                  near-plane projection, face culling, edge clipping,
-;                  blueprint .binary slices.
-;   ships        - per-ship persistent state (positions, orient, speed,
-;                  self-rotation rates, blueprint pointer, scan cache)
-;                  plus respawn_ship (one routine for any slot).
+;                  blueprint .binary slices, render_one_ship.
+;   ships        - per-ship persistent state + the per-slot LUTs
+;                  (ship_orient/pos/self/speed/blueprint/cam_dest/scan)
+;                  + respawn_ship.
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
-;                  explosion, gauges, scanner, compass) + the double-buffer
-;                  infra (cockpit_double_buffer_setup, cockpit_flip_buffers,
-;                  cockpit_retarget_view).
+;                  explosion, gauges, scanner, compass); scanner_update
+;                  iterates the slot list via _su_undraw_one /
+;                  _su_redraw_one helpers.
 ;   flight_loop  - animate_cobra (the per-frame in-cockpit loop) and
 ;                  load_commander_screen (the title/attract loop).
 ;   tactics      - per-ship "turn toward player" AI (tactics_update,
