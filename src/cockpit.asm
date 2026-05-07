@@ -1807,7 +1807,7 @@ _su_redraw_crosshair:
         lda cb_a_cam_z_hi
         sta sc_z_hi
         lda cb_a_cam_z_sgn
-        bmi _su_a_save_invisible        ; behind camera -> off radar
+        sta sc_z_sgn                    ; signed z places dot in upper or lower half
         jsr scanner_compute_dot_pos
         lda sc_visible
         beq _su_a_save_invisible
@@ -1839,7 +1839,7 @@ _su_b:
         lda cb_b_cam_z_hi
         sta sc_z_hi
         lda cb_b_cam_z_sgn
-        bmi _su_b_save_invisible
+        sta sc_z_sgn
         jsr scanner_compute_dot_pos
         lda sc_visible
         beq _su_b_save_invisible
@@ -1866,11 +1866,17 @@ _su_done:
 
 
 ;---------------------------------------------------------------------------------------
-; scanner_compute_dot_pos - given a ship's high-byte world position (sc_x_hi,
-; sc_x_sgn, sc_y_hi, sc_y_sgn, sc_z_hi), produce screen coordinates for the
-; radar dot and stick base. Sets sc_visible = 1 if the ship fits inside the
-; scanner range, else 0. Z is treated as always positive (our position update
-; respawns ships that cross to negative z, so off-screen-behind never happens).
+; scanner_compute_dot_pos - given a ship's high-byte camera-frame position
+; (sc_x_hi/sgn, sc_y_hi/sgn, sc_z_hi/sgn), produce screen coordinates for
+; the radar dot and stick base. Sets sc_visible = 1 if the ship fits in
+; the scanner's range, else 0.
+;
+; Z is signed: positive (in front) places the dot above SCAN_Y_CENTER,
+; negative (behind) places it below. Matches upstream Elite's SCAN, which
+; positions a behind-camera ship on the lower half of the radar rather
+; than rejecting it. Without this, ships that mveit_advance_one's pitch
+; rotation moves through the camera plane vanish from the radar instead
+; of wrapping around to behind.
 ;---------------------------------------------------------------------------------------
 scanner_compute_dot_pos:
         ; Reject if any |hi| has bit 6 or 7 set (>= 64).
@@ -1898,14 +1904,24 @@ _scdp_x_neg:
 _scdp_x_set:
         sta sc_dot_x
 
-        ; base_y = SCAN_Y_CENTER - z_hi/4 (z_hi is unsigned in [0,63])
+        ; base_y = SCAN_Y_CENTER -/+ z_hi/4 depending on z_sgn.
+        ;   positive z (in front of camera) -> dot toward top of radar
+        ;   negative z (behind camera)      -> dot toward bottom of radar
         lda sc_z_hi
         lsr
         lsr
         sta cb_tmp
+        bit sc_z_sgn
+        bmi _scdp_z_behind
         sec
         lda #SCAN_Y_CENTER
         sbc cb_tmp
+        bra _scdp_z_set
+_scdp_z_behind:
+        clc
+        lda #SCAN_Y_CENTER
+        adc cb_tmp
+_scdp_z_set:
         sta sc_base_y
 
         ; stick_h_mag = |y_hi|/2; sign is FLIPPED from sc_y_sgn (so positive
@@ -2015,6 +2031,7 @@ sc_x_sgn:   .byte 0
 sc_y_hi:    .byte 0
 sc_y_sgn:   .byte 0
 sc_z_hi:    .byte 0
+sc_z_sgn:   .byte 0
 sc_dot_x:   .byte 0
 sc_dot_y:   .byte 0
 sc_base_y:  .byte 0
