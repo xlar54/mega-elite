@@ -29,6 +29,8 @@ em_Q            = $92           ; multiplicand / divisor
 em_R            = $93           ; sign-bearing high byte of (A P+1 P) on entry to MULT3
 em_T            = $94           ; scratch (sign holder for arctan, etc.)
 em_S            = $95           ; scratch dividend low byte for elite_ll5 sqrt
+em_T1           = $96           ; scratch -- elite_add saves the original A here
+em_U            = $97           ; scratch -- elite_add stores |S| / intermediate negation
 em_K            = $A0           ; em_K, em_K+1, em_K+2, em_K+3 -- 32-bit signed result
 em_x            = $A4           ; MAS3 inputs (x_hi, y_hi, z_hi)
 em_y            = $A5
@@ -438,4 +440,77 @@ _ll5_shift:
 
         dec em_T
         bne _ll5_loop
+        rts
+
+
+;=======================================================================================
+; elite_add - Add two 16-bit sign-magnitude numbers.
+;
+;   (A X) = (A em_P) + (em_S em_R)
+;
+; Sign-magnitude format: bit 7 of the high byte is the sign, bits 0..6 of
+; the high byte plus the low byte form a 15-bit magnitude. Direct port of
+; upstream Elite's ADD subroutine -- the canonical primitive used by MVS5
+; (orient pair rotation), MAD, TAS3, and any other place that combines
+; signed 16-bit values.
+;
+; Inputs:  A     = first operand high byte (sign in bit 7, mag bits 0..6)
+;          em_P  = first operand low  byte (mag bits 0..7)
+;          em_S  = second operand high byte
+;          em_R  = second operand low  byte
+;
+; Outputs: A     = result high byte (sign + mag)
+;          X     = result low  byte
+;
+; Clobbers: em_T (sign of first arg), em_T1 (saved first arg high byte),
+;           em_U (working scratch when signs differ).
+;=======================================================================================
+elite_add:
+        sta em_T1                       ; stash A
+        and #$80
+        sta em_T                        ; T = sign of first arg
+
+        eor em_S
+        bmi _add_diff_signs             ; signs differ -> subtract magnitudes
+
+        ; Same signs: add magnitudes, keep sign.
+        lda em_R
+        clc
+        adc em_P
+        tax                             ; X = lo result
+        lda em_S
+        adc em_T1                       ; A = hi + S + carry
+        ora em_T                        ; restore sign (matches both args)
+        rts
+
+_add_diff_signs:
+        lda em_S
+        and #$7F
+        sta em_U                        ; U = |S|
+
+        lda em_P
+        sec
+        sbc em_R
+        tax                             ; X = P - R   (low bytes)
+
+        lda em_T1
+        and #$7F
+        sbc em_U                        ; A = |first| - |second|
+
+        bcs _add_keep_sign              ; |first| >= |second| -> sign matches first
+
+        ; Underflow: |first| < |second|. Negate (A X) and flip the sign so
+        ; the result carries the larger argument's sign (i.e. opposite of
+        ; em_T -- which is the sign of em_S).
+        sta em_U
+        txa
+        eor #$FF
+        adc #1                          ; C clear from BCC above; +1 = two's complement
+        tax
+        lda #0
+        sbc em_U
+        ora #$80                        ; bit 7 set -> EOR below flips it back to !T
+
+_add_keep_sign:
+        eor em_T                        ; restore (or invert, in the underflow path)
         rts
