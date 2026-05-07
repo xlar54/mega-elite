@@ -70,6 +70,13 @@ mvs5_y_ptr    = $E2                     ; word -- &second orient vector base
 ; rotates the vector through mveit_alpha and mveit_beta in place.
 mvs4_ptr      = $E4                     ; word -- &orient vector base
 
+; ZP pointer used by render_one_ship to dereference the per-ship blueprint
+; pointer LUT entry: ship_blueprint_lo/hi gives the ADDRESS of the
+; cb_*_blueprint_ptr storage variable, which itself contains the actual
+; blueprint header address. Two levels of indirection -> need ZP for the
+; indirect-Y dereference.
+ros_bp_ptr    = $E6                     ; word -- &cb_*_blueprint_ptr
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5

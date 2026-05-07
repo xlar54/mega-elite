@@ -1849,11 +1849,25 @@ _ros_pos_copy:
         lda target_cz_world_sgn
         sta (cur_self_ptr),y
 
-        ; Set the active blueprint for draw_cobra_at.
+        ; Set the active blueprint for draw_cobra_at. ship_blueprint_lo/hi
+        ; are LUT entries holding the ADDRESS of the per-ship blueprint
+        ; pointer-storage variable (cb_*_blueprint_ptr), so we need TWO
+        ; levels of indirection: load the LUT entry into a zp pointer,
+        ; then dereference to get the actual blueprint address. Without
+        ; this dereference, cur_blueprint_ptr ends up pointing at the
+        ; pointer-storage byte and setup_blueprint_state's "header" reads
+        ; garbage -- producing wildly wrong vertex/edge/face counts and
+        ; the wireframe spaghetti the user was seeing.
         ldx ros_slot
         lda ship_blueprint_lo,x
-        sta cur_blueprint_ptr
+        sta ros_bp_ptr
         lda ship_blueprint_hi,x
+        sta ros_bp_ptr+1
+        ldy #0
+        lda (ros_bp_ptr),y
+        sta cur_blueprint_ptr
+        iny
+        lda (ros_bp_ptr),y
         sta cur_blueprint_ptr+1
 
         ; Slot 0 (cobra A) renders the death-flash particle ring instead of
