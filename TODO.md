@@ -8,166 +8,344 @@ Last updated: 2026-05-07
 
 ## Current Baseline
 
-- [x] Native MEGA65 build boots to title and cockpit.
+- [x] Native MEGA65 build boots through the title attract loop straight into a
+      flight cockpit (Lave is implicit; no docked screen yet).
 - [x] Title Cobra renders and tumbles smoothly.
-- [x] In-game ships render, move, rotate, and survive full TIDY cleanup.
-- [x] Core live ship state for the first two ships lives in Elite-shaped K%
-      slots (`K_PCT[0]`, `K_PCT[1]`).
-- [x] Position/orientation/speed/self-rotation routines are mostly slot-driven
-      through LUTs rather than duplicated A/B routines.
-- [x] Demo ships spawn through a shared active-slot lifecycle (`spawn_ship`,
-      `respawn_ship`, `despawn_ship`) instead of hand-poking `FRIN+0/1`.
-- [x] Starfield, cockpit, scanner frame, roll/dive-climb bars, lasers, basic
-      fire hit test, and simple target death/respawn are working.
+- [x] In-game ships render, move, rotate, and survive full TIDY orientation
+      cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
+      `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
+- [x] Core live ship state lives in Elite-shaped K% slots (`K_PCT[0..1]`);
+      `cb_a_*` / `cb_b_*` are aliases at INWK offsets, including the metadata
+      tail (expl/ai/energy/newb).
+- [x] Demo ships spawn through `spawn_ship` / `respawn_ship` / `despawn_ship`
+      / `find_free_ship_slot` with `ship_type_*` defaults instead of hand-poking
+      `FRIN+0/1`. `tactics_update`, `mveit_advance`, scanner, and renderer all
+      walk FRIN.
+- [x] Starfield, cockpit chrome, scanner background, roll/dive-climb bars,
+      crosshair, lasers, slot-aware laser hit selection, per-slot energy/HP
+      damage, per-slot expanding-particle death flash, scanner-range respawn
+      (ships pass through `z=0` to the rear half before respawning).
+- [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
+      RUN/STOP exit. Matrix scan in `_ac_loop` ([flight_loop.asm:268](src/flight_loop.asm#L268)).
 
-## High-Priority Next Steps
+## Path To A Minimum Playable Elite
 
-- [ ] Playtest after every architecture step:
-      title screen, launch to game, controls, stars, two ships, scanner,
-      firing, death flash, respawn.
-- [x] Move remaining per-ship metadata into K% / INWK fields:
-      energy/HP (`INWK+35`), AI/aggression (`INWK+32`), flags (`INWK+31`,
-      `INWK+36`), and per-slot death/explosion state.
-- [x] Remove single-target globals where they block multiple ships:
-      laser hit testing now chooses the nearest active hit slot, damage uses
-      per-slot energy, and each slot renders/freezes/ticks its own explosion.
-      `cb_hp` and `cb_death_flash` remain legacy slot-0 aliases for older
-      setup/title call sites.
-- [x] Replace two hard-coded active ships with a real active-slot lifecycle:
-      current LUT-backed slots use `spawn_ship`, `respawn_ship`, and
-      `despawn_ship`; `find_free_ship_slot` is in place for the next spawn
-      pipeline.
-- [x] Convert rendering order to iterate FRIN when visual ordering is ready.
-      Render now walks active slots like tactics, MVEIT, and scanner.
-- [ ] Add a small debug/status mode for slot state:
-      slot id, type, z, energy, alpha/beta, and flags.
+The manual's player loop is **boot → status page (docked at Lave) → trade /
+buy equipment / chart → launch → flight + combat → dock → repeat**. Right now
+the cockpit is wired but there is no docked half. Land that first; everything
+else hangs off it. Suggested order:
 
-## Original Elite Fidelity
+1. **Game state machine** -- introduce `game_state` (DOCKED, LAUNCHING,
+   FLYING, HYPERSPACE, GAME_OVER, BRIEFING) and route `animate_cobra` /
+   `load_commander_screen` through it. Most "docked" screens just swap which
+   render+input handler runs each frame.
+2. **Status page (key 8)** -- system, hyperspace target, condition, fuel,
+   cash, legal status, rating, equipment list. Docked default screen.
+3. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk so
+   `TT102` / `TT16` chart code can plot ~256 stars per galaxy, with
+   government / economy / tech level / population / productivity / radius
+   per system. Lave is `seed[16]` in galaxy 0.
+4. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`, `>`,
+   joystick), `O` recalls cursor, `D` shows distance to cursor, range circle.
+5. **System data (key 6)** -- distance, economy, government, tech level,
+   population species + count, gross productivity, average radius. Source from
+   the seeded system row.
+6. **Hyperspace jump (H)** -- consume `(distance / 10) ly` fuel, validate
+   range, swap current/hyperspace systems, witch-space transition graphic,
+   re-seed bubble at the edge of safety. `CTRL-H` for galactic hyperdrive.
+7. **Bubble encounter generation** -- replace the two-ship demo. On entry
+   spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
+   (police), pirates around feudal/anarchy, occasional Thargoid. Use NEWB
+   flags (trader/pirate/docking/innocent/police) for behaviour.
+8. **Docking** -- detect collision/proximity with the Coriolis station
+   entry plane, require correct roll alignment (tunnel horizontal), set
+   `game_state = DOCKED`, run station break-pattern animation.
+9. **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities per
+   manual at p.39 (Food..Alien Items). Use upstream's GVL/TT151/TT213 price
+   formulas seeded by system + government + economy. Cargo bay 20 TC default,
+   35 with extension. Slaves/Narcotics/Firearms flagged illegal.
+10. **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
+    Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy bomb
+    $900, Extra energy $1500, Docking computer $1500, Galactic hyperdrive
+    $5000, Mining $800, Military $6000, Large cargo bay $400, Missiles $30
+    each, Fuel always (limit 7 ly).
+11. **Save / load commander (key @)** -- menu: Load, Save, Change to
+    Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file via
+    MEGA65 DOS or disk image direct sectors).
+12. **Death and new commander** -- when the player's energy banks empty,
+    show DEATH screen, restart at Lave docked (Clean / Harmless / 100 CR /
+    7 ly fuel) -- or default commander, or load saved.
 
-- [ ] Keep the camera-relative universe model unless deliberately changing it.
-      Player roll/pitch should rotate other ships and stars in the opposite
-      screen direction because the camera frame is moving.
-- [ ] Keep the INWK / K% / FRIN mental model:
-      one 37-byte workspace shape, many K% slots, active slots listed in FRIN.
-- [ ] Decide whether to eventually run routines through literal
-      `load_inwk_from_slot` / `store_inwk_to_slot`, or keep direct K% pointers.
-      Direct K% pointers are faster and currently working; literal INWK copy is
-      closer to upstream source structure.
-- [ ] Document every intentional upstream deviation:
-      +z forward convention, MEGA65 hardware multiply/divide, FCM drawing,
-      double-buffer/page model, and any timing changes from 1 MHz to 40 MHz.
-- [ ] Avoid reintroducing the TIDY bug:
-      the renderer consumes orientation low bytes, so any TIDY rewrite must
-      preserve or consistently rebuild lo+hi precision.
+## Per-Screen Checklists (Docked)
 
-## Ship And AI Work
+Each docked screen takes the same chrome footer; the cockpit viewport area
+changes. Manual references in parentheses.
 
-- [ ] Add ship type table:
-      FRIN entry should imply blueprint, max energy, bounty, speed, aggression,
-      missile count, and behaviour flags.
-- [ ] Port or recreate original NEWB / AI flag handling.
-- [ ] Expand tactics beyond "turn toward player":
-      attack, flee, evade, police, trader, pirate, innocent, missile, station,
-      asteroid, cargo, escape pod.
-- [ ] Add proper per-ship laser firing and hit detection against the player.
-- [ ] Add per-ship explosion lifecycle and debris/cargo spawning.
-- [ ] Add collision and near-miss behaviour.
-- [ ] Add ship spawning by system government/economy/danger level.
-- [ ] Add station, planet, sun, asteroids, cargo canisters, missiles,
-      escape pods, and police Vipers.
+### Status (key 8) -- p.8
 
-## Flight And Physics
+- [ ] Header: `COMMANDER <name>` (default JAMESON).
+- [ ] Present System, Hyperspace System, Condition (DOCKED / GREEN /
+      YELLOW / RED).
+- [ ] Fuel (Light Years), Cash (CR), Legal Status (CLEAN / OFFENDER /
+      FUGITIVE), Rating (HARMLESS .. ELITE).
+- [ ] Equipment list -- only items the commander owns.
+- [ ] Combat condition while flying must update the status header.
 
-- [ ] Continue comparing MVEIT, TACTICS, TIDY, scanner, and projection paths
-      against upstream source when adding features.
-- [ ] Verify roll/pitch signs in all four views:
-      front, rear, left, right.
-- [ ] Verify object movement stays consistent with starfield movement.
-- [ ] Tune ship and player speed scales only after the slot model stabilises.
-- [ ] Add acceleration field support (`INWK+28`) if needed for upstream tactics.
-- [ ] Add in-system jump (`J`) and mass-lock behaviour.
-- [ ] Add hyperspace and galactic hyperspace travel.
-- [ ] Add docking approach and station rotation logic.
+### Galactic Chart (key 4) -- p.14
 
-## Rendering And Visuals
+- [ ] Plot ~256 stars per galaxy at `(x, y)` from system seed.
+- [ ] Render player position (large cross) and reachable circle (fuel range).
+- [ ] Cursor (small cross) movable with arrow keys / joystick.
+- [ ] `6` shows planet data card for cursor's nearest system.
+- [ ] `O` recalls cursor to player position.
+- [ ] `4` toggles back from data card.
 
-- [ ] Render all ship blueprints correctly from `SHIPS.bin`, not just the
-      currently tested Cobra/Sidewinder paths.
-- [ ] Add view clipping that behaves like original Elite:
-      ships should leave the viewport naturally, not pop early.
-- [ ] Add distance-based detail/visibility rules from the original.
-- [ ] Add explosion rings and fragments.
-- [ ] Add missiles/laser visuals for all views.
-- [ ] Add planet, sun, station, and docking tunnel visuals.
-- [ ] Review palette and cockpit colors against the C64 reference.
-- [ ] Keep title screen text, cockpit border, radar, compass, and bars aligned
-      with the reference screenshots.
+### Local Chart (key 5) -- p.15
 
-## Cockpit, Scanner, And Instruments
+- [ ] High-power view of systems within current fuel range.
+- [ ] Same cursor model + `D` distance + `6` data shortcut.
 
-- [ ] Make scanner blips per-slot and source them from live K% state.
-- [ ] Add altitude, cabin temperature, laser temperature, fuel, shields,
-      energy banks, missile status, ECM, compass, and legal/status indicators.
-- [ ] Add player damage model:
-      shields, energy banks, equipment damage, death.
-- [ ] Add target lock / missile lock UI.
-- [ ] Add station/planet compass behaviour.
-- [ ] Add pause/options display and controls.
+### System Data (key 6) -- p.14
 
-## Combat And Equipment
+- [ ] Distance, Economy, Government, Tech Level, Population (count + species),
+      Gross Productivity, Average Radius.
+- [ ] Description string built from system seed (manual mentions the
+      "Black Fat Felines" style flavour text).
 
-- [ ] Implement equipment inventory:
-      lasers by view, missiles, ECM, fuel scoops, escape capsule, energy bomb,
-      extra energy unit, docking computer, large cargo bay, galactic hyperdrive,
-      mining lasers, military lasers.
-- [ ] Add laser heat and cooldown by weapon type.
-- [ ] Add missile arming, targeting, firing, tracking, ECM countermeasures.
-- [ ] Add bounty, kill count, rating, and legal-status changes.
-- [ ] Add cargo scooping and mining.
-- [ ] Add escape capsule behaviour.
+### Market Prices (key 7) -- p.39
 
-## Trading, Galaxy, And Screens
+- [ ] Table: Product / Unit / Unit Price / Quantity For Sale.
+- [ ] 17 rows in the manual order (Food .. Alien Items).
+- [ ] Prices guaranteed while on the screen (cache when entering).
+- [ ] Highlight illegal items (Slaves, Narcotics, Firearms).
 
-- [ ] Port galaxy seed generation and system data.
-- [ ] Port market generation, prices, cargo units, and inventory.
-- [ ] Add commander status, inventory, market, equip, buy/sell screens.
-- [ ] Add local and galactic charts with cursor controls.
-- [ ] Add distance, find planet, hyperspace target selection.
-- [ ] Add save/load commander using MEGA65-friendly storage.
-- [ ] Add mission state hooks for later special missions.
+### Inventory (key 9) -- p.40
+
+- [ ] Fuel, Cash, current cargo with quantities.
+- [ ] Show only non-zero rows.
+
+### Buy Mode (key 1) -- p.41
+
+- [ ] Walk the 17 items; for each, prompt "Quantity Of <name>/t".
+- [ ] RETURN = skip; numeric = buy that many tonnes.
+- [ ] Enforce 20 TC (35 with cargo bay extension), per-item availability,
+      and credit balance.
+- [ ] Selling illegal goods at most stations triggers OFFENDER status (port
+      `MJ` from upstream when implementing).
+
+### Sell Mode (key 2) -- p.40
+
+- [ ] Walk owned cargo as Y/N prompts (manual says simple Y/N; "advanced
+      selling systems permit precise amounts").
+- [ ] Add credits at current price; clear cargo slot on sell-all.
+
+### Equipment Shop (key 3) -- p.32
+
+- [ ] Price list filtered by current system tech level (manual lists
+      threshold per item).
+- [ ] Refund pulse laser when buying a beam laser (manual rule, p.31).
+- [ ] Track per-view laser type (front/rear/left/right). Crosshair only
+      appears in views that have a laser.
+
+### Save / Load Menu (key @) -- p.62
+
+- [ ] Five options exactly as the manual: Load New Commander, Save
+      Commander `<name>`, Change to Tape/Disk, Default JAMESON, Exit.
+- [ ] Filename prompt for load and save.
+- [ ] "Are you sure?" confirm on Default.
+- [ ] MEGA65 storage: D81 file or direct sector access via MEGA65 DOS.
+
+## Flight Loop Gaps (Per Manual p.23 Key Functions)
+
+- [x] SPACE / `?` accelerate / decelerate.
+- [x] `<` / `>` roll.
+- [x] `X` / `S` pitch (X climb, S dive). _Verify S is wired -- only X is in the
+      current matrix scan._
+- [ ] `f1` Launch (only meaningful from DOCKED state).
+- [ ] `f1` / `f3` / `f5` / `f7` Front / Rear / Left / Right view (during
+      flight). `cockpit_retarget_view` and `cb_current_view` exist but the
+      key handler is not wired.
+- [ ] `H` Hyperspace.
+- [ ] `CTRL-H` Galactic hyperdrive.
+- [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
+      planet / sun (manual: alarm sound when blocked).
+- [ ] `C` Docking computer ON (auto-fly to station entry).
+- [ ] `P` Docking computer OFF.
+- [ ] `A` Fire laser. _Currently fires automatically? Verify the player
+      controls firing, not the AI demo._
+- [ ] `T` Target missile (highlight square turns yellow, beep on lock when
+      enemy enters cross-hairs, square turns red).
+- [ ] `M` Fire missile.
+- [ ] `U` Unarm missile.
+- [ ] `E` ECM (clears missiles in vicinity, costs energy).
+- [ ] `TAB` Energy bomb (one-shot consumable).
+- [ ] `← (left arrow)` Eject escape capsule.
+- [ ] Status / chart / market / inventory / buy / sell / equip keys
+      `1`..`9` are docked-only -- block them while flying.
+
+## Combat / Equipment Behaviour
+
+- [ ] Per-view laser slots (front, rear, left, right) with type per slot
+      (none / pulse / beam / mining / military). Crosshair shows only when
+      that view has a laser. Heat per slot, cool-down on overheat.
+- [ ] Missile state machine: count (0..4), targetted (yellow), locked (red),
+      flight, ECM-destroy, hit / miss outcomes. Manual p.32.
+- [ ] Bounty payment on confirmed pirate / Thargoid / asteroid kill;
+      legal status transitions CLEAN → OFFENDER → FUGITIVE.
+- [ ] Police Vipers spawn when legal status is OFFENDER+.
+- [ ] Shields (fore + aft) -- regenerate from energy banks; energy banks
+      regenerate from radiation absorption when not firing.
+- [ ] "ENERGY LOW" message when 4th bank tapped.
+- [ ] Hull damage past depleted shield destroys cargo / fittings.
+- [ ] Extra Energy Unit doubles regen rate.
+- [ ] ECM consumes energy, clears nearby missiles (yours and theirs).
+- [ ] Escape capsule -- preserves cash, loses cargo, refunds equipment as
+      a fresh Cobra; clears legal status (manual p.35 quirk).
+- [ ] Energy bomb -- destroy all small ships / asteroids / missiles in
+      range (one-shot).
+- [ ] Fuel scoops -- skim sun for free fuel; pick up cargo canisters and
+      Thargon wrecks. Manual p.34, p.36.
+- [ ] Cargo bay extension -- 20 TC -> 35 TC.
+- [ ] Docking computer -- auto-fly into station tunnel.
+
+## Ship Roster + AI
+
+The renderer + scanner are slot-driven, so adding ships is a data + AI job.
+Manual chapter 6 lists the canonical roster (p.52..p.61):
+
+Adder, Anaconda, Asp Mk II, Boa, Cobra Mk I, Cobra Mk III (have), Fer-de-Lance,
+Gecko, Krait, Mamba, Moray, Orbit Shuttle, Python, Sidewinder (have), Thargoid,
+Thargon, Transporter, Viper, Worm.
+
+- [ ] Verify each blueprint loads from `SHIPS.bin`. Confirm vertex/edge/face
+      counts fit within renderer scratch (`face_visible` is `.fill 13` --
+      Anaconda / Python likely exceed this; bump to max-blueprint size or
+      validate in `setup_blueprint_state`).
+- [ ] Per-type table: blueprint pointer, max energy, bounty, max speed, AI
+      flags, default missile count, NEWB flags. Today only blueprint+speed+
+      self-rotation defaults exist (`ship_type_*`).
+- [ ] Implement upstream's `TACTICS` with the seven aggression / evasion /
+      escape pod / missile launch / energy management / aim+fire layers
+      (currently we only have "turn toward player"). Use NEWB flags so
+      traders run, pirates engage, police always engage offenders, Thargoids
+      fearless.
+- [ ] Per-ship laser firing at the player (with hit detection and damage
+      against the player ship's shields).
+- [ ] Missile launch from enemy ships; player must dodge or ECM.
+- [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
+- [ ] Cargo canister + Thargon wreck spawning on ship death.
+- [ ] Asteroids: spawn occasionally; mineable with mining laser + scoops.
+- [ ] Coriolis station: sphere-trigger safety zone, rotating model, entry
+      tunnel collision, "S" indicator on compass when in range.
+- [ ] Dodec ("Dodo") station variant for advanced systems.
+
+## Universe / Galaxy
+
+- [ ] Port upstream's 3-word LFSR (`TT114`) so the 256-system galaxy is
+      reproducible between runs.
+- [ ] System name generator (digram tables `QQ16` / `pairs0`).
+- [ ] Per-system: economy, government, tech level, population, productivity,
+      radius, species, description text.
+- [ ] 8 galaxies, twist seed for galactic hyperjump.
+- [ ] Hyperspace fuel cost = distance / 10 ly. Default tank = 7 ly.
+- [ ] Witch-space transition graphic + danger of being intercepted by
+      Thargoids while jumping (low probability).
+- [ ] Special mission hooks (Constrictor, Cougar, Trumbles -- C64 doesn't
+      have them, but leave the hooks).
+
+## Renderer / Visuals
+
+- [ ] All blueprints render correctly (not just Cobra/Sidewinder).
+- [ ] View clipping behaves like upstream: ships leave the viewport
+      naturally without popping early.
+- [ ] Distance-based detail: faces / edges hide as a ship recedes
+      (`SHIPS.bin` blueprint header has these thresholds per ship).
+- [ ] Explosion -- replace placeholder ring with upstream-style debris
+      cloud (random pixels expanding inside a bounding circle).
+- [ ] Missile in-flight visual (small thrust trail + glow).
+- [ ] Laser beams in all four views, not just front.
+- [ ] Planet sphere + meridian / equator latitude lines.
+- [ ] Sun disc with bright core + rim shading.
+- [ ] Coriolis station wireframe + rotating texture.
+- [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
+- [ ] Witch-space tunnel break-pattern animation.
+- [ ] Stars: roll/pitch with player view in all four views.
+- [ ] Compass dot color (green = behind, yellow = front, "S" letter inside
+      the compass when inside station safety zone).
+- [ ] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
+- [ ] `bitmap.asm` has shown up as an editor-touched file before without a
+      meaningful diff -- do not include it in commits unless it has real
+      changes.
+
+## Cockpit Instruments (Manual p.18--p.19)
+
+- [x] Forward velocity bar (FS).
+- [x] Roll bar.
+- [x] Dive/climb bar.
+- [x] 3D scanner (FS).
+- [x] Compass circle.
+- [ ] Compass dot colour and S-letter logic.
+- [ ] Altitude meter (AL) -- flying too close to the planet is fatal.
+- [ ] Cabin temperature (CT) -- rises near a sun.
+- [ ] Laser temperature (LT) -- per active laser.
+- [ ] Fuel level (FU) -- updates after hyperjump / scooping.
+- [ ] Energy bank gauges (1, 2, 3, 4) -- drain on damage / firing /
+      ECM, regen passively.
+- [ ] Front/aft shield gauges (FS, AS).
+- [ ] Missile status row -- 4 squares, colour by state.
+- [ ] On-screen messages: "ENERGY LOW", "INCOMING MISSILE", "ECM SYSTEM",
+      "FUEL SCOOPS ON", "COMPUTER MALFUNCTION", "DOCKING COMPUTERS ON".
 
 ## Audio
 
-- [ ] Replace remaining stub sound effects.
-- [ ] Add laser, hit, explosion, missile, ECM, hyperspace, docking, warning,
-      and UI sounds.
-- [ ] Add title/docking music options if desired.
-- [ ] Check SID timing and volume against MEGA65 output.
+- [ ] Laser fire sound.
+- [ ] Hit on shield (screech), hit on hull (low screech).
+- [ ] Explosion.
+- [ ] Missile launch / hit / ECM-destroy.
+- [ ] ECM activation (warbling pulse).
+- [ ] Hyperspace transition.
+- [ ] Docking music (Strauss "Blue Danube" -- manual credits David Dunn /
+      Strauss / Aidan Bell).
+- [ ] Title music.
+- [ ] In-system jump bleep / "blocked" warning.
+- [ ] UI bleeps for buy / sell / equip.
+- [ ] Compass / status condition transitions.
 
-## Build, Test, And Tools
+## Build, Test, Tools
 
 - [ ] Keep `build.bat` producing a runnable `mega-elite.d81`.
-- [ ] Add a repeatable emulator smoke-test checklist.
-- [ ] Add optional debug build flags for:
-      render edges, TIDY cadence, slot state, AI counters, scanner points.
+- [ ] Repeatable emulator smoke-test checklist (boot, title, launch, fight,
+      dock, hyperspace, save, reload, death, new commander).
+- [ ] Optional debug build flags for: render edges, TIDY cadence, slot
+      state, AI counters, scanner points, encounter spawn log.
 - [ ] Preserve reference-regeneration workflow for `src/generated/` and
       `target/*.bin`.
-- [ ] Periodically compare generated/reference assets against upstream.
-- [ ] Consider small assembly-level tests for math helpers:
-      sign-magnitude add, MVS4/MVS5, TIDY, projection, divide wrappers.
+- [ ] Periodically diff our state machines + math helpers against upstream.
+- [ ] Small assembly-level tests for math helpers: sign-magnitude add,
+      MVS4/MVS5, TIDY, projection, divide wrappers, dot-product.
 
-## Known Watch Items
+## Known Watch Items / MEGA65 Quirks
 
-- [ ] `bitmap.asm` has shown up as an editor-touched file before without a
-      meaningful diff. Do not include it in commits unless it has real changes.
-- [ ] Git may warn about `C:\Users\scott/.config/git/ignore` permissions in
-      this environment. Treat as local noise unless it blocks a command.
-- [ ] Build may print VICE/AppData/OpenCBM warnings while still succeeding.
-      Check the assembler output and D81 write before treating it as failed.
-- [ ] Any routine using MEGA65 divider must read the integer quotient from
-      `DIVOUT+4..+7`, not the fractional bytes at `DIVOUT+0..+3`.
-- [ ] Any routine using hardware multiply/divide must assume registers are
-      shared. Keep sequences tight and avoid interleaving unrelated math.
-- [ ] Current respawn renews ships at `COBRA_Z_MAX`, which is intentionally
-      near the edge of radar for playtesting. Real encounter spawning should
-      choose entry points from system context and bubble population rules.
+- [ ] `bitmap.asm` editor-touched-without-diff (see Renderer section).
+- [ ] Git may warn about `~/.config/git/ignore` permissions in this
+      environment. Treat as local noise unless it blocks a command.
+- [ ] Build prints VICE / AppData / OpenCBM warnings while still succeeding;
+      check the assembler output and D81 write before treating as failed.
+- [ ] **MEGA65 hardware divider integer quotient is at `DIVOUT+4..+7`, not
+      `DIVOUT+0..+3` (which is the fractional part).** Bit us once already.
+- [ ] HW multiply / divide share `MULTINA` / `MULTINB` -- keep math
+      sequences tight and don't interleave unrelated ops.
+- [ ] Renderer folds orient lo bytes into the projected magnitude, so any
+      TIDY rewrite must preserve or consistently rebuild lo+hi precision.
+      The current full-16-bit TIDY does; the upstream "clear lo" path is
+      compiled out behind `TIDY_CLEAR_LO_BYTES`.
+- [ ] `face_visible` is currently `.fill 13` (cobra-sized). Bigger ships
+      (Anaconda, Python) need a max-blueprint allocation.
+- [ ] `compute_ship_velocity` shifts speed left twice; speed = 64 wraps to
+      zero. Tighten the upper bound when more ship types arrive.
+- [ ] `COBRA_Z_MAX` respawn distance is intentionally near radar edge for
+      playtesting; real bubble population should choose entry points from
+      system context.
+- [ ] Document every intentional upstream deviation: `+z` forward, MEGA65
+      hardware multiply / divide, FCM drawing, double-buffer / page model,
+      40 MHz timing differences from the 1 MHz original.
