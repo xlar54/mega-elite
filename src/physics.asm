@@ -1045,7 +1045,22 @@ mcnt:             .byte 0           ; free-running per-frame counter
 ; Outputs: orient block orthonormalised in place.
 ;---------------------------------------------------------------------------------------
 tidy_ship:
-        ; --- Phase 1: NORM nosev (in place at orient[0..5]) ---
+        ; --- Phase 0: zero all orient lo bytes upfront ---
+        ; Match upstream's pure 8-bit TIDY: all subsequent NORM / perp /
+        ; cross math operates on the hi-byte basis. Without this clear
+        ; ordering, the perp/cross helpers below (which use 16-bit math
+        ; via _tidy_load_a/b_from_orient) would mix MVS5's accumulated
+        ; lo bytes with NORM's rescaled hi bytes -- a math hybrid that
+        ; stretches/squashes the basis over time.
+        ldy #16
+        lda #0
+_ts_clear_lo:
+        sta (cur_orient_ptr),y
+        dey
+        dey
+        bpl _ts_clear_lo
+
+        ; --- Phase 1: NORM nosev (hi bytes; lo is 0 from above) ---
         lda #0
         sta tidy_base
         jsr _tidy_norm_inplace
@@ -1053,7 +1068,7 @@ tidy_ship:
         ; --- Phase 2: stable-axis perpendicular for roofv ---
         jsr _tidy_perp_roofv_stable
 
-        ; --- Phase 3: NORM roofv (in place at orient[6..11]) ---
+        ; --- Phase 3: NORM roofv ---
         lda #6
         sta tidy_base
         jsr _tidy_norm_inplace
@@ -1063,48 +1078,36 @@ tidy_ship:
 
 
 ;---------------------------------------------------------------------------------------
-; _tidy_norm_inplace - normalise the 16-bit signed-mag 3-vector at orient
-; offset tidy_base (0=nosev, 6=roofv) to unit length on the $6000 scale.
+; _tidy_norm_inplace - normalise the 8-bit signed-mag 3-vector at orient
+; offset tidy_base (0=nosev, 6=roofv) to unit length on the $60 scale.
 ;
-; Uses upstream Elite's 8-bit sqrt (elite_ll5) on the hi bytes alone to
-; estimate |v_hi|. For each component, rescales the FULL 16-bit value
-; V = (hi & $7F) * 256 + lo by $60 / |v_hi|, so lo-byte precision is
-; preserved through the normalisation. The hi-byte estimate is slightly
-; off the true 16-bit |v| (it ignores lo² contributions), but the error
-; is at most a few percent for unit-bounded inputs and matches what
-; upstream's TIDY does.
+; UPSTREAM-EXACT: matches Elite's NORM at elite-source.asm. Operates on
+; hi bytes only. Lo bytes are zeroed by the final clear-loop in tidy_ship,
+; so the orient is a pure hi-byte orthonormal basis after each TIDY pass.
 ;
-; This is much more numerically stable than the previous Newton-sqrt
-; full-16-bit approach: elite_ll5 is bit-exact for any 16-bit input and
-; doesn't diverge on shrunken vectors.
+;   |v|^2 = sum of |hi_i|^2          (16-bit unsigned)
+;   |v|   = elite_ll5(|v|^2)         (8-bit unsigned)
+;   for each axis: hi_axis = elite_tis2(hi_axis, |v|)
+;                                    (8-bit signed-mag, $60 = 1.0)
+;
+; If |v| is zero (degenerate vector), bail without touching orient.
 ;---------------------------------------------------------------------------------------
 _tidy_norm_inplace:
-        jsr _tidy_load_xyz              ; tidy_x/y/z_lo/hi <- orient[base..base+5]
-
-        ; --- |v_hi|^2 in (em_R em_Q) using upstream-style 8-bit primitives ---
-        ; |x_hi|^2
-        lda tidy_x_hi
+        ; --- |v|^2 in (em_R em_Q) ---
+        ldy tidy_base
+        iny                             ; hi-byte offset of x (1, 7, 13)
+        lda (cur_orient_ptr),y
         and #$7F
         jsr elite_squa
         sta em_R
         lda em_P
         sta em_Q
 
-        ; += |y_hi|^2
-        lda tidy_y_hi
-        and #$7F
-        jsr elite_squa
-        sta tidy_t
-        clc
-        lda em_P
-        adc em_Q
-        sta em_Q
-        lda tidy_t
-        adc em_R
-        sta em_R
-
-        ; += |z_hi|^2
-        lda tidy_z_hi
+        ldy tidy_base
+        iny
+        iny
+        iny                             ; hi-byte offset of y (3, 9, 15)
+        lda (cur_orient_ptr),y
         and #$7F
         jsr elite_squa
         sta tidy_t
@@ -1116,102 +1119,67 @@ _tidy_norm_inplace:
         adc em_R
         sta em_R
 
-        ; |v_hi| = sqrt((em_R em_Q)) -> em_Q
+        ldy tidy_base
+        iny
+        iny
+        iny
+        iny
+        iny                             ; hi-byte offset of z (5, 11, 17)
+        lda (cur_orient_ptr),y
+        and #$7F
+        jsr elite_squa
+        sta tidy_t
+        clc
+        lda em_P
+        adc em_Q
+        sta em_Q
+        lda tidy_t
+        adc em_R
+        sta em_R
+
+        ; |v| = sqrt((em_R em_Q)) -> em_Q
         jsr elite_ll5
 
-        ; If |v_hi| is 0, bail (degenerate vector).
         lda em_Q
-        beq _tnp_done
+        beq _tnp_done                   ; degenerate, bail
 
-        sta tidy_v_lo                   ; reuse tidy_v_lo as |v_hi| (8-bit)
+        ; --- Divide each hi byte by Q with $60 = 1.0 scaling ---
+        ldy tidy_base
+        iny                             ; x_hi
+        lda (cur_orient_ptr),y
+        jsr elite_tis2
+        ldy tidy_base
+        iny
+        sta (cur_orient_ptr),y
 
-        ; --- For each component, rescale 16-bit V by $60 / |v_hi| ---
-        ldy #0                          ; component index (0=x, 2=y, 4=z)
-_tnp_scale_loop:
-        sty tidy_iter
-        jsr _tidy_scale_component16
-        ldy tidy_iter
+        ldy tidy_base
         iny
         iny
-        cpy #6
-        bne _tnp_scale_loop
+        iny                             ; y_hi
+        lda (cur_orient_ptr),y
+        jsr elite_tis2
+        ldy tidy_base
+        iny
+        iny
+        iny
+        sta (cur_orient_ptr),y
 
-        ; --- Write rescaled (lo, hi+sign) back to orient[base..base+5] ---
-        jsr _tidy_store_xyz
+        ldy tidy_base
+        iny
+        iny
+        iny
+        iny
+        iny                             ; z_hi
+        lda (cur_orient_ptr),y
+        jsr elite_tis2
+        ldy tidy_base
+        iny
+        iny
+        iny
+        iny
+        iny
+        sta (cur_orient_ptr),y
 _tnp_done:
-        rts
-
-
-;---------------------------------------------------------------------------------------
-; _tidy_scale_component16 - scale one 16-bit component (tidy_x_lo,Y / tidy_x_hi,Y)
-; by $60 / |v_hi| in place. tidy_v_lo holds the 8-bit |v_hi| from elite_ll5.
-;
-; Compute V * $60 / |v_hi| as 16-bit unsigned, then restore sign.
-; Numerator = V * $60: 15-bit * 7-bit = 22-bit. Quotient = 22 / 8 = 14-bit
-; max for unit-bounded inputs (|V| <= |v_hi| * $60 / $60 = |v_hi| * scale).
-; Clamp to $7FFF if quotient overflows 15 bits.
-;---------------------------------------------------------------------------------------
-_tidy_scale_component16:
-        ; numerator = V * $60, where V = (hi & $7F) * 256 + lo
-        lda tidy_x_lo,y
-        sta MULTINA
-        lda tidy_x_hi,y
-        pha                             ; stash for sign restoration
-        and #$7F
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda #$60                        ; $60 (= 1.0 on hi-byte scale)
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-
-        ; Stage MULTOUT[0..3] as 32-bit numerator for divide.
-        lda MULTOUT
-        sta MULTINA
-        lda MULTOUT+1
-        sta MULTINA+1
-        lda MULTOUT+2
-        sta MULTINA+2
-        lda MULTOUT+3
-        sta MULTINA+3
-
-        ; Divisor = |v_hi| (8-bit, in tidy_v_lo)
-        lda tidy_v_lo
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-_tsc_wait:
-        bit DIVBUSY
-        bmi _tsc_wait
-
-        ; Integer quotient at DIVOUT+4..+7. For unit-bounded inputs, fits in
-        ; 16-bit at +4..+5. Clamp to $7FFF if overflow.
-        lda DIVOUT+6
-        ora DIVOUT+7
-        bne _tsc_clamp
-        lda DIVOUT+5
-        and #$80
-        bne _tsc_clamp
-        lda DIVOUT+4
-        sta tidy_x_lo,y
-        lda DIVOUT+5
-        bra _tsc_have_hi
-_tsc_clamp:
-        lda #$FF
-        sta tidy_x_lo,y
-        lda #$7F
-_tsc_have_hi:
-        sta tidy_t                      ; new hi (sign-clear)
-        pla                             ; restore original hi
-        and #$80                        ; sign bit
-        ora tidy_t
-        sta tidy_x_hi,y
         rts
 
 
