@@ -882,16 +882,23 @@ _mva_beta_done:
         ; instead of all ships piling onto the same frame.
         inc mcnt
 
-        ; B always advances (no death-flash freeze for the wingman)
-        ldx #1
-        jsr mveit_advance_one
-
-        ; A advances unless its death flash is active
-        lda cb_death_flash
-        bne _mva_after_advance
+        ; Walk FRIN, advancing every active ship. Slot 0 (the player's
+        ; current target) is frozen while its death flash is active so
+        ; the explosion ring doesn't drift mid-explosion.
         ldx #0
+_mva_loop:
+        lda FRIN,x
+        beq _mva_done
+        cpx #0
+        bne _mva_advance
+        lda cb_death_flash
+        bne _mva_skip                   ; freeze slot 0 mid-flash
+_mva_advance:
         jsr mveit_advance_one
-_mva_after_advance:
+_mva_skip:
+        inx
+        bra _mva_loop
+_mva_done:
         rts
 
 

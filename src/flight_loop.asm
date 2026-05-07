@@ -207,6 +207,16 @@ animate_cobra:
         lda #`CHAR_DATA_ALT
         sta bitmap_draw_bank
 
+        ; Populate FRIN with two active slots (any non-zero type stub) so
+        ; the per-frame iterators in tactics, mveit, and scanner walk both
+        ; cobras. FRIN[N] = 0 terminates the active list (matches upstream
+        ; Elite). Adding more ships later is just bumping more entries.
+        lda #1
+        sta FRIN+0                      ; cobra A (slot 0 active)
+        sta FRIN+1                      ; cobra B (slot 1 active)
+        lda #0
+        sta FRIN+2                      ; null terminator
+
         ; Spawn both cobras through respawn_ship for symmetric init: each
         ; gets parked at COBRA_Z_MAX with the orient yawed by its
         ; ship_init_yaw[X] entry. Then pull cobra B in to COBRA_B_INIT_Z
@@ -708,15 +718,19 @@ _ac_render:
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
 
-        ; --- AI: both cobras chase the player. Each sets its own
-        ;     cb_*_self_alpha/beta from dot products of its orientation
-        ;     with the vector from itself to the player, so the next
-        ;     mveit_advance rotates its orient toward us. Runs BEFORE
-        ;     mveit_advance so the new rates take effect this frame.
+        ; --- AI: every active ship chases the player. Each invocation
+        ;     sets its own cb_*_self_alpha/beta from dot products of its
+        ;     orientation with the vector from itself to the player, so
+        ;     the next mveit_advance rotates its orient toward us. Runs
+        ;     BEFORE mveit_advance so the new rates take effect this frame.
         ldx #0
-        jsr tactics_update                      ; cobra A
-        ldx #1
-        jsr tactics_update                      ; cobra B
+_ac_tac_loop:
+        lda FRIN,x
+        beq _ac_tac_done
+        jsr tactics_update
+        inx
+        bra _ac_tac_loop
+_ac_tac_done:
 
         ; Elite-style MVEIT physics: in-place mutation of every ship's
         ; (camera-frame) position and orientation by the player's per-frame

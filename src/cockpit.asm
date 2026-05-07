@@ -1760,13 +1760,15 @@ scanner_update:
         lda #0
         sta plot_clip_enabled
 
-        ; --- Erase last frame's positions for every slot ---
+        ; --- Erase last frame's positions for every active slot ---
         ldx #0
 _su_undraw_loop:
+        lda FRIN,x
+        beq _su_undraw_done
         jsr _su_undraw_one
         inx
-        cpx #2                          ; 2 ships in the bubble for now
-        bne _su_undraw_loop
+        bra _su_undraw_loop
+_su_undraw_done:
 
         ; Repair the scanner oval where last frame's sticks may have nicked
         ; it. Cheap enough to do every frame and avoids per-stick column
@@ -1774,13 +1776,15 @@ _su_undraw_loop:
         jsr draw_scanner_background
         jsr draw_compass
 
-        ; --- Recompute and redraw every slot ---
+        ; --- Recompute and redraw every active slot ---
         ldx #0
 _su_redraw_loop:
+        lda FRIN,x
+        beq _su_redraw_done
         jsr _su_redraw_one
         inx
-        cpx #2
-        bne _su_redraw_loop
+        bra _su_redraw_loop
+_su_redraw_done:
 
         pla
         sta bitmap_draw_bank
