@@ -1467,24 +1467,29 @@ _mvad_orient:
         ; orient_vec_ptr was set above to the slot's nosev block.
         jsr mveit_rotate_orient_block
 
-        ; --- Step 5: ship's own self-rotation -------------------------------
+        ; --- Step 5: ship's own self-rotation, with Part 8 damping ---------
         ; cb_X_self_alpha/beta are Elite-shape sign-mag bytes (bit 7 = sign,
         ; bits 0..6 = magnitude) at offsets 0/1 in the ship's self block.
-        ;
-        ; NOTE: upstream MVEIT Part 8 also DAMPS each counter here (decrement
-        ; bits 0..6 unless they're at $7F). We don't apply that yet -- our
-        ; mveit_rotate_self_block is rate-based (rotation step is proportional
-        ; to magnitude), not fixed-step like Elite's MVS5, so damping the
-        ; magnitude here would kill the wingman's slow-tumble init within a
-        ; couple of frames. The damping fix is part of the MVS5 port: once
-        ; rotation is fixed-step, magnitude becomes a duration counter and
-        ; per-frame decrement starts making sense.
+        ; Now that mveit_rotate_self_block is fixed-step MVS5, the magnitude
+        ; bits behave exactly like upstream INWK+29/+30: a frame-count for
+        ; how long this rotation continues. Apply the upstream Part 8
+        ; decrement here -- magnitude shrinks by 1 each frame unless it is
+        ; the no-damping marker $7F (then C is set by the CMP and SBC #0
+        ; leaves the value unchanged). Sign is preserved.
         ldy #0
         lda (cur_self_ptr),y
+        jsr _mvad_damp_counter
         sta mvad_alpha_byte
+        ldy #0
+        sta (cur_self_ptr),y
+
         ldy #1
         lda (cur_self_ptr),y
+        jsr _mvad_damp_counter
         sta mvad_beta_byte
+        ldy #1
+        sta (cur_self_ptr),y
+
         lda mvad_alpha_byte
         ora mvad_beta_byte
         and #$7F
@@ -1545,6 +1550,38 @@ _mvad_tidy_done:
 ; lo/hi/sgn triple in the position block addressed by cur_pos_ptr at offset
 ; Y. Internal helper for mveit_advance_one.
 ;---------------------------------------------------------------------------------------
+;---------------------------------------------------------------------------------------
+; _mvad_damp_counter - upstream MVEIT Part 8 damping for one INWK+29/+30
+; sign-magnitude byte. Decrements bits 0..6 by 1 unless the magnitude is
+; either 0 (already off, leave alone) or $7F (the no-damping marker --
+; the CMP #$7F sets C, so SBC #0 leaves A unchanged). Sign in bit 7 is
+; preserved through the decrement.
+;
+; Uses the stack to stash the input so it doesn't touch mvad_alpha_byte /
+; mvad_beta_byte (the caller writes the damped result into those after
+; each call; if the helper used them as scratch it would clobber the
+; first damped value during the second call).
+;
+; Inputs:  A = the counter byte to damp
+; Outputs: A = damped counter byte (sign + decremented mag)
+; Clobbers: mvad_dc_tmp.
+;---------------------------------------------------------------------------------------
+_mvad_damp_counter:
+        pha                             ; stash input
+        and #$7F                        ; magnitude bits
+        beq _mvad_dc_noop
+        cmp #$7F                        ; sets C iff mag == $7F
+        sbc #0                          ; mag - 0 - (1-C); $7F stays, else --
+        sta mvad_dc_tmp                 ; new mag
+        pla                             ; original input back into A
+        and #$80                        ; sign
+        ora mvad_dc_tmp
+        rts
+_mvad_dc_noop:
+        pla                             ; restore input unchanged
+        rts
+
+
 _mvad_apply_axis_delta:
         sty mvad_axis_y
         lda (cur_pos_ptr),y
@@ -1572,6 +1609,7 @@ mvad_slot:        .byte 0
 mvad_axis_y:      .byte 0
 mvad_alpha_byte:  .byte 0
 mvad_beta_byte:   .byte 0
+mvad_dc_tmp:      .byte 0           ; _mvad_damp_counter scratch
 
 
 
