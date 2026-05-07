@@ -825,14 +825,18 @@ LCS_Z_DIST = 466
 ;   3 -> ~33 deg/sec each      -> ~47 deg/sec compound
 ;   8 -> ~90 deg/sec each      -> ~127 deg/sec compound (matches pre-MVS5)
 ;
-; Reverted to 1 after the TIDY-handedness fix: with TIDY no longer
-; flipping the side-vector basis on every frame, the title's actual
-; rotation is now coherent and the per-axis rate that's "just visible"
-; is much smaller than it looked before (the basis flip was making the
-; tumble appear chaotic-fast).
-LCS_TITLE_RATE = 1
+; Bumped to 3 once TIDY was bypassed in the title loop (it was causing
+; visible matrix snaps every 16 frames). With drift-free per-frame MVS4
+; only, the perceived rotation rate is the actual rate, so we can pick
+; a rate from this table instead of one tuned to compensate for popping.
+LCS_TITLE_RATE = 3
 
 load_commander_screen:
+        ; Reset title-loop frame counter so the first TIDY phase is
+        ; deterministic across re-entries.
+        lda #0
+        sta lcs_tick
+
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
         lda #0
         sta cb_a_wx_lo
@@ -979,24 +983,16 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; Step 0: TIDY every 16 frames (matches upstream MVEIT Step 0 order:
-        ; orthonormalise BEFORE the per-frame rotation, not after). tidy_ship
-        ; clears the orient lo bytes; running it AFTER mveit_rotate_orient_block
-        ; would discard that frame's MVS4 rate contribution (which lives
-        ; entirely in lo at small rates -- rate=1 adds 96 raw per frame, so
-        ; ~3 frames pass before it overflows into hi). Same MCNT-EOR-XSAV
-        ; cadence the in-game pipeline uses, with a local lcs_tick counter
-        ; since the title loop bypasses mveit_advance and so doesn't tick mcnt.
-        inc lcs_tick
-        lda lcs_tick
-        and #$0F
-        bne _lcs_skip_tidy
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr tidy_ship
-_lcs_skip_tidy:
+        ; DIAGNOSTIC: title TIDY bypassed. The post-renderer-lo-fold title
+        ; cobra was still jumping closer/farther per frame; since _lcs_render
+        ; pins position every frame, that's an orientation-matrix
+        ; discontinuity, not position drift. Skip TIDY here entirely. If the
+        ; cobra now tumbles smoothly (with eventual slow drift), TIDY is
+        ; confirmed as the pop source. If it still jumps, the bug is in
+        ; MVS4 / elite_add / elite_mad or the renderer unpack path.
+        inc lcs_tick                    ; keep ticking so lcs_tick stays in
+                                        ; sync with surrounding cadence work
+        ; jsr tidy_ship  ; bypassed
 
         ; Step 4: MVS4 rate-based rotation (rotation amount proportional to
         ; alpha/beta magnitude). MVS5 (fixed 1/16 rad step regardless of
