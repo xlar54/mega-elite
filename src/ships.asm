@@ -245,3 +245,5 @@ ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr
 ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr
 ship_cam_dest_lo:  .byte <cb_a_cam_x_hi,      <cb_b_cam_x_hi
 ship_cam_dest_hi:  .byte >cb_a_cam_x_hi,      >cb_b_cam_x_hi
+ship_scan_lo:      .byte <cb_a_scan_x,        <cb_b_scan_x
+ship_scan_hi:      .byte >cb_a_scan_x,        >cb_b_scan_x

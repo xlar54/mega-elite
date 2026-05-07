@@ -1760,109 +1760,140 @@ scanner_update:
         lda #0
         sta plot_clip_enabled
 
-        ; --- Erase last frame's positions (cobra A then B) ---
-        lda cb_a_scan_visible
-        beq _su_undraw_b
-        lda cb_a_scan_x
+        ; --- Erase last frame's positions for every slot ---
+        ldx #0
+_su_undraw_loop:
+        jsr _su_undraw_one
+        inx
+        cpx #2                          ; 2 ships in the bubble for now
+        bne _su_undraw_loop
+
+        ; Repair the scanner oval where last frame's sticks may have nicked
+        ; it. Cheap enough to do every frame and avoids per-stick column
+        ; bookkeeping.
+        jsr draw_scanner_background
+        jsr draw_compass
+
+        ; --- Recompute and redraw every slot ---
+        ldx #0
+_su_redraw_loop:
+        jsr _su_redraw_one
+        inx
+        cpx #2
+        bne _su_redraw_loop
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _su_undraw_one - if slot X's cached scan was visible last frame, redraw
+; its stick in black to erase it. Reads the cb_*_scan_* cache through the
+; ship_scan_lo/hi LUT so adding more ships is just adding LUT rows.
+;---------------------------------------------------------------------------------------
+_su_undraw_one:
+        stx su_slot
+        lda ship_scan_lo,x
+        sta cur_self_ptr                ; reuse cur_self_ptr as scan-cache pointer
+        lda ship_scan_hi,x
+        sta cur_self_ptr+1
+
+        ldy #3                          ; scan_visible
+        lda (cur_self_ptr),y
+        beq _su_uo_done
+
+        ldy #0
+        lda (cur_self_ptr),y
         sta sc_dot_x
-        lda cb_a_scan_dot_y
+        iny
+        lda (cur_self_ptr),y
         sta sc_dot_y
-        lda cb_a_scan_base_y
+        iny
+        lda (cur_self_ptr),y
         sta sc_base_y
         lda #0                          ; black -- erase
         sta sc_color
         jsr scanner_draw_stick
-_su_undraw_b:
-        lda cb_b_scan_visible
-        beq _su_redraw_crosshair
-        lda cb_b_scan_x
-        sta sc_dot_x
-        lda cb_b_scan_dot_y
-        sta sc_dot_y
-        lda cb_b_scan_base_y
-        sta sc_base_y
-        lda #0
-        sta sc_color
-        jsr scanner_draw_stick
-
-_su_redraw_crosshair:
-        ; Repair the scanner oval where last frame's sticks may have nicked it.
-        ; This is cheap enough to do every frame and avoids any per-stick
-        ; column-saving bookkeeping.
-        jsr draw_scanner_background
-        jsr draw_compass
-
-        ; --- Cobra A ---
-        ; Use the camera-frame snapshot from this frame's render so radar
-        ; dots rotate with the player's view (matches Elite's SCAN consuming
-        ; INWK after MVEIT applied camera rotation).
-        lda cb_a_cam_x_hi
-        sta sc_x_hi
-        lda cb_a_cam_x_sgn
-        sta sc_x_sgn
-        lda cb_a_cam_y_hi
-        sta sc_y_hi
-        lda cb_a_cam_y_sgn
-        sta sc_y_sgn
-        lda cb_a_cam_z_hi
-        sta sc_z_hi
-        lda cb_a_cam_z_sgn
-        sta sc_z_sgn                    ; signed z places dot in upper or lower half
-        jsr scanner_compute_dot_pos
-        lda sc_visible
-        beq _su_a_save_invisible
-        lda #SCAN_FOE_COLOR
-        sta sc_color
-        jsr scanner_draw_stick
-        lda sc_dot_x
-        sta cb_a_scan_x
-        lda sc_dot_y
-        sta cb_a_scan_dot_y
-        lda sc_base_y
-        sta cb_a_scan_base_y
-        lda #1
-        sta cb_a_scan_visible
-        bra _su_b
-_su_a_save_invisible:
-        lda #0
-        sta cb_a_scan_visible
-
-_su_b:
-        lda cb_b_cam_x_hi
-        sta sc_x_hi
-        lda cb_b_cam_x_sgn
-        sta sc_x_sgn
-        lda cb_b_cam_y_hi
-        sta sc_y_hi
-        lda cb_b_cam_y_sgn
-        sta sc_y_sgn
-        lda cb_b_cam_z_hi
-        sta sc_z_hi
-        lda cb_b_cam_z_sgn
-        sta sc_z_sgn
-        jsr scanner_compute_dot_pos
-        lda sc_visible
-        beq _su_b_save_invisible
-        lda #SCAN_FOE_COLOR
-        sta sc_color
-        jsr scanner_draw_stick
-        lda sc_dot_x
-        sta cb_b_scan_x
-        lda sc_dot_y
-        sta cb_b_scan_dot_y
-        lda sc_base_y
-        sta cb_b_scan_base_y
-        lda #1
-        sta cb_b_scan_visible
-        bra _su_done
-_su_b_save_invisible:
-        lda #0
-        sta cb_b_scan_visible
-
-_su_done:
-        pla
-        sta bitmap_draw_bank
+_su_uo_done:
+        ldx su_slot
         rts
+
+
+;---------------------------------------------------------------------------------------
+; _su_redraw_one - recompute slot X's radar dot from this frame's
+; cb_*_cam_* snapshot, draw the stick, and update the scan cache. Uses the
+; signed-z scanner_compute_dot_pos so behind-camera ships position to the
+; lower half of the radar instead of vanishing.
+;---------------------------------------------------------------------------------------
+_su_redraw_one:
+        stx su_slot
+
+        ; Read this slot's 6-byte cam-frame snapshot via cur_self_ptr.
+        lda ship_cam_dest_lo,x
+        sta cur_self_ptr
+        lda ship_cam_dest_hi,x
+        sta cur_self_ptr+1
+
+        ldy #0
+        lda (cur_self_ptr),y
+        sta sc_x_hi
+        iny
+        lda (cur_self_ptr),y
+        sta sc_x_sgn
+        iny
+        lda (cur_self_ptr),y
+        sta sc_y_hi
+        iny
+        lda (cur_self_ptr),y
+        sta sc_y_sgn
+        iny
+        lda (cur_self_ptr),y
+        sta sc_z_hi
+        iny
+        lda (cur_self_ptr),y
+        sta sc_z_sgn
+
+        jsr scanner_compute_dot_pos
+
+        ; Re-aim cur_self_ptr at the scan cache for the writeback.
+        ldx su_slot
+        lda ship_scan_lo,x
+        sta cur_self_ptr
+        lda ship_scan_hi,x
+        sta cur_self_ptr+1
+
+        lda sc_visible
+        beq _su_ro_invisible
+
+        lda #SCAN_FOE_COLOR
+        sta sc_color
+        jsr scanner_draw_stick
+
+        ldy #0
+        lda sc_dot_x
+        sta (cur_self_ptr),y
+        iny
+        lda sc_dot_y
+        sta (cur_self_ptr),y
+        iny
+        lda sc_base_y
+        sta (cur_self_ptr),y
+        iny
+        lda #1
+        sta (cur_self_ptr),y
+        ldx su_slot
+        rts
+
+_su_ro_invisible:
+        lda #0
+        ldy #3
+        sta (cur_self_ptr),y
+        ldx su_slot
+        rts
+
+
+su_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
