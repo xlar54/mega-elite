@@ -43,14 +43,21 @@
 ;   +35     energy / HP
 ;   +36     NEWB flags (ship behaviour flags: trader/pirate/docking/...)
 ;
-; Orientation vector encoding (from upstream ZINF):
+; Orientation vector encoding (matches upstream Elite scaling):
 ;
 ;   $6000 = +1.0    (hi = $60 = 96, lo = 0)
 ;   $E000 = -1.0    (hi = $E0 = sign bit + 96, lo = 0)
 ;
 ; Bit 7 of the high byte is the sign; magnitude is (hi & $7F) * 256 + lo.
 ; The 16-bit precision is what lets the per-frame Minsky-form rotations
-; (MVS5 in upstream) accumulate cleanly over many frames without drift.
+; (MVS4 / MVS5 in upstream) accumulate cleanly over many frames without
+; drift.
+;
+; NOTE on nose convention: upstream ZINF writes nosev = (0, 0, -1) so a
+; fresh ship faces the camera (-z = toward player in upstream's frame).
+; This port uses +z = forward instead -- see the deviation note in zinf
+; below. set_orientation_from_yaw matches the +z convention, so both
+; orient writers agree.
 ;=======================================================================================
 
 NOSH            = 13                    ; max ships in local bubble (matches upstream)
@@ -116,15 +123,25 @@ FRIN:           .fill NOSH + 1, 0
 
 ;---------------------------------------------------------------------------------------
 ; zinf - clear INWK and reset orientation vectors to identity, with nosev
-; pointing toward the camera (-z), matching upstream ZINF:
+; pointing in the FORWARD direction (+z):
 ;
 ;   sidev = (1,  0,  0)
 ;   roofv = (0,  1,  0)
-;   nosev = (0,  0, -1)
+;   nosev = (0,  0, +1)
 ;
-; The negative nosev makes the ship's nose point at the player, since the
-; z-axis points into the screen. 96 * 256 ($6000) represents +1 in the
-; orient encoding; bit 7 of the high byte gives the negative variant.
+; DEVIATION from upstream Elite ZINF, which writes nosev = (0, 0, -1) so
+; a fresh-spawned ship faces the camera. We use +z because the renderer
+; (set_orientation_from_yaw, compute_effective_orientation, the projection
+; matrix) was written against "forward = +z" -- flipping that would
+; require re-orienting every existing scene and re-checking the face-cull
+; sign convention. Both zinf and set_orientation_from_yaw now agree on
+; +z forward; tactics_update spins fresh ships to face the player from
+; frame 1 anyway, so the visible behaviour matches Elite's even with the
+; opposite-handed init.
+;
+; If a future commit switches to a Elite-strict camera-frame, this is the
+; single line to flip (drop the `ora #$80` and reverse the projection's
+; z-sign convention to match).
 ;---------------------------------------------------------------------------------------
 zinf:
         ldy #NI-1
@@ -136,8 +153,7 @@ _zi1:   sta INWK,y
         lda #ORIENT_ONE_HI
         sta INWK + INWK_ROOFV_Y_HI
         sta INWK + INWK_SIDEV_X_HI
-        ora #$80
-        sta INWK + INWK_NOSEV_Z_HI
+        sta INWK + INWK_NOSEV_Z_HI      ; +z forward (deviates from upstream -z)
         rts
 
 

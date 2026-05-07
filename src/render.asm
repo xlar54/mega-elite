@@ -32,9 +32,16 @@
 ;
 ; Output vectors, upstream Elite 16-bit signed-magnitude (6 bytes each:
 ; x_lo, x_hi, y_lo, y_hi, z_lo, z_hi), $6000 = +1.0 / $E000 = -1.0:
-;   nosev = ( sin(y),   0,    cos(y))
+;   nosev = ( sin(y),   0,    cos(y))      (yaw=0 -> nose at +z = forward)
 ;   roofv = ( 0,      $6000,  0      )
 ;   sidev = ( cos(y),   0,   -sin(y))
+;
+; Nose convention: yaw=0 puts nosev at +z (forward / away from camera).
+; This DEVIATES from upstream Elite's ZINF, which uses -z (nose toward
+; camera). We picked +z because the renderer was originally built around
+; that convention; flipping would require re-doing the projection +
+; face-cull sign discipline. zinf in inwk.asm matches this convention so
+; the two orient writers agree.
 ;
 ; smooth_signed_sin returns A = magnitude (0..255) and X = sign byte (bit
 ; 7 set if negative). We rescale magnitude to the Elite $6000 scale by
