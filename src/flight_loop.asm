@@ -999,16 +999,25 @@ _lcs_render:
         sta orient_vec_ptr+1
         jsr mveit_rotate_orient_block
 
-        ; TIDY every frame in the attract loop. The in-game pipeline only
-        ; runs TIDY every 16 frames because it pays for two ships, but here
-        ; only A renders so the cost is fine, and tidying immediately after
-        ; each rotation prevents the Minsky-form drift from accumulating
-        ; into the saturated, stretched silhouette we'd otherwise see.
+        ; TIDY every 16 frames, NOT every frame. Reason: tidy_ship clears
+        ; the orient lo bytes (matching upstream's TIL1), and at small
+        ; LCS_TITLE_RATE values the per-frame MVS4 contribution lives
+        ; entirely in the lo byte (rate=1 adds 96 raw per frame; needs
+        ; ~3 frames before that overflows past 256 and bumps the hi byte).
+        ; Clearing lo every frame would mean the hi byte never advances
+        ; and the cobra appears static. Same MCNT-EOR-XSAV cadence the
+        ; in-game pipeline uses, just with a local lcs_tick counter since
+        ; the title loop bypasses mveit_advance and so doesn't tick mcnt.
+        inc lcs_tick
+        lda lcs_tick
+        and #$0F
+        bne _lcs_skip_tidy
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
         sta cur_orient_ptr+1
         jsr tidy_ship
+_lcs_skip_tidy:
 
         jsr cockpit_select_back_buffer
         lda #$00
@@ -1061,6 +1070,7 @@ _lcs_done:
 
 ac_key:              .byte 0
 ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
+lcs_tick:            .byte 0           ; title-loop frame counter for staggered TIDY
 cb_roll_rate:        .byte 0
 ; cb_pitch_rate is 16-bit signed (cb_pitch_rate = low byte, cb_pitch_rate_hi =
 ; high/sign-extension byte). Wider than 8-bit so the ramp can keep climbing
