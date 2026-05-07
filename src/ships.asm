@@ -1,13 +1,18 @@
 ;=======================================================================================
 ; ships.asm - per-ship persistent state and spawn routines for the cobras.
 ;
-; A ship's persistent state (the things that survive frame-to-frame and don't
-; live in render or physics scratch) is:
+; A ship's core live state now physically lives in the Elite-shaped K_PCT slot
+; table from inwk.asm. The cb_a_* / cb_b_* names below are aliases into
+; K_PCT[0] / K_PCT[1], so the existing LUT-driven routines keep working while
+; storage matches the original K% slot model:
 ;
 ;   * world-relative position (lo/hi/sgn per axis)
-;   * orientation block (12 bytes: nosev/roofv/sidev, packed sign byte each)
+;   * orientation block (nosev/roofv/sidev, 16-bit sign-mag per component)
 ;   * forward speed (8-bit unsigned)
 ;   * self-rotation rates (alpha/beta, sign-magnitude)
+;
+; Non-INWK metadata still lives in this file for now:
+;
 ;   * blueprint pointer (which ship from SHIPS.bin)
 ;   * cached camera-frame position (snapshotted by render, read by radar)
 ;   * cached scanner dot position (snapshotted by render, read by undraw)
@@ -105,29 +110,30 @@ rs_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship world-relative position. Cobras A and B now share the same field
-; layout (8 bytes: wx_lo/hi/sgn, wy_lo/hi/sgn, zdist (2 bytes), z_sgn) so
-; tactics and mveit can address either ship through a single pointer. The
-; offsets within each block match Elite's INWK_X_LO..INWK_Z_SGN positions
-; once you sub in the 2-byte z magnitude in place of Elite's z_lo+z_hi pair.
+; Per-ship world-relative position. These names are aliases into K_PCT slots,
+; not separate storage. Layout matches INWK_X_LO..INWK_Z_SGN exactly:
+; wx_lo/hi/sgn, wy_lo/hi/sgn, z_lo/hi/sgn.
 ;---------------------------------------------------------------------------------------
-cb_a_wx_lo:          .byte 0
-cb_a_wx_hi:          .byte 0
-cb_a_wx_sgn:         .byte 0
-cb_a_wy_lo:          .byte 0
-cb_a_wy_hi:          .byte 0
-cb_a_wy_sgn:         .byte 0
-cb_a_zdist:          .word 0
-cb_a_z_sgn:          .byte 0
+SHIP_SLOT_A          = K_PCT + 0 * NI
+SHIP_SLOT_B          = K_PCT + 1 * NI
 
-cb_b_wx_lo:          .byte 0
-cb_b_wx_hi:          .byte 0
-cb_b_wx_sgn:         .byte 0
-cb_b_wy_lo:          .byte 0
-cb_b_wy_hi:          .byte 0
-cb_b_wy_sgn:         .byte 0
-cb_b_zdist:          .word 0
-cb_b_z_sgn:          .byte 0
+cb_a_wx_lo           = SHIP_SLOT_A + INWK_X_LO
+cb_a_wx_hi           = SHIP_SLOT_A + INWK_X_HI
+cb_a_wx_sgn          = SHIP_SLOT_A + INWK_X_SGN
+cb_a_wy_lo           = SHIP_SLOT_A + INWK_Y_LO
+cb_a_wy_hi           = SHIP_SLOT_A + INWK_Y_HI
+cb_a_wy_sgn          = SHIP_SLOT_A + INWK_Y_SGN
+cb_a_zdist           = SHIP_SLOT_A + INWK_Z_LO
+cb_a_z_sgn           = SHIP_SLOT_A + INWK_Z_SGN
+
+cb_b_wx_lo           = SHIP_SLOT_B + INWK_X_LO
+cb_b_wx_hi           = SHIP_SLOT_B + INWK_X_HI
+cb_b_wx_sgn          = SHIP_SLOT_B + INWK_X_SGN
+cb_b_wy_lo           = SHIP_SLOT_B + INWK_Y_LO
+cb_b_wy_hi           = SHIP_SLOT_B + INWK_Y_HI
+cb_b_wy_sgn          = SHIP_SLOT_B + INWK_Y_SGN
+cb_b_zdist           = SHIP_SLOT_B + INWK_Z_LO
+cb_b_z_sgn           = SHIP_SLOT_B + INWK_Z_SGN
 
 
 ;---------------------------------------------------------------------------------------
@@ -149,13 +155,13 @@ cb_b_z_sgn:          .byte 0
 ; writes here; compute_effective_orientation unpacks the hi bytes for the
 ; renderer's matrix-vector multiply.
 ;---------------------------------------------------------------------------------------
-cb_a_nosev:          .fill 6, 0
-cb_a_roofv:          .fill 6, 0
-cb_a_sidev:          .fill 6, 0
+cb_a_nosev           = SHIP_SLOT_A + INWK_NOSEV_X_LO
+cb_a_roofv           = SHIP_SLOT_A + INWK_ROOFV_X_LO
+cb_a_sidev           = SHIP_SLOT_A + INWK_SIDEV_X_LO
 
-cb_b_nosev:          .fill 6, 0
-cb_b_roofv:          .fill 6, 0
-cb_b_sidev:          .fill 6, 0
+cb_b_nosev           = SHIP_SLOT_B + INWK_NOSEV_X_LO
+cb_b_roofv           = SHIP_SLOT_B + INWK_ROOFV_X_LO
+cb_b_sidev           = SHIP_SLOT_B + INWK_SIDEV_X_LO
 
 
 ;---------------------------------------------------------------------------------------
@@ -163,8 +169,8 @@ cb_b_sidev:          .fill 6, 0
 ; ship.nosev * ship.speed (in world frame), giving each cobra independent
 ; motion along its own facing. See compute_ship_velocity.
 ;---------------------------------------------------------------------------------------
-cb_a_speed:          .byte 0
-cb_b_speed:          .byte 0
+cb_a_speed           = SHIP_SLOT_A + INWK_SPEED
+cb_b_speed           = SHIP_SLOT_B + INWK_SPEED
 
 
 ;---------------------------------------------------------------------------------------
@@ -175,10 +181,10 @@ cb_b_speed:          .byte 0
 ; the upstream Part 8 rule -- mag -- 1 each frame unless mag == $7F, the
 ; no-damping marker -- before invoking mveit_rotate_self_block).
 ;---------------------------------------------------------------------------------------
-cb_a_self_alpha:     .byte 0            ; roll  counter (sign+mag, INWK+29 shape)
-cb_a_self_beta:      .byte 0            ; pitch counter (sign+mag, INWK+30 shape)
-cb_b_self_alpha:     .byte 0
-cb_b_self_beta:      .byte 0
+cb_a_self_alpha      = SHIP_SLOT_A + INWK_ALPHA ; roll  counter (sign+mag)
+cb_a_self_beta       = SHIP_SLOT_A + INWK_BETA  ; pitch counter (sign+mag)
+cb_b_self_alpha      = SHIP_SLOT_B + INWK_ALPHA
+cb_b_self_beta       = SHIP_SLOT_B + INWK_BETA
 
 
 ;---------------------------------------------------------------------------------------

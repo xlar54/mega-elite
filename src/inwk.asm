@@ -3,17 +3,18 @@
 ; primitives. Models upstream Elite's INWK / K% / FRIN / GINF / NIOS / ZINF.
 ;
 ; INWK ("inner workspace") is a 37-byte (NI) contiguous block holding the
-; full state of the currently-being-processed ship. Every ship-aware
-; routine (MVEIT, TACTICS, the renderer, scanner) operates on INWK rather
-; than on per-ship state, so each routine is written ONCE; supporting N
-; ships is just adding K% slots and FRIN entries.
+; full state of the currently-being-processed ship in the original Elite.
+; This port now stores live ship core state in the same NI-byte shape inside
+; K_PCT. The current ship-aware routines address those K_PCT slots directly
+; through pointer LUTs; the INWK scratch and NIOS copy helpers remain here for
+; routines that we later port more literally from upstream.
 ;
 ; Per-ship persistent state lives in K%, a NOSH-element table of NI-byte
 ; ship slots. The active-slot list is FRIN[0..NOSH] (zero-terminated). A
 ; slot X is "alive" iff FRIN[X] != 0; the byte at FRIN[X] is the ship type
 ; (used as an index into the ship blueprint table).
 ;
-; Per-frame main-loop pattern (MAL1 in upstream elite-source.asm):
+; Original per-frame main-loop pattern (MAL1 in upstream elite-source.asm):
 ;
 ;   for X = 0..NOSH-1:
 ;       slot_type = FRIN[X]

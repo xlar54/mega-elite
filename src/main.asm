@@ -248,9 +248,9 @@ act_table:
 ;
 ;   elite_math   - HW multiplier/divider wrappers + the FMLTU / DVID
 ;                  routines lifted from upstream Elite.
-;   inwk         - INWK / K% / FRIN scratch + ZINF / GINF / NIOS load+store
-;                  (the upstream Elite ship-workspace primitives, not yet
-;                  the source of truth for state -- see ships.asm).
+;   inwk         - INWK / K% / FRIN layout + ZINF / GINF / NIOS load+store.
+;                  Core live ship state is now stored in K% slots, while the
+;                  current routines address those slots through LUTs.
 ;   physics      - sign-magnitude rotation primitives, MVEIT, TIDY,
 ;                  per-ship velocity integration, compute_zdist; staggered
 ;                  TIDY via mcnt EOR slot. mveit_advance_one is the
