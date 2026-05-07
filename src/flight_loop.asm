@@ -736,11 +736,16 @@ _ac_pitch_dz_done:
         ;     orientation with the vector from itself to the player, so
         ;     the next mveit_advance rotates its orient toward us. Runs
         ;     BEFORE mveit_advance so the new rates take effect this frame.
+        ; tactics_update clobbers X (signed_add returns the sign byte in
+        ; X), so save the loop slot to xsav before the JSR and restore
+        ; before the INX. Same XSAV pattern upstream's MAL1 uses.
         ldx #0
 _ac_tac_loop:
         lda FRIN,x
         beq _ac_tac_done
+        stx ac_xsav
         jsr tactics_update
+        ldx ac_xsav
         inx
         bra _ac_tac_loop
 _ac_tac_done:
@@ -1036,6 +1041,7 @@ _lcs_done:
 
 
 ac_key:              .byte 0
+ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
 cb_roll_rate:        .byte 0
 ; cb_pitch_rate is 16-bit signed (cb_pitch_rate = low byte, cb_pitch_rate_hi =
 ; high/sign-extension byte). Wider than 8-bit so the ramp can keep climbing

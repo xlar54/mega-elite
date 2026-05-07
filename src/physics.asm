@@ -969,6 +969,11 @@ _mva_beta_done:
         ; Walk FRIN, advancing every active ship. Slot 0 (the player's
         ; current target) is frozen while its death flash is active so
         ; the explosion ring doesn't drift mid-explosion.
+        ;
+        ; mveit_advance_one clobbers X (uses it for LUT lookups, calls
+        ; into TIDY/MVS4/MVS5 that don't preserve X), so save the loop
+        ; slot to mva_xsav before the JSR and restore before the INX --
+        ; matches upstream's STX XSAV / LDX XSAV pattern around MAL1.
         ldx #0
 _mva_loop:
         lda FRIN,x
@@ -976,14 +981,19 @@ _mva_loop:
         cpx #0
         bne _mva_advance
         lda cb_death_flash
-        bne _mva_skip                   ; freeze slot 0 mid-flash
+        bne _mva_skip                   ; freeze slot 0 mid-flash (X still has slot)
 _mva_advance:
+        stx mva_xsav
         jsr mveit_advance_one
+        ldx mva_xsav
 _mva_skip:
         inx
         bra _mva_loop
 _mva_done:
         rts
+
+
+mva_xsav:         .byte 0           ; FRIN-loop slot save across mveit_advance_one
 
 
 ; mcnt is the free-running per-frame counter, retained as a generic
