@@ -990,12 +990,17 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; Title TIDY bypassed: same reason as in-game (see physics.asm
-        ; mveit_advance_one). MVS4 alone keeps the title cobra's basis
-        ; close enough to unit length over typical attract-screen
-        ; lifetimes (re-entered fresh each time load_commander_screen
-        ; runs).
+        ; Step 0: TIDY every 16 frames (matches in-game cadence).
         inc lcs_tick
+        lda lcs_tick
+        and #$0F
+        bne _lcs_skip_tidy
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
+_lcs_skip_tidy:
 
         ; Step 4: MVS4 rate-based rotation (rotation amount proportional to
         ; alpha/beta magnitude). MVS5 (fixed 1/16 rad step regardless of
