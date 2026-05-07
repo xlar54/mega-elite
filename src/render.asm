@@ -1777,19 +1777,15 @@ sidewinder_blueprint:
 ; collapses already done for tactics, mveit, and respawn.
 ;
 ; Inputs:  X = ship slot index (0 = cobra A, 1 = cobra B)
-;          cb_color is set by the caller (typically COBRA_COLOR; the death
-;          flash on slot 0 swaps to draw_explosion which ignores cb_color).
+;          cb_color is set by the caller (typically COBRA_COLOR; exploding
+;          slots swap to draw_explosion, which ignores cb_color).
 ;
 ; Side effects:
 ;   * stages tgt_w* from the ship's pos block
 ;   * compute_target_camera_position fills target_c[xyz]_world; the per-ship
 ;     hi/sgn snapshot is then copied to cb_*_cam_* (used by the radar)
-;   * draw_cobra_at on a non-flashing ship; draw_explosion on slot 0 when
-;     cb_death_flash is non-zero
-;
-; The "render B before A" ordering convention (B first so target_c* ends
-; the frame holding A's state for check_laser_hit) is enforced by the
-; caller, not by this routine.
+;   * draw_cobra_at on a non-flashing ship; draw_explosion when this slot's
+;     INWK+31 explosion timer is non-zero
 ;---------------------------------------------------------------------------------------
 render_one_ship:
         stx ros_slot
@@ -1849,6 +1845,21 @@ _ros_pos_copy:
         lda target_cz_world_sgn
         sta (cur_self_ptr),y
 
+        ; Exploding slots draw a particle ring at their own projected centre.
+        ; The timer lives in INWK+31 for every ship slot now; no more slot-0
+        ; special case here.
+        ldx ros_slot
+        lda ship_expl_lo,x
+        sta ros_bp_ptr
+        lda ship_expl_hi,x
+        sta ros_bp_ptr+1
+        ldy #0
+        lda (ros_bp_ptr),y
+        beq _ros_blueprint
+        sta explosion_timer
+        jmp draw_explosion
+
+_ros_blueprint:
         ; Set the active blueprint for draw_cobra_at. ship_blueprint_lo/hi
         ; are LUT entries holding the ADDRESS of the per-ship blueprint
         ; pointer-storage variable (cb_*_blueprint_ptr), so we need TWO
@@ -1870,16 +1881,6 @@ _ros_pos_copy:
         lda (ros_bp_ptr),y
         sta cur_blueprint_ptr+1
 
-        ; Slot 0 (cobra A) renders the death-flash particle ring instead of
-        ; the blueprint while cb_death_flash is non-zero. Other slots always
-        ; draw their blueprint.
-        ldx ros_slot
-        bne _ros_draw                   ; non-A slots skip the death check
-        lda cb_death_flash
-        bne _ros_explode
-_ros_draw:
         jmp draw_cobra_at               ; tail call
-_ros_explode:
-        jmp draw_explosion
 
 ros_slot: .byte 0

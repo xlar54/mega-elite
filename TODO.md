@@ -26,10 +26,11 @@ Last updated: 2026-05-07
 - [x] Move remaining per-ship metadata into K% / INWK fields:
       energy/HP (`INWK+35`), AI/aggression (`INWK+32`), flags (`INWK+31`,
       `INWK+36`), and per-slot death/explosion state.
-- [ ] Remove single-target globals where they block multiple ships:
-      `cb_hp` and `cb_death_flash` are now slot-0 aliases, but `cb_color`,
-      `cb_fire_*`, laser hit testing, and death rendering still assume one
-      current target.
+- [x] Remove single-target globals where they block multiple ships:
+      laser hit testing now chooses the nearest active hit slot, damage uses
+      per-slot energy, and each slot renders/freezes/ticks its own explosion.
+      `cb_hp` and `cb_death_flash` remain legacy slot-0 aliases for older
+      setup/title call sites.
 - [ ] Replace two hard-coded active ships with a real active-slot lifecycle:
       allocate slot, initialise slot, mark FRIN entry, expire/respawn/remove.
 - [ ] Convert rendering order to iterate FRIN when visual ordering is ready.

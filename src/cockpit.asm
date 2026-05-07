@@ -7,8 +7,8 @@
 ; that update each frame inside the flight loop:
 ;
 ;   * Player combat: draw_lasers and draw_crosshair render the player ship's
-;     pulse beams + reticle to the bitmap; check_laser_hit runs the bounding-
-;     sphere test against the most recently rendered target's camera-frame
+;     pulse beams + reticle to the bitmap; select_laser_target walks FRIN and
+;     runs the bounding-sphere test against each active ship's camera-frame
 ;     centre. draw_explosion paints a 12-particle ring on a downed ship.
 ;
 ;   * Bars + gauges: redraw_sp_bar (speed) and redraw_rl_bar / redraw_dc_bar
@@ -33,8 +33,8 @@
 ; apparent (x_lo, y_lo) in camera-frame coords satisfies
 ; (x_lo^2 + y_lo^2) <= COBRA_TGT_AREA, with x_hi and y_hi both zero. The target
 ; area constant lives in the cobra's blueprint at offset +1..+2 ($41 $23 -> 9025
-; -> bounding radius ~95). Cobra has cb_hp shots before the death flash renders
-; it red for DEATH_FLASH_FRAMES, then respawns at COBRA_Z_MAX with full HP.
+; -> bounding radius ~95). Each target has INWK+35 energy before its INWK+31
+; death flash renders a particle ring, then respawns at COBRA_Z_MAX with full HP.
 COBRA_TGT_AREA_LO  = $41
 COBRA_TGT_AREA_HI  = $23
 COBRA_HP_MAX       = 8
@@ -132,6 +132,96 @@ _hit_yes:
 
 hit_sq_lo: .byte 0
 hit_sq_hi: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; select_laser_target - choose the nearest active ship intersected by the
+; player's laser line.
+;
+; Returns: C set on hit, C clear on miss.
+;          X = hit slot and laser_target_slot = hit slot on success.
+;
+; The old combat path depended on render order: B was drawn first, A last,
+; leaving target_c* holding slot 0 for check_laser_hit. This routine makes
+; target selection explicit. It walks FRIN, skips exploding slots, stages
+; each slot's position through compute_target_camera_position, runs the same
+; HITCH-style sphere check, and keeps the nearest positive-z hit.
+;---------------------------------------------------------------------------------------
+select_laser_target:
+        lda #$FF
+        sta laser_target_slot
+        sta laser_best_z_lo
+        sta laser_best_z_hi
+
+        ldx #0
+_slt_loop:
+        lda FRIN,x
+        beq _slt_done
+        stx laser_scan_slot
+
+        ; Skip ships already in their explosion/respawn flash.
+        lda ship_expl_lo,x
+        sta cur_self_ptr
+        lda ship_expl_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda (cur_self_ptr),y
+        bne _slt_next
+
+        ; Stage this slot's position into tgt_w* for the shared camera helper.
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #0
+_slt_pos_copy:
+        lda (cur_pos_ptr),y
+        sta tgt_wx_lo,y
+        iny
+        cpy #9
+        bne _slt_pos_copy
+
+        jsr compute_target_camera_position
+        jsr check_laser_hit
+        bcc _slt_next
+
+        ; Keep the nearest hit. check_laser_hit already rejected behind/near
+        ; ships, so unsigned z magnitude comparison is enough here.
+        lda target_cz_world_hi
+        cmp laser_best_z_hi
+        bcc _slt_accept
+        bne _slt_next
+        lda target_cz_world_lo
+        cmp laser_best_z_lo
+        bcs _slt_next
+
+_slt_accept:
+        lda laser_scan_slot
+        sta laser_target_slot
+        lda target_cz_world_lo
+        sta laser_best_z_lo
+        lda target_cz_world_hi
+        sta laser_best_z_hi
+
+_slt_next:
+        ldx laser_scan_slot
+        inx
+        bra _slt_loop
+
+_slt_done:
+        lda laser_target_slot
+        bmi _slt_miss
+        tax
+        sec
+        rts
+_slt_miss:
+        clc
+        rts
+
+laser_target_slot: .byte $FF
+laser_scan_slot:   .byte 0
+laser_best_z_lo:   .byte $FF
+laser_best_z_hi:   .byte $FF
 
 
 ;---------------------------------------------------------------------------------------
@@ -284,35 +374,51 @@ draw_crosshair:
 
 ;---------------------------------------------------------------------------------------
 ; draw_explosion - Elite-style expanding particle cloud, drawn while
-; cb_death_flash > 0. Replaces the per-frame "render the cobra in red" flash
-; with a ring of dots that scales outward from the cockpit centre.
+; explosion_timer > 0. Replaces the per-frame "render the cobra in red" flash
+; with a ring of dots that scales outward from the ship's projected centre.
 ;
 ; Each particle sits at a fixed angle around a circle (the expl_d[xy]_*
 ; tables); its distance from centre is the current radius. Radius grows
-; from 0 at the moment of death (cb_death_flash = DEATH_FLASH_FRAMES) to
+; from 0 at the moment of death (timer = DEATH_FLASH_FRAMES) to
 ; (DEATH_FLASH_FRAMES * EXPLOSION_RADIUS_SCALE) at flash end. Same particles
 ; replotted each frame at growing distances -> smooth radial expansion.
 ;
-; Centre is fixed at (COBRA_CX, COBRA_CY) for V1. The ship is paused (mveit
-; freezes its position during death flash) so this is a reasonable
-; approximation when the player is roughly head-on; we can perspective-
-; project the ship's actual cam-frame position later if drift is visible.
-;
-; No-op if cb_death_flash is 0.
+; Inputs: target_c[xyz]_world = exploding ship centre, explosion_timer = its
+; INWK+31 timer. No-op if timer is 0 or the centre is not projectable.
 ;---------------------------------------------------------------------------------------
 
 N_EXPLOSION_PARTICLES   = 12
 EXPLOSION_RADIUS_SCALE  = 2
 
 draw_explosion:
-        lda cb_death_flash
+        lda explosion_timer
         beq _de_done
 
-        ; radius = (DEATH_FLASH_FRAMES - cb_death_flash) * EXPLOSION_RADIUS_SCALE
+        ; Project the ship centre by asking project_rotated to project a zero
+        ; local vector relative to the already-staged target centre.
+        lda #0
+        sta rx_mag
+        sta rx_sgn
+        sta ry_mag
+        sta ry_sgn
+        sta rz_mag
+        sta rz_sgn
+        sta cb_idx
+        jsr project_rotated
+        lda vertex_screen_valid
+        beq _de_done
+        lda vertex_screen_x_lo
+        sta explosion_cx_lo
+        lda vertex_screen_x_hi
+        sta explosion_cx_hi
+        lda vertex_screen_y
+        sta explosion_cy
+
+        ; radius = (DEATH_FLASH_FRAMES - explosion_timer) * EXPLOSION_RADIUS_SCALE
         ; (Grows from 0 at start of explosion to ~60 at the end.)
         sec
         lda #DEATH_FLASH_FRAMES
-        sbc cb_death_flash
+        sbc explosion_timer
         asl                             ; *2 = EXPLOSION_RADIUS_SCALE
         sta explosion_radius
 
@@ -345,38 +451,38 @@ _de_loop:
         lda expl_dy_sgn,x
         sta _de_dy_sgn
 
-        ; --- screen_x = COBRA_CX + signed dx (16-bit, plot_x is word) ---
+        ; --- screen_x = explosion_cx + signed dx (16-bit, plot_x is word) ---
         bit _de_dx_sgn
         bmi _de_dx_neg
         clc
-        lda #<COBRA_CX
+        lda explosion_cx_lo
         adc _de_dx_mag
         sta plot_x
-        lda #>COBRA_CX
+        lda explosion_cx_hi
         adc #0
         sta plot_x+1
         bra _de_dx_set
 _de_dx_neg:
         sec
-        lda #<COBRA_CX
+        lda explosion_cx_lo
         sbc _de_dx_mag
         sta plot_x
-        lda #>COBRA_CX
+        lda explosion_cx_hi
         sbc #0
         sta plot_x+1
 _de_dx_set:
 
-        ; --- screen_y = COBRA_CY + signed dy (8-bit, plot_y is byte) ---
+        ; --- screen_y = explosion_cy + signed dy (8-bit, plot_y is byte) ---
         bit _de_dy_sgn
         bmi _de_dy_neg
         clc
-        lda #COBRA_CY
+        lda explosion_cy
         adc _de_dy_mag
         sta plot_y
         bra _de_dy_set
 _de_dy_neg:
         sec
-        lda #COBRA_CY
+        lda explosion_cy
         sbc _de_dy_mag
         sta plot_y
 _de_dy_set:
@@ -402,6 +508,10 @@ expl_dy_mag: .byte   0,  63, 110, 127, 110,  63,   0,  63, 110, 127, 110,  63
 expl_dy_sgn: .byte $00, $00, $00, $00, $00, $00, $00, $80, $80, $80, $80, $80
 
 explosion_radius: .byte 0
+explosion_timer:  .byte 0
+explosion_cx_lo:  .byte 0
+explosion_cx_hi:  .byte 0
+explosion_cy:     .byte 0
 _de_idx:          .byte 0
 _de_dx_mag:       .byte 0
 _de_dx_sgn:       .byte 0
@@ -2155,5 +2265,4 @@ dash_label_table:
         ; scanner title centred under the dish
         .word elite_dash_lbl
         .byte 24, 18
-
 

@@ -980,8 +980,8 @@ _mva_loop:
         beq _mva_done
         stx mva_xsav
 
-        ; Freeze exploding slots generically. The current combat path only
-        ; sets slot 0's timer, but the state now lives in every K% slot.
+        ; Freeze exploding slots generically. The combat path writes the hit
+        ; ship's INWK+31 timer, so this applies to any active slot.
         lda ship_expl_lo,x
         sta pos_a_ptr
         lda ship_expl_hi,x

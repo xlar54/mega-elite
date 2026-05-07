@@ -208,10 +208,9 @@ cb_b_self_beta       = SHIP_SLOT_B + INWK_BETA
 
 ;---------------------------------------------------------------------------------------
 ; Per-ship gameplay metadata from the tail of Elite's INWK block.
-; These are now slot-local fields rather than single globals. The current
-; combat code still treats slot 0 as the active laser target, so cb_hp and
-; cb_death_flash remain compatibility aliases to slot 0 until targeting is
-; generalised.
+; These are slot-local fields rather than single globals. cb_hp and
+; cb_death_flash remain legacy aliases to slot 0 for older setup/title code;
+; in-game laser targeting, damage, and explosion rendering use the LUTs below.
 ;---------------------------------------------------------------------------------------
 cb_a_expl            = SHIP_SLOT_A + INWK_EXPL
 cb_a_ai              = SHIP_SLOT_A + INWK_AI
@@ -223,8 +222,8 @@ cb_b_ai              = SHIP_SLOT_B + INWK_AI
 cb_b_energy          = SHIP_SLOT_B + INWK_ENERGY
 cb_b_newb            = SHIP_SLOT_B + INWK_NEWB
 
-cb_death_flash       = cb_a_expl        ; current target explosion timer
-cb_hp                = cb_a_energy      ; current target HP/energy
+cb_death_flash       = cb_a_expl        ; legacy slot-0 explosion alias
+cb_hp                = cb_a_energy      ; legacy slot-0 HP/energy alias
 
 
 ;---------------------------------------------------------------------------------------

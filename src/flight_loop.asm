@@ -525,19 +525,30 @@ _ac_tick_flash:
         beq _ac_tick_death
         dec cb_fire_flash
 _ac_tick_death:
-        ; Death flash: render in red for DEATH_FLASH_FRAMES frames, then respawn
-        ; the cobra fresh on the transition to zero. While flashing we skip the
-        ; fire detection and the speed advance so the carcass freezes in place.
-        lda cb_death_flash
-        beq _ac_check_fire
-        dec cb_death_flash
-        bne _ac_drain                   ; still flashing -- skip fire/speed
-        ; Just transitioned 1 -> 0: respawn the cobra fresh.
+        ; Death flash: every active slot has an INWK+31 explosion timer.
+        ; Tick all active timers; a slot that transitions 1 -> 0 respawns.
         ldx #0
-        jsr respawn_ship
-        lda #COBRA_HP_MAX
-        sta cb_hp
-        bra _ac_drain                   ; no fire on the same frame as respawn
+_ac_death_loop:
+        lda FRIN,x
+        beq _ac_check_fire
+        stx ac_xsav
+        lda ship_expl_lo,x
+        sta cur_self_ptr
+        lda ship_expl_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda (cur_self_ptr),y
+        beq _ac_death_next
+        sec
+        sbc #1
+        sta (cur_self_ptr),y
+        bne _ac_death_next              ; still flashing
+        ldx ac_xsav
+        jsr respawn_ship                ; timer just ended -> fresh ship
+_ac_death_next:
+        ldx ac_xsav
+        inx
+        bra _ac_death_loop
 
 _ac_check_fire:
         ; SPACE held + cooldown ready -> fire one shot.
@@ -557,18 +568,35 @@ _ac_check_fire:
         lda #0
         jsr audio_play
 
-        ; Hit if the line of fire passes through the cobra's bounding sphere.
-        ; check_laser_hit returns C set when the cobra's projected centre is
-        ; within sqrt(COBRA_TGT_AREA) world-units of the crosshair.
-        jsr check_laser_hit
+        ; Hit if the line of fire passes through any active ship's bounding
+        ; sphere. select_laser_target returns the nearest hit slot in X and
+        ; laser_target_slot, skipping ships already exploding.
+        jsr select_laser_target
         bcc _ac_drain                   ; missed -> drop into key drain
 
 _ac_fire_hit:
-        dec cb_hp
+        stx ac_xsav                     ; hit slot
+        lda ship_energy_lo,x
+        sta cur_self_ptr
+        lda ship_energy_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda (cur_self_ptr),y
+        beq _ac_drain                   ; defensive: already dead
+        sec
+        sbc #1
+        sta (cur_self_ptr),y
         bne _ac_drain
-        ; HP just hit zero -- start the death flash.
+
+        ; Energy just hit zero -- start this slot's death flash.
+        ldx ac_xsav
+        lda ship_expl_lo,x
+        sta cur_self_ptr
+        lda ship_expl_hi,x
+        sta cur_self_ptr+1
+        ldy #0
         lda #DEATH_FLASH_FRAMES
-        sta cb_death_flash
+        sta (cur_self_ptr),y
         ; SID: cobra exploding (sfxhit).
         lda #2
         jsr audio_play
@@ -777,13 +805,11 @@ _ac_after_speed:
 .endif
         jsr update_and_plot_stars       ; star field first
 
-        ; --- Per-ship render. B first so target_c[xyz]_world ends the frame
-        ;     holding A's data for check_laser_hit and the death-flash
-        ;     handler. render_one_ship reads the slot's pos block + orient
-        ;     + blueprint via the LUTs in ships.asm, snapshots the camera-
-        ;     frame coords back into cb_*_cam_* for the radar, then draws
-        ;     either the blueprint or (slot 0 only, while cb_death_flash is
-        ;     non-zero) the expanding particle ring.
+        ; --- Per-ship render. render_one_ship reads the slot's pos block +
+        ;     orient + blueprint via the LUTs in ships.asm, snapshots the
+        ;     camera-frame coords back into cb_*_cam_* for the radar, then
+        ;     draws either the blueprint or that slot's expanding particle
+        ;     ring while its INWK+31 explosion timer is non-zero.
         lda #COBRA_COLOR
         sta cb_color
         ldx #1
