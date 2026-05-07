@@ -89,15 +89,14 @@ cb_tmp        = $BF
 
 
 ; --- tunables ---
-; The ship's z-distance is animated between Z_MID +/- Z_AMP. All Z
-; constants are scaled to the upstream Elite $60 = 1.0 orient scale: the
-; projection's effective magnitude bottoms out at 96 (was 255 in our
-; pre-refactor packed orient), so the world Z values are also scaled by
-; ~96/255 to keep silhouettes and parallax behaviour the same on screen.
-; If silhouettes look too small, drop these further (closer Z); too big,
-; raise them. Pre-refactor values are noted in parentheses.
-COBRA_Z_MID     = 320                   ; was 850
-COBRA_Z_AMP     = 75                    ; was 200 (peak sin*amp/256 sweep amplitude)
+; The ship's z-distance is animated between Z_MID +/- Z_AMP. World
+; geometry values are on the original (historic) scale: the orient
+; widening kept storage on Elite's $60 = 1.0, but compute_effective_orientation
+; rescales the renderer's eff_*_mag back up to the 0..255 range, so
+; projection / world geometry / blueprint vertex magnitudes all stay
+; on the same scale they had pre-widening.
+COBRA_Z_MID     = 850
+COBRA_Z_AMP     = 200                   ; amplitude in world units (peak sin*amp/256)
 COBRA_CX        = 160
 COBRA_CY        = 70                    ; raised fore-view centre
 COBRA_COLOR     = $0d                   ; light green
@@ -149,13 +148,12 @@ ROLL_TICK_DIV   = 2                     ; frames per roll acceleration/decelerat
 ; ship's nose instead of staying pinned to old world-Z.
 SPEED_MAX       = 40                    ; matches Elite DELTA's 1..40 range
 SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop)
-; Z_MIN must keep the cobra fully on-screen. With orient scale $60 = 1.0,
-; the worst-case rotated extent in screen units is vertex_max * 96 / z; for
-; Z_MIN=96 and vertex_max ~127, that's 127 * 96 / 96 = 127 -- still inside
-; the 320-wide viewport with the cobra centered. Pre-refactor scale used
-; 255 instead of 96 in that numerator, hence the 5000-vs-1880 Z_MAX shift.
-COBRA_Z_MIN     = 96                    ; was 250 (close-pass distance)
-COBRA_Z_MAX     = 1880                  ; was 5000 (spawn distance)
+; Z_MIN must keep the cobra fully on-screen. Worst case rotated extent is
+; sqrt(128^2 + 90^2) ~= 156 in xz and 94 in y. With Z_MIN=250 -> world_z
+; >= 94 -> max delta_x = 156*255/94 = 423; in practice the cobra stays
+; on-screen because the renderer clips off-viewport edges anyway.
+COBRA_Z_MIN     = 250                   ; close-pass distance: ship fills viewport
+COBRA_Z_MAX     = 5000                  ; spawn far enough to start as a tiny dot
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
 COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0
@@ -807,7 +805,7 @@ _ac_done:
 ;   z = 1 * 256 + 210 = 466. Closer than COBRA_Z_MID so the cobra fills
 ;   more of the viewport and the natural ~2x silhouette-width variation
 ;   between head-on and edge-on poses doesn't read as the ship "jumping".
-LCS_Z_DIST = 175                       ; was 466 (scaled for $60 orient)
+LCS_Z_DIST = 466
 
 load_commander_screen:
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---

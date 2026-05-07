@@ -160,10 +160,11 @@ _sof_pack_sgn: .byte 0
 ; $60 represents +1.0.
 ;
 ; The renderer's matrix-vector multiply (elite_fmltu) takes 8-bit
-; magnitudes, so we extract just the hi byte of each component: mag = hi
-; & $7F (range 0..96), sgn = hi & $80. The lo byte is currently dropped
-; -- it carries the precision MVS4/MVS5 use to accumulate rotations
-; smoothly, but per-vertex projection doesn't need it.
+; magnitudes in the historic 0..255 range. Storage is on the upstream
+; Elite $60 = 1.0 scale (hi byte mag bits in 0..96), so each hi byte
+; is rescaled up to 0..255 via unscale_orient_mag (HW divide, mag * 256 / 96,
+; clamped at $FF). This keeps world geometry / Z constants / blueprint
+; vertex magnitudes on their historic scale while storage matches Elite.
 ;
 ; Inputs:  cur_orient_ptr -> 18-byte orient block
 ; Outputs: eff_nosev_*, eff_roofv_*, eff_sidev_* (mag + sgn per component)
@@ -171,90 +172,119 @@ _sof_pack_sgn: .byte 0
 compute_effective_orientation:
         ; --- nosev (offsets 1, 3, 5 are the hi bytes) ---
         ldy #1
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_nosev_xmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_nosev_xsgn
 
         ldy #3
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_nosev_ymag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_nosev_ysgn
 
         ldy #5
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_nosev_zmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_nosev_zsgn
 
         ; --- roofv (vector base +6; hi bytes at +7, +9, +11) ---
         ldy #7
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_roofv_xmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_roofv_xsgn
 
         ldy #9
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_roofv_ymag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_roofv_ysgn
 
         ldy #11
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_roofv_zmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_roofv_zsgn
 
         ; --- sidev (vector base +12; hi bytes at +13, +15, +17) ---
         ldy #13
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_sidev_xmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_sidev_xsgn
 
         ldy #15
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_sidev_ymag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_sidev_ysgn
 
         ldy #17
-        lda (cur_orient_ptr),y
-        sta ceo_hi
-        and #$7F
+        jsr _ceo_unpack_axis
         sta eff_sidev_zmag
-        lda ceo_hi
-        and #$80
+        lda ceo_sgn
         sta eff_sidev_zsgn
         rts
 
-ceo_hi: .byte 0
+
+;---------------------------------------------------------------------------------------
+; _ceo_unpack_axis - read one orient hi byte and split into rescaled
+; magnitude (0..255 via unscale_orient_mag) + sign byte (bit 7).
+;
+; Inputs:  Y = hi-byte offset within orient block
+;          cur_orient_ptr -> orient block
+; Outputs: A = rescaled magnitude (0..255)
+;          ceo_sgn = sign byte (bit 7 only)
+;---------------------------------------------------------------------------------------
+_ceo_unpack_axis:
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$80
+        sta ceo_sgn
+        lda ceo_hi
+        and #$7F                        ; mag bits (0..96)
+        ; fall through into unscale_orient_mag
+
+
+;---------------------------------------------------------------------------------------
+; unscale_orient_mag - rescale an orient magnitude from the storage range
+; (0..96, where $60 = 1.0) up to the renderer's expected range (0..255,
+; where $FF = 1.0). HW divide A * 256 / 96; clamp at $FF if the quotient
+; overflows. Used by compute_effective_orientation and
+; compute_ship_velocity (both feed values into elite_fmltu, which expects
+; the historic 0..255 magnitude range).
+;
+; Inputs:  A = magnitude on $60 scale (0..96)
+; Outputs: A = magnitude on $FF scale (0..255, clamped at $FF)
+;---------------------------------------------------------------------------------------
+unscale_orient_mag:
+        sta MULTINA+1                   ; A << 8 = A * 256 (numerator)
+        lda #0
+        sta MULTINA
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96                         ; divisor = 96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_ceo_us_wait:
+        bit DIVBUSY
+        bmi _ceo_us_wait
+        lda DIVOUT+5                    ; quotient hi
+        bne _ceo_us_clamp               ; quotient overflows 8 bits
+        lda DIVOUT+4
+        rts
+_ceo_us_clamp:
+        lda #$FF
+        rts
+
+
+ceo_hi:  .byte 0
+ceo_sgn: .byte 0
 
 
 ;---------------------------------------------------------------------------------------

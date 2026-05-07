@@ -852,14 +852,17 @@ _csv_compute:
         asl _csv_speed
         asl _csv_speed
 
-        ; nosev is now 16-bit: hi bytes at offsets 1 (x), 3 (y), 5 (z),
-        ; bit 7 of each hi = sign. Velocity uses just the hi byte (mag bits
-        ; 0..6) -- the lo byte's precision matters only for orient
-        ; integration, not per-frame velocity.
+        ; nosev is 16-bit on the $60 = 1.0 storage scale; rescale each hi
+        ; byte to the historic 0..255 range via _ceo_unscale before feeding
+        ; FMLTU, so per-frame velocity stays in the same world units it
+        ; had pre-orient-widening (otherwise velocities would be 38% of
+        ; intended, since elite_fmltu's mag * speed / 256 is implicitly
+        ; sized to "1.0 = 255").
         ldy #1
         lda (cur_orient_ptr),y          ; nosev_x_hi
         sta _csv_tmp
         and #$7F
+        jsr unscale_orient_mag                ; A = mag rescaled to 0..255
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
@@ -869,9 +872,10 @@ _csv_compute:
         sta ship_dx_sgn
 
         ldy #3
-        lda (cur_orient_ptr),y          ; nosev_y_hi
+        lda (cur_orient_ptr),y
         sta _csv_tmp
         and #$7F
+        jsr unscale_orient_mag
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
@@ -881,9 +885,10 @@ _csv_compute:
         sta ship_dy_sgn
 
         ldy #5
-        lda (cur_orient_ptr),y          ; nosev_z_hi
+        lda (cur_orient_ptr),y
         sta _csv_tmp
         and #$7F
+        jsr unscale_orient_mag
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu

@@ -38,7 +38,7 @@ COBRA_B_INIT_YAW = 32                   ; ~ 45 deg, gentle yaw away from forward
 ; Cobra B's initial-spawn distance (game start only). After death, B respawns
 ; at COBRA_Z_MAX via respawn_ship; this is just for the visible-from-frame-1
 ; setup that puts B mid-distance off the right while A is far ahead.
-COBRA_B_INIT_Z   = 1320                  ; was 3500 (scaled for $60 orient)
+COBRA_B_INIT_Z   = 3500
 
 
 ;---------------------------------------------------------------------------------------
