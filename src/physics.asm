@@ -996,19 +996,389 @@ mcnt:             .byte 0           ; free-running per-frame counter
 
 ;---------------------------------------------------------------------------------------
 ; tidy_ship - Elite-style TIDY: orthonormalize the ship's 18-byte orient
-; block (nosev / roofv / sidev as 16-bit lo+hi pairs) via Gram-Schmidt and
-; a cross product. Called periodically by mveit_advance_one (staggered by
-; slot via mcnt EOR XSAV) to undo the magnitude and orthogonality drift
-; introduced by MVS4/MVS5's small-angle rotation approximation.
+; block via Gram-Schmidt + cross product. Called periodically by
+; mveit_advance_one (staggered by slot via mcnt EOR XSAV) to undo the
+; magnitude and orthogonality drift introduced by MVS4/MVS5's small-angle
+; rotation approximation.
 ;
-; STUB pending a 16-bit reimplementation. MVS4/MVS5's (1 - 1/512) damping
-; bounds short-term drift, so the visual silhouette stays sane for tens of
-; seconds, but over minutes of continuous rotation the orient matrices
-; will deorthonormalise. Restoring TIDY (rewriting project_roofv_perp_nosev
-; and normalize_orient_axis_inplace for lo+hi pairs) is the next commit.
+; Operates on the HIGH BYTES only, matching the upstream TIDY shape: lo
+; bytes carry MVS4/MVS5's accumulated rotation precision and we leave
+; them alone; new hi bytes get rescaled to the $60 = 1.0 unit, so after
+; TIDY the orient (lo, hi) pairs represent magnitudes within ~1/256 of
+; perfect unit length. The renderer reads hi bytes only via
+; compute_effective_orientation, so this is sufficient for visual stability.
+;
+; Algorithm:
+;   1. NORM(nosev_hi)            -- rescale nosev to unit length
+;   2. dot = roofv . nosev       -- 8-bit hi-byte dot product
+;      roofv -= dot * nosev      -- subtract parallel component (per axis)
+;   3. NORM(roofv_hi)            -- rescale the now-perpendicular roofv to unit
+;   4. sidev = nosev x roofv     -- cross product (negate to get roofv x nosev),
+;                                   each element / 96 to stay in $60 scale
+;
+; Inputs:  cur_orient_ptr -> 18-byte orient block (nosev at +0, roofv at +6,
+;          sidev at +12; each vector laid out x_lo, x_hi, y_lo, y_hi, z_lo, z_hi)
+; Outputs: orient block orthonormalised in place (hi bytes only).
 ;---------------------------------------------------------------------------------------
 tidy_ship:
+        ; --- 1. NORM(nosev hi bytes) ---
+        ldy #1                          ; vec_x_hi offset = 1, +2, +4 = y, z
+        jsr _tidy_norm_axis_hi
+
+        ; --- 2. roofv -= (roofv . nosev) * nosev (hi bytes) ---
+        jsr _tidy_perp_roofv
+
+        ; --- 3. NORM(roofv hi bytes) ---
+        ldy #7
+        jsr _tidy_norm_axis_hi
+
+        ; --- 4. sidev = nosev x roofv, each / 96 ---
+        ; sidev_x = (ny*rz - nz*ry) / 96
+        ; sidev_y = (nz*rx - nx*rz) / 96
+        ; sidev_z = (nx*ry - ny*rx) / 96
+        ; (Match upstream's sign convention: this gives a right-handed sidev.)
+        ldy #3                          ; nosev_y_hi
+        lda (cur_orient_ptr),y
+        sta tidy_b
+        ldy #11                         ; roofv_z_hi
+        lda (cur_orient_ptr),y
+        sta tidy_c
+        ldy #5                          ; nosev_z_hi
+        lda (cur_orient_ptr),y
+        sta tidy_d
+        ldy #9                          ; roofv_y_hi
+        lda (cur_orient_ptr),y
+        sta tidy_e
+        jsr _tidy_cross_div96
+        ldy #13                         ; sidev_x_hi
+        sta (cur_orient_ptr),y
+
+        ldy #5                          ; nosev_z_hi
+        lda (cur_orient_ptr),y
+        sta tidy_b
+        ldy #7                          ; roofv_x_hi
+        lda (cur_orient_ptr),y
+        sta tidy_c
+        ldy #1                          ; nosev_x_hi
+        lda (cur_orient_ptr),y
+        sta tidy_d
+        ldy #11                         ; roofv_z_hi
+        lda (cur_orient_ptr),y
+        sta tidy_e
+        jsr _tidy_cross_div96
+        ldy #15                         ; sidev_y_hi
+        sta (cur_orient_ptr),y
+
+        ldy #1                          ; nosev_x_hi
+        lda (cur_orient_ptr),y
+        sta tidy_b
+        ldy #9                          ; roofv_y_hi
+        lda (cur_orient_ptr),y
+        sta tidy_c
+        ldy #3                          ; nosev_y_hi
+        lda (cur_orient_ptr),y
+        sta tidy_d
+        ldy #7                          ; roofv_x_hi
+        lda (cur_orient_ptr),y
+        sta tidy_e
+        jsr _tidy_cross_div96
+        ldy #17                         ; sidev_z_hi
+        sta (cur_orient_ptr),y
         rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_norm_axis_hi - normalize the hi bytes of one orient vector to unit
+; length on the $60 scale.
+;
+; Inputs:  Y = byte offset of vec_x_hi within the orient block (1, 7, or 13)
+;          cur_orient_ptr -> orient block
+; Effect:  Reads three signed-mag 8-bit hi bytes at offsets Y, Y+2, Y+4.
+;          Computes |v| via squa + ll5. Divides each component by |v| with
+;          $60 = 1.0 scale via elite_tis2. Writes back to the same offsets.
+;          If |v| = 0 the vector is left untouched (degenerate case bail).
+;---------------------------------------------------------------------------------------
+_tidy_norm_axis_hi:
+        sty tidy_y_save
+        lda (cur_orient_ptr),y
+        sta tidy_x_byte
+        iny
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_y_byte
+        iny
+        iny
+        lda (cur_orient_ptr),y
+        sta tidy_z_byte
+
+        ; (em_R em_Q) = x*x  (squared magnitudes; sign doesn't matter)
+        lda tidy_x_byte
+        and #$7F
+        jsr elite_squa                  ; (A em_P) = |x|*|x|
+        sta em_R
+        lda em_P
+        sta em_Q
+
+        ; Add y*y to (em_R em_Q)
+        lda tidy_y_byte
+        and #$7F
+        jsr elite_squa
+        sta tidy_t                      ; T = high byte of y^2
+        clc
+        lda em_P
+        adc em_Q
+        sta em_Q
+        lda tidy_t
+        adc em_R
+        sta em_R
+
+        ; Add z*z
+        lda tidy_z_byte
+        and #$7F
+        jsr elite_squa
+        sta tidy_t
+        clc
+        lda em_P
+        adc em_Q
+        sta em_Q
+        lda tidy_t
+        adc em_R
+        sta em_R
+
+        ; em_Q = sqrt((em_R em_Q)) = |v|
+        jsr elite_ll5
+
+        ; If |v| = 0, bail (vector is zero).
+        lda em_Q
+        beq _tna_done
+
+        ; Divide each component by Q with 96 scale (signs preserved).
+        lda tidy_x_byte
+        jsr elite_tis2
+        sta tidy_x_byte
+
+        lda tidy_y_byte
+        jsr elite_tis2
+        sta tidy_y_byte
+
+        lda tidy_z_byte
+        jsr elite_tis2
+        sta tidy_z_byte
+
+        ; Write back at offsets Y, Y+2, Y+4
+        ldy tidy_y_save
+        lda tidy_x_byte
+        sta (cur_orient_ptr),y
+        iny
+        iny
+        lda tidy_y_byte
+        sta (cur_orient_ptr),y
+        iny
+        iny
+        lda tidy_z_byte
+        sta (cur_orient_ptr),y
+_tna_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_perp_roofv - subtract the parallel-to-nosev component out of roofv
+; (Gram-Schmidt step). After this, roofv . nosev ~ 0 (orthogonal).
+;
+;   dot = nosev_x*roofv_x + nosev_y*roofv_y + nosev_z*roofv_z
+;         (signed-mag 8-bit dot product on the hi bytes)
+;   for axis in x/y/z:
+;       roofv_axis -= dot * nosev_axis / 256
+;       (i.e. subtract the projected component on each axis)
+;
+; Inputs:  cur_orient_ptr -> orient block (nosev at +0, roofv at +6)
+; Outputs: roofv hi bytes mutated in place
+;---------------------------------------------------------------------------------------
+_tidy_perp_roofv:
+        ; --- Compute dot = nosev . roofv (hi bytes, sign-mag 8-bit) ---
+        ; dot_x = nosev_x * roofv_x
+        ldy #1                          ; nosev_x_hi
+        lda (cur_orient_ptr),y
+        sta em_Q
+        ldy #7                          ; roofv_x_hi
+        lda (cur_orient_ptr),y
+        jsr elite_mult1                 ; (A em_P) = signed product
+        ; Use just the hi byte of the product (8-bit signed-mag) for sa_a
+        sta sa_a_mag
+        and #$80
+        sta sa_a_sgn
+        lda sa_a_mag
+        and #$7F
+        sta sa_a_mag
+
+        ; dot_y = nosev_y * roofv_y
+        ldy #3
+        lda (cur_orient_ptr),y
+        sta em_Q
+        ldy #9
+        lda (cur_orient_ptr),y
+        jsr elite_mult1
+        sta sa_b_mag
+        and #$80
+        sta sa_b_sgn
+        lda sa_b_mag
+        and #$7F
+        sta sa_b_mag
+
+        ; dot += dot_y
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        ; dot_z = nosev_z * roofv_z
+        ldy #5
+        lda (cur_orient_ptr),y
+        sta em_Q
+        ldy #11
+        lda (cur_orient_ptr),y
+        jsr elite_mult1
+        sta sa_b_mag
+        and #$80
+        sta sa_b_sgn
+        lda sa_b_mag
+        and #$7F
+        sta sa_b_mag
+
+        jsr signed_add                  ; A = |dot|, X = dot sign byte
+        sta tidy_dot_mag
+        stx tidy_dot_sgn
+
+        ; --- For each axis: roofv_axis -= dot * nosev_axis / 256 ---
+        ; The hi byte of (dot * nosev_hi) is the parallel-component contribution.
+        ldy #1                          ; nosev_x_hi (offset for nosev) = 1
+        ldx #7                          ; roofv_x_hi (offset for roofv) = 7
+        jsr _tidy_perp_one_axis
+        ldy #3
+        ldx #9
+        jsr _tidy_perp_one_axis
+        ldy #5
+        ldx #11
+        jsr _tidy_perp_one_axis
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_perp_one_axis - subtract dot * nosev_axis/256 from roofv_axis.
+;
+; Inputs:  Y = nosev axis hi-byte offset (1/3/5)
+;          X = roofv axis hi-byte offset (7/9/11)
+;          tidy_dot_mag, tidy_dot_sgn = 8-bit signed-mag dot product
+;          cur_orient_ptr -> orient block
+; Outputs: (cur_orient_ptr),x mutated in place
+;---------------------------------------------------------------------------------------
+_tidy_perp_one_axis:
+        stx tidy_x_save                 ; save roofv axis offset
+        ; subtrahend = dot * nosev_axis (hi byte of product = scaled small)
+        lda (cur_orient_ptr),y          ; nosev_axis hi byte
+        sta em_Q
+        lda tidy_dot_mag
+        ora tidy_dot_sgn                ; combine sign + mag
+        jsr elite_mult1                 ; (A em_P) = dot * nosev_axis
+        ; Take the hi byte of that signed product as the subtrahend.
+        sta sa_b_mag
+        and #$80
+        sta sa_b_sgn
+        lda sa_b_mag
+        and #$7F
+        sta sa_b_mag
+        ; NEGATE so we add (-subtrahend) instead of subtracting.
+        lda sa_b_sgn
+        eor #$80
+        sta sa_b_sgn
+
+        ; sa_a = roofv_axis hi byte
+        ldx tidy_x_save
+        txa
+        tay
+        lda (cur_orient_ptr),y          ; roofv axis hi byte
+        sta sa_a_mag
+        and #$80
+        sta sa_a_sgn
+        lda sa_a_mag
+        and #$7F
+        sta sa_a_mag
+
+        jsr signed_add                  ; A = |sum|, X = sign byte
+        ; Compose result with sign in bit 7
+        sta tidy_t
+        txa
+        and #$80
+        ora tidy_t
+        ldy tidy_x_save
+        sta (cur_orient_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_cross_div96 - compute (B*C - D*E) / 96, signed-mag 8-bit result.
+; Used to build sidev components from the cross product nosev x roofv.
+;
+; Inputs:  tidy_b, tidy_c, tidy_d, tidy_e (signed-mag 8-bit each)
+; Output:  A = (B*C - D*E) / 96, signed-mag 8-bit
+;---------------------------------------------------------------------------------------
+_tidy_cross_div96:
+        ; (em_S em_R) = B * C
+        lda tidy_b
+        sta em_Q
+        lda tidy_c
+        jsr elite_mult1                 ; (A em_P) = signed B*C
+        sta em_S
+        lda em_P
+        sta em_R
+
+        ; (A X) = -D * E + (S R) = B*C - D*E
+        lda tidy_d
+        sta em_Q
+        lda tidy_e
+        eor #$80                        ; -E
+        jsr elite_mad                   ; (A X) = -D*E + (S R)
+
+        ; (A X) is signed-mag 16-bit. Divide by 96.
+        sta tidy_t                      ; sign + |hi|
+        txa
+        sta MULTINA                     ; lo
+        lda tidy_t
+        and #$7F
+        sta MULTINA+1                   ; |hi|
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_tcd_wait:
+        bit DIVBUSY
+        bmi _tcd_wait
+
+        lda DIVOUT+4                    ; quotient (max ~127)
+        sta tidy_t1
+        lda tidy_t
+        and #$80                        ; original sign
+        ora tidy_t1
+        rts
+
+
+tidy_x_byte:    .byte 0
+tidy_y_byte:    .byte 0
+tidy_z_byte:    .byte 0
+tidy_t:         .byte 0
+tidy_t1:        .byte 0
+tidy_y_save:    .byte 0
+tidy_x_save:    .byte 0
+tidy_dot_mag:   .byte 0
+tidy_dot_sgn:   .byte 0
+tidy_b:         .byte 0
+tidy_c:         .byte 0
+tidy_d:         .byte 0
+tidy_e:         .byte 0
 
 
 

@@ -585,3 +585,72 @@ elite_mult1:
 elite_mad:
         jsr elite_mult1                 ; (A em_P) = em_Q * A
         jmp elite_add                   ; (A X) = (A em_P) + (em_S em_R) -- tail call
+
+
+;=======================================================================================
+; elite_tis2 - signed division with the result on the upstream Elite $60 scale.
+;
+;   A = A / em_Q   (rounded toward zero, with 96 representing 1.0)
+;
+; Direct port of upstream TIS2. Used by NORM and TIDY to rescale orient
+; component magnitudes to unit length once the divisor (= |v|, the vector's
+; length) has been computed by elite_ll5.
+;
+; Inputs:  A     = signed-mag dividend (bit 7 sign, bits 0..6 magnitude)
+;          em_Q  = positive divisor (must be > 0; caller guarantees)
+; Outputs: A     = signed-mag quotient on the $60 = 1.0 scale (clamped to
+;                  +/- 96 if |A| >= Q)
+; Clobbers: em_T (sign byte), em_T1 (intermediate quotient)
+;=======================================================================================
+elite_tis2:
+        sta em_T                        ; stash original A (with sign)
+        and #$7F                        ; |A|
+
+        cmp em_Q                        ; |A| >= Q?
+        bcs _tis2_clamp
+
+        ; quotient = (|A| * 96) / Q, computed via HW multiplier + divider.
+        sta MULTINA                     ; |A|
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        ; (16-bit |A|*96) / Q
+        lda MULTOUT
+        sta MULTINA
+        lda MULTOUT+1
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda em_Q
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+_tis2_wait:
+        bit DIVBUSY
+        bmi _tis2_wait
+
+        lda DIVOUT+4                    ; integer quotient lo (result <= 96 so fits)
+        sta em_T1
+        lda em_T
+        and #$80
+        ora em_T1
+        rts
+
+_tis2_clamp:
+        ; |A| >= Q means A/Q >= 1. Saturate at +/- 96.
+        lda em_T
+        and #$80
+        ora #96
+        rts
