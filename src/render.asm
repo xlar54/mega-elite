@@ -905,14 +905,22 @@ _cf_loop:
         sta sma_b_sgn
 
         jsr sm16_add
-        ; Grazing angle counts as visible; without this, silhouette/detail
-        ; edges blink out at exactly perpendicular views.
+        ; Strict dot < 0 = visible. The mag = 0 (perpendicular) case must
+        ; be back-facing, NOT visible: a centred ship has cx = cy = 0, so
+        ; whenever a face normal's rotated z-component crosses zero (engine
+        ; face during side-view rotation, etc) the dot is exactly 0 -- and
+        ; sm16_add's sign output for a 0 magnitude is path-dependent and
+        ; effectively undefined. An earlier "grazing == visible" rule was
+        ; chosen to keep silhouette detail edges from blinking out at the
+        ; transition frame, but it also bleeds back-facing faces (engines)
+        ; through the body whenever they pass through perpendicular --
+        ; which the user sees as "looking through the ship".
         lda sma_out_lo
         ora sma_out_hi
-        beq _cf_visible
+        beq _cf_back                    ; mag 0 = grazing = back-facing
         lda sma_out_sgn
-        bmi _cf_visible
-        bra _cf_back                    ; positive sign -> back-facing
+        bmi _cf_visible                 ; dot < 0 -> normal toward camera
+        bra _cf_back                    ; dot >= 0 -> back-facing
 _cf_visible:
         lda #1
         bne _cf_store
