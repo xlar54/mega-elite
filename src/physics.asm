@@ -981,14 +981,10 @@ _mva_done:
         rts
 
 
-; Bit mask for the per-ship TIDY schedule. With $0F, each ship is tidied
-; every 16 frames, but the XOR with the slot index in mveit_advance_one
-; staggers them: slot 0 fires at mcnt = 0, 16, 32, ...; slot 1 fires at
-; mcnt = 1, 17, 33, ...; slot N fires at mcnt = N, N+16, N+32, .... So
-; the per-frame cost is at most ceil(NSHIPS/16) tidy passes, regardless
-; of how many ships are alive.
-TIDY_MASK = $0F
-
+; mcnt is the free-running per-frame counter, retained as a generic
+; main-loop tick (used to be the staggered-TIDY clock; TIDY now runs
+; every frame per slot). Kept available for any future per-frame work
+; that wants a phase-spread schedule.
 mcnt:             .byte 0           ; free-running per-frame counter
 
 
@@ -1744,7 +1740,7 @@ _rob_rotate_one_vector:
 mveit_advance_one:
         stx mvad_slot
 
-        ; Stage per-ship pointers from the LUTs.
+        ; Stage per-ship orient and pos pointers from the LUTs.
         lda ship_orient_lo,x
         sta cur_orient_ptr
         sta orient_vec_ptr
@@ -1759,9 +1755,22 @@ mveit_advance_one:
         sta cur_self_ptr
         lda ship_self_hi,x
         sta cur_self_ptr+1
-        ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for the
-        ; speed dereference; it gets overwritten with the real wx pointer
-        ; in Step 2a before rotate_pos_pair_inplace needs it.
+
+        ; --- Step 0: TIDY the orient block, every frame ---
+        ; Run BEFORE the rotation steps so MVS4/MVS5 operate on a freshly
+        ; orthonormal matrix; this also lets the lo bytes that TIDY zeros
+        ; accumulate fractional rotation precision over the rest of the
+        ; per-frame work, which the renderer reads. (Running TIDY AFTER
+        ; rotation would discard the lo-byte precision MVS4/MVS5 just put
+        ; there.) On MEGA65 we have cycles to spare, so the upstream
+        ; staggered-by-slot schedule is unnecessary -- every frame, every
+        ; slot.
+        jsr tidy_ship
+
+        ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for
+        ; the speed dereference; it gets overwritten with the real wx
+        ; pointer in Step 2a before rotate_pos_pair_inplace needs it.
+        ldx mvad_slot                   ; tidy_ship clobbered X
         lda ship_speed_lo,x
         sta pos_a_ptr
         lda ship_speed_hi,x
@@ -1949,17 +1958,6 @@ _mvad_orient:
         pla
         sta mveit_alpha_mag
 _mvad_no_self:
-        ; --- Step 6: maybe TIDY this ship's orient (Elite MCNT EOR XSAV) ---
-        ; Stagger across frames: ship X is tidied when (mcnt XOR X) & TIDY_MASK
-        ; == 0. With TIDY_MASK = $0F, each ship gets one tidy per 16 frames,
-        ; spread one slot per frame across the active set.
-        lda mcnt
-        eor mvad_slot
-        and #TIDY_MASK
-        bne _mvad_tidy_done
-        ; cur_orient_ptr is still pointing at this ship's nosev block.
-        jsr tidy_ship
-_mvad_tidy_done:
         rts
 
 
