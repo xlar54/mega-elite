@@ -101,9 +101,10 @@ tactics_update_b:
         ; player happens to lie on B's roofv plane.
         cmp #0
         beq _tub_pitch_done
-        lda #TACTICS_RATE
-        sta cb_b_self_beta_mag
-        stx cb_b_self_beta_sgn
+        txa
+        and #$80
+        ora #TACTICS_RATE                       ; INWK+30-shape: bit7=sgn, 0..6=mag
+        sta cb_b_self_beta
 _tub_pitch_done:
 
         ; --- SIDEV . v -> drives roll. ---
@@ -144,9 +145,10 @@ _tub_pitch_done:
         jsr signed_add
         cmp #0
         beq _tub_roll_done
-        lda #TACTICS_RATE
-        sta cb_b_self_alpha_mag
-        stx cb_b_self_alpha_sgn
+        txa
+        and #$80
+        ora #TACTICS_RATE                       ; INWK+29-shape
+        sta cb_b_self_alpha
 _tub_roll_done:
         rts
 
@@ -223,9 +225,10 @@ tactics_update_a:
         jsr signed_add
         cmp #0
         beq _tua_pitch_done
-        lda #TACTICS_RATE
-        sta cb_a_self_beta_mag
-        stx cb_a_self_beta_sgn
+        txa
+        and #$80
+        ora #TACTICS_RATE
+        sta cb_a_self_beta
 _tua_pitch_done:
 
         ; --- SIDEV . v -> drives roll ---
@@ -266,9 +269,10 @@ _tua_pitch_done:
         jsr signed_add
         cmp #0
         beq _tua_roll_done
-        lda #TACTICS_RATE
-        sta cb_a_self_alpha_mag
-        stx cb_a_self_alpha_sgn
+        txa
+        and #$80
+        ora #TACTICS_RATE
+        sta cb_a_self_alpha
 _tua_roll_done:
         rts
 

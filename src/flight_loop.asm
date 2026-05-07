@@ -244,21 +244,16 @@ animate_cobra:
         lda #2
         sta cb_b_speed
 
-        ; Per-ship self-rotation: A is static, B has a gentle roll + pitch
-        ; that combined produces a slow tumble while drifting forward.
+        ; Per-ship self-rotation (Elite INWK+29/+30 shape: bit 7 = sign,
+        ; bits 0..6 = magnitude). A is static, B has a gentle roll + pitch
+        ; that combined produce a slow tumble while drifting forward.
         lda #0
-        sta cb_a_self_alpha_mag
-        sta cb_a_self_alpha_sgn
-        sta cb_a_self_beta_mag
-        sta cb_a_self_beta_sgn
+        sta cb_a_self_alpha
+        sta cb_a_self_beta
         lda #2
-        sta cb_b_self_alpha_mag
-        lda #0
-        sta cb_b_self_alpha_sgn
+        sta cb_b_self_alpha
         lda #1
-        sta cb_b_self_beta_mag
-        lda #0
-        sta cb_b_self_beta_sgn
+        sta cb_b_self_beta
 
         ; Per-ship blueprint pick. A flies a Cobra Mk III; B flies a Sidewinder
         ; for visual variety -- different vertex/edge/face counts derived from
@@ -913,13 +908,8 @@ load_commander_screen:
         ; (cheap in attract since only A renders) to stop drift from
         ; accumulating between full re-orthogonalisations.
         lda #8
-        sta cb_a_self_alpha_mag
-        lda #0
-        sta cb_a_self_alpha_sgn
-        lda #8
-        sta cb_a_self_beta_mag
-        lda #0
-        sta cb_a_self_beta_sgn
+        sta cb_a_self_alpha
+        sta cb_a_self_beta
 
         lda #<cobra_blueprint
         sta cb_a_blueprint_ptr
@@ -950,10 +940,8 @@ load_commander_screen:
 
         lda #0
         sta cb_b_speed
-        sta cb_b_self_alpha_mag
-        sta cb_b_self_alpha_sgn
-        sta cb_b_self_beta_mag
-        sta cb_b_self_beta_sgn
+        sta cb_b_self_alpha
+        sta cb_b_self_beta
 
         ; --- Player: stationary, no rotation, no fire/death state ---
         lda #0
@@ -1036,13 +1024,17 @@ _lcs_render:
         ; vectors to spin, not the full physics pass. Stage the self
         ; alpha/beta into mveit_alpha/beta and rotate A around its own
         ; roof/nose and roof/side axes, matching Elite's MVS5 title tumble.
-        lda cb_a_self_alpha_mag
+        lda cb_a_self_alpha
+        and #$7F
         sta mveit_alpha_mag
-        lda cb_a_self_alpha_sgn
+        lda cb_a_self_alpha
+        and #$80
         sta mveit_alpha_sgn
-        lda cb_a_self_beta_mag
+        lda cb_a_self_beta
+        and #$7F
         sta mveit_beta_mag
-        lda cb_a_self_beta_sgn
+        lda cb_a_self_beta
+        and #$80
         sta mveit_beta_sgn
         lda #<cb_a_nosev
         sta cur_orient_ptr

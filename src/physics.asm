@@ -2159,9 +2159,14 @@ _mva_a_orient:
         ; --- Step 5: ship A's own self-rotation (its own alpha/beta) ----------
         ; Save player rates so they're still in mveit_alpha/beta for the next
         ; ship's player rotation, then swap in A's self rates and rotate again.
-        lda cb_a_self_alpha_mag
-        ora cb_a_self_beta_mag
-        beq _mva_a_no_self              ; both zero -> skip
+        ; cb_a_self_alpha/beta are Elite INWK+29/+30-shape sign-magnitude bytes
+        ; (bit 7 = sign, bits 0..6 = magnitude); split into mveit_*'s
+        ; (mag, sgn) pair before calling mveit_rotate_self_block, which still
+        ; expects the split form.
+        lda cb_a_self_alpha
+        ora cb_a_self_beta
+        and #$7F
+        beq _mva_a_no_self              ; both magnitudes zero -> skip
 
         lda mveit_alpha_mag
         pha
@@ -2172,13 +2177,17 @@ _mva_a_orient:
         lda mveit_beta_sgn
         pha
 
-        lda cb_a_self_alpha_mag
+        lda cb_a_self_alpha
+        and #$7F
         sta mveit_alpha_mag
-        lda cb_a_self_alpha_sgn
+        lda cb_a_self_alpha
+        and #$80
         sta mveit_alpha_sgn
-        lda cb_a_self_beta_mag
+        lda cb_a_self_beta
+        and #$7F
         sta mveit_beta_mag
-        lda cb_a_self_beta_sgn
+        lda cb_a_self_beta
+        and #$80
         sta mveit_beta_sgn
 
         lda #<cb_a_nosev
@@ -2354,9 +2363,12 @@ _mvb_orient:
         sta orient_vec_ptr+1
         jsr mveit_rotate_orient_block
 
-        ; Ship B's own self-rotation (Elite INWK byte 29/30 equivalent).
-        lda cb_b_self_alpha_mag
-        ora cb_b_self_beta_mag
+        ; Ship B's own self-rotation. Combined Elite-style INWK+29/+30 byte
+        ; (bit 7 = sign, bits 0..6 = magnitude); split before invoking
+        ; mveit_rotate_self_block, which still consumes the (mag, sgn) pair.
+        lda cb_b_self_alpha
+        ora cb_b_self_beta
+        and #$7F
         beq _mvb_no_self
 
         lda mveit_alpha_mag
@@ -2368,13 +2380,17 @@ _mvb_orient:
         lda mveit_beta_sgn
         pha
 
-        lda cb_b_self_alpha_mag
+        lda cb_b_self_alpha
+        and #$7F
         sta mveit_alpha_mag
-        lda cb_b_self_alpha_sgn
+        lda cb_b_self_alpha
+        and #$80
         sta mveit_alpha_sgn
-        lda cb_b_self_beta_mag
+        lda cb_b_self_beta
+        and #$7F
         sta mveit_beta_mag
-        lda cb_b_self_beta_sgn
+        lda cb_b_self_beta
+        and #$80
         sta mveit_beta_sgn
 
         lda #<cb_b_nosev
