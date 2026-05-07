@@ -155,7 +155,7 @@ _tub_roll_done:
 
 ;---------------------------------------------------------------------------------------
 ; tactics_update_a - chase AI for cobra A. Same as _b but reads cobra A's
-; state. A's z component lives split across cb_zdist (16-bit magnitude) +
+; state. A's z component lives split across cb_a_zdist (16-bit magnitude) +
 ; cb_a_z_sgn rather than the contiguous cb_b_zdist + cb_b_z_sgn layout, so
 ; the v-vector setup differs slightly.
 ;---------------------------------------------------------------------------------------
@@ -180,7 +180,7 @@ tactics_update_a:
         and #$80
         sta tac_vy_sgn
 
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta tac_vz_mag
         lda cb_a_z_sgn
         eor #$80

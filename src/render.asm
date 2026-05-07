@@ -1567,9 +1567,9 @@ clip_screen_y:     .byte 0
 draw_cobra:
         ; Static-view distance: park the ship at the mid value.
         lda #<COBRA_Z_MID
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>COBRA_Z_MID
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         lda #0
         sta cb_a_z_sgn
         ; Pick the Cobra Mk III blueprint for the static view.
@@ -1592,9 +1592,9 @@ draw_cobra:
         sta tgt_wy_hi
         sta tgt_wy_sgn
         sta tgt_wz_sgn                  ; static-view wrapper: ship in front
-        lda cb_zdist
+        lda cb_a_zdist
         sta tgt_wz_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta tgt_wz_hi
         jsr compute_target_camera_position
         lda #COBRA_COLOR

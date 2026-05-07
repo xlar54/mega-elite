@@ -1866,16 +1866,16 @@ rotate_all_ships_90cw_step:
         lda cb_a_wx_sgn
         sta sv_tmp_sgn
 
-        lda cb_zdist
+        lda cb_a_zdist
         sta cb_a_wx_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta cb_a_wx_hi
         lda cb_a_z_sgn
         eor #$80
         sta cb_a_wx_sgn
 
-        stx cb_zdist
-        sty cb_zdist+1
+        stx cb_a_zdist
+        sty cb_a_zdist+1
         lda sv_tmp_sgn
         sta cb_a_z_sgn
 
@@ -1992,8 +1992,8 @@ _rob_rotate_one_vector:
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_advance_a - per-ship MVEIT physics for cobra A. cb_zdist + cb_a_z_sgn
-; together form the ship's z component (stored split because cb_zdist used to
+; mveit_advance_a - per-ship MVEIT physics for cobra A. cb_a_zdist + cb_a_z_sgn
+; together form the ship's z component (stored split because cb_a_zdist used to
 ; be ZP-only and unsigned; the sign byte was added for the MVEIT pitch
 ; rotation to track behind-camera state). z_temp_* is a contiguous scratch
 ; copy used while feeding the rotation primitive.
@@ -2043,9 +2043,9 @@ mveit_advance_a:
         lda ca_out_sgn
         sta cb_a_wy_sgn
 
-        lda cb_zdist
+        lda cb_a_zdist
         sta ca_base_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta ca_base_hi
         lda cb_a_z_sgn
         sta ca_base_sgn
@@ -2055,9 +2055,9 @@ mveit_advance_a:
         sta ca_delta_sgn
         jsr camera_axis_add
         lda ca_out_lo
-        sta cb_zdist
+        sta cb_a_zdist
         lda ca_out_hi
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         lda ca_out_sgn
         sta cb_a_z_sgn
 
@@ -2077,9 +2077,9 @@ mveit_advance_a:
         jsr rotate_pos_pair_inplace
 
         ; --- Step 2b: rotate position by beta (yz plane), via z_temp ----------
-        lda cb_zdist
+        lda cb_a_zdist
         sta z_temp_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta z_temp_hi
         lda cb_a_z_sgn
         sta z_temp_sgn
@@ -2099,9 +2099,9 @@ mveit_advance_a:
         jsr rotate_pos_pair_inplace
 
         lda z_temp_lo
-        sta cb_zdist
+        sta cb_a_zdist
         lda z_temp_hi
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         lda z_temp_sgn
         sta cb_a_z_sgn
 
@@ -2115,12 +2115,12 @@ mveit_advance_a:
         bmi _mva_a_orient
 
         sec
-        lda cb_zdist
+        lda cb_a_zdist
         sbc player_speed
-        sta cb_zdist
-        lda cb_zdist+1
+        sta cb_a_zdist
+        lda cb_a_zdist+1
         sbc #0
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         bcc _mva_a_respawn              ; underflow -> ship flew through us
 
         ; The previous COBRA_Z_MIN close-pass respawn used to fire here, but
@@ -2129,18 +2129,18 @@ mveit_advance_a:
         ; the cobra back to Z_MAX before the compass dot can wrap, so the
         ; check is gone now -- only a real "flew through" underflow above
         ; or the Z_MAX clamp below intervene.
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         cmp #>COBRA_Z_MAX
         bcc _mva_a_orient
         bne _mva_a_clamp_max
-        lda cb_zdist
+        lda cb_a_zdist
         cmp #<COBRA_Z_MAX
         bcc _mva_a_orient
 _mva_a_clamp_max:
         lda #<COBRA_Z_MAX
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>COBRA_Z_MAX
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         bra _mva_a_orient
 
 _mva_a_respawn:
@@ -2421,7 +2421,7 @@ z_temp_sgn:       .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; compute_zdist - cb_zdist = Z_MID + signed_amplitude(zangle), where the amplitude
+; compute_zdist - cb_a_zdist = Z_MID + signed_amplitude(zangle), where the amplitude
 ; is Z_AMP * sin(zangle) / 256. Uses signed_sin to get sin's sign+magnitude, then
 ; FMLTU to scale magnitude by Z_AMP, then adds/subtracts from Z_MID with 16-bit
 ; arithmetic so the ship swings cleanly between Z_MID-Z_AMP and Z_MID+Z_AMP.
@@ -2443,19 +2443,19 @@ compute_zdist:
         clc
         lda #<COBRA_Z_MID
         adc _cz_mag
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>COBRA_Z_MID
         adc #0
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         rts
 _cz_neg:
         sec
         lda #<COBRA_Z_MID
         sbc _cz_mag
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>COBRA_Z_MID
         sbc #0
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         rts
 
 _cz_mag: .byte 0

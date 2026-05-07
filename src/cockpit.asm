@@ -1748,7 +1748,7 @@ SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
 ;---------------------------------------------------------------------------------------
 ; scanner_update - update both cobras' radar dots+sticks once per frame.
 ; Called from _ac_render after redraw_sp_bar; reads cb_*_wx_*, cb_*_wy_*,
-; and cb_zdist / cb_b_zdist for current world positions.
+; and cb_a_zdist / cb_b_zdist for current world positions.
 ;---------------------------------------------------------------------------------------
 scanner_update:
         lda bitmap_draw_bank

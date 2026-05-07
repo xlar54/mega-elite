@@ -28,7 +28,7 @@ cb_idx        = $AF                     ; loop counter
 ; pitch/roll trig snapshot + the four pitch*roll composites that the old
 ; render-time camera transform consumed; that pipeline is gone now).
 
-cb_zdist      = $CD                     ; Cobra A camera-frame z low byte (16-bit, hi at $CE)
+cb_a_zdist      = $CD                     ; Cobra A camera-frame z low byte (16-bit, hi at $CE)
 cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 
 ; ZP pointer to the active ship's orientation block (12 bytes, packed).
@@ -809,9 +809,9 @@ _ac_after_speed:
         sta tgt_wy_hi
         lda cb_a_wy_sgn
         sta tgt_wy_sgn
-        lda cb_zdist
+        lda cb_a_zdist
         sta tgt_wz_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta tgt_wz_hi
         lda cb_a_z_sgn
         sta tgt_wz_sgn
@@ -885,9 +885,9 @@ load_commander_screen:
         sta cb_a_wy_sgn
         sta cb_a_z_sgn
         lda #<LCS_Z_DIST
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>LCS_Z_DIST
-        sta cb_zdist+1
+        sta cb_a_zdist+1
 
         lda #<cb_a_nosev
         sta cur_orient_ptr
@@ -1013,9 +1013,9 @@ _lcs_render:
         sta cb_a_wy_sgn
         sta cb_a_z_sgn
         lda #<LCS_Z_DIST
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>LCS_Z_DIST
-        sta cb_zdist+1
+        sta cb_a_zdist+1
 
         ; Skip mveit_advance entirely -- it occasionally triggered a respawn
         ; (likely a transient z_sgn flip from rotate_pos_pair_inplace's HW
@@ -1078,9 +1078,9 @@ _lcs_render:
         sta tgt_wy_hi
         lda cb_a_wy_sgn
         sta tgt_wy_sgn
-        lda cb_zdist
+        lda cb_a_zdist
         sta tgt_wz_lo
-        lda cb_zdist+1
+        lda cb_a_zdist+1
         sta tgt_wz_hi
         lda cb_a_z_sgn
         sta tgt_wz_sgn

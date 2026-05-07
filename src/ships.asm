@@ -63,9 +63,9 @@ respawn_cobra_a:
         sta cb_a_wy_sgn
         sta cb_a_z_sgn                  ; z is positive after respawn (in front)
         lda #<COBRA_Z_MAX
-        sta cb_zdist
+        sta cb_a_zdist
         lda #>COBRA_Z_MAX
-        sta cb_zdist+1
+        sta cb_a_zdist+1
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
@@ -101,7 +101,7 @@ respawn_cobra_b:
 
 ;---------------------------------------------------------------------------------------
 ; Per-ship persistent state. Cobra A's z magnitude lives in the legacy ZP
-; cb_zdist slot because projection code already treats that as the primary
+; cb_a_zdist slot because projection code already treats that as the primary
 ; target depth; cb_a_z_sgn tracks its sign so MVEIT pitch rotation can
 ; move A to negative-z (which mveit_advance_a then catches as "ship behind
 ; camera -> respawn"). Cobra B has its own contiguous cb_b_zdist + sign.
