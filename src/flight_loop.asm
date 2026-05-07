@@ -567,8 +567,13 @@ _ac_fire_hit:
         jsr audio_play
 
         ; -------- $D610 buffer for the other keys --------
-        ; Held flight controls live on the matrix-scan path above; the buffer
-        ; is only used for discrete controls such as function-key view changes.
+        ; Held flight controls live on the matrix-scan path above; the
+        ; buffer is only used for discrete controls such as function-key
+        ; view changes. We process AT MOST ONE buffered key per frame --
+        ; if a held key keeps refilling the buffer, draining all of them
+        ; in one frame would starve rendering and the input would feel
+        ; locked. One key per frame still feels instant at human typing
+        ; rates.
 _ac_drain:
         lda $D610
         beq _ac_render
@@ -577,34 +582,34 @@ _ac_drain:
         sta $D610
         lda ac_key
 
-        ; Skip A/Z (already handled by matrix scan)
+        ; Skip A/Z (already handled by matrix scan) -- discard and render.
         cmp #'A'
-        beq _ac_drain
+        beq _ac_render
         cmp #'a'
-        beq _ac_drain
+        beq _ac_render
         cmp #'Z'
-        beq _ac_drain
+        beq _ac_render
         cmp #'z'
-        beq _ac_drain
+        beq _ac_render
         ; Skip the PETSCII-shifted forms 64tass uses too
         cmp #$C1                        ; PETSCII 'A'
-        beq _ac_drain
+        beq _ac_render
         cmp #$DA                        ; PETSCII 'Z'
-        beq _ac_drain
+        beq _ac_render
 
         ; Drain SPACE without acting -- matrix scan owns it now (fire key).
         cmp #' '
-        beq _ac_drain
+        beq _ac_render
 
         ; Drain roll keys without acting -- matrix scan owns held roll now.
         cmp #','
-        beq _ac_drain
+        beq _ac_render
         cmp #'<'
-        beq _ac_drain
+        beq _ac_render
         cmp #'.'
-        beq _ac_drain
+        beq _ac_render
         cmp #'>'
-        beq _ac_drain
+        beq _ac_render
 
         ; Function keys -- swap view by rotating every ship's position +
         ; orientation around world Y. Each handler tail-calls switch_view,
@@ -620,27 +625,27 @@ _ac_drain:
 
         and #$5F                        ; case-fold for letters
         cmp #$53                        ; 'S'
-        beq _ac_drain                   ; matrix scan owns held pitch now
+        beq _ac_render                  ; matrix scan owns held pitch now
         cmp #$58                        ; 'X'
-        beq _ac_drain                   ; matrix scan owns held pitch now
-        jmp _ac_drain                   ; unrecognised key -- check next buffered
+        beq _ac_render                  ; matrix scan owns held pitch now
+        jmp _ac_render                  ; unrecognised key -- discard, render
 
 _ac_view_front:
         lda #0
         jsr switch_view
-        jmp _ac_drain
+        jmp _ac_render
 _ac_view_right:
         lda #1
         jsr switch_view
-        jmp _ac_drain
+        jmp _ac_render
 _ac_view_rear:
         lda #2
         jsr switch_view
-        jmp _ac_drain
+        jmp _ac_render
 _ac_view_left:
         lda #3
         jsr switch_view
-        jmp _ac_drain
+        jmp _ac_render
 
 _ac_yaw_left:                           ; (now: roll left -- decrements roll rate)
         lda cb_roll_rate
