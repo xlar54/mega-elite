@@ -817,6 +817,12 @@ _ac_done:
 ;   between head-on and edge-on poses doesn't read as the ship "jumping".
 LCS_Z_DIST = 466
 
+; Title-screen tumble rate (alpha/beta magnitude fed to MVS4 each frame).
+; MVS4 is rate-based (rotation amount proportional to magnitude), so this
+; is the per-frame angular delta in 1/256-rad units. 8 -> ~1.8 deg/frame
+; -> ~90 deg/sec at 50 fps -- a calm, watchable tumble.
+LCS_TITLE_RATE = 8
+
 load_commander_screen:
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
         lda #0
@@ -841,16 +847,11 @@ load_commander_screen:
 
         lda #0
         sta cb_a_speed
-        ; Roll/pitch rate. Elite's MVS5 effectively rotates by orient/16
-        ; per frame (no damping at INWK+29/30 = 127), but Elite uses a
-        ; 16-bit matrix-multiply form with a (1 - 1/512) decay, so it stays
-        ; orthonormal. Our Minsky-form primitive is 8-bit and saturates at
-        ; 255 in signed_add_sat, so at theta=16 the orient block drifts
-        ; non-uniform and the cobra silhouette stretches. theta=8 is still
-        ; a clearly visible compound tumble, AND we TIDY every frame below
-        ; (cheap in attract since only A renders) to stop drift from
-        ; accumulating between full re-orthogonalisations.
-        lda #8
+        ; Title-screen tumble: cb_a_self_alpha/beta (the MVS5 fixed-step
+        ; counters) are unused in the attract loop -- it drives rotation
+        ; via MVS4 with a small alpha/beta below. Set to 0 so they don't
+        ; accidentally compose if the loop later changes shape.
+        lda #0
         sta cb_a_self_alpha
         sta cb_a_self_beta
 
@@ -964,26 +965,27 @@ _lcs_render:
         ; (likely a transient z_sgn flip from rotate_pos_pair_inplace's HW
         ; multiplier path), snapping the cobra to COBRA_Z_MAX and making it
         ; "jump" small/distant. For the attract scene we only need A's orient
-        ; vectors to spin, not the full physics pass. Stage the self
-        ; alpha/beta into mveit_alpha/beta and rotate A around its own
-        ; roof/nose and roof/side axes, matching Elite's MVS5 title tumble.
-        lda cb_a_self_alpha
-        and #$7F
+        ; vectors to tumble, not the full physics pass.
+        ;
+        ; Use MVS4 (rate-based: rotation amount proportional to alpha/beta
+        ; magnitude) with a small alpha=8/beta=8 instead of MVS5 (fixed 1/16
+        ; rad step regardless of magnitude). MVS5 would give 3.6 deg/frame =
+        ; 180 deg/sec on each axis, an unwatchable spin; MVS4 with the same
+        ; magnitude 8 gives ~1.8 deg/frame = ~90 deg/sec, the gentle tumble
+        ; the pre-MVS5 build had.
+        lda #LCS_TITLE_RATE
         sta mveit_alpha_mag
-        lda cb_a_self_alpha
-        and #$80
+        lda #0
         sta mveit_alpha_sgn
-        lda cb_a_self_beta
-        and #$7F
+        lda #LCS_TITLE_RATE
         sta mveit_beta_mag
-        lda cb_a_self_beta
-        and #$80
+        lda #0
         sta mveit_beta_sgn
         lda #<cb_a_nosev
-        sta cur_orient_ptr
+        sta orient_vec_ptr              ; mveit_rotate_orient_block iterates here
         lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr mveit_rotate_self_block
+        sta orient_vec_ptr+1
+        jsr mveit_rotate_orient_block
 
         ; TIDY every frame in the attract loop. The in-game pipeline only
         ; runs TIDY every 16 frames because it pays for two ships, but here
