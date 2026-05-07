@@ -996,10 +996,15 @@ _mva_done:
 mva_xsav:         .byte 0           ; FRIN-loop slot save across mveit_advance_one
 
 
-; mcnt is the free-running per-frame counter, retained as a generic
-; main-loop tick (used to be the staggered-TIDY clock; TIDY now runs
-; every frame per slot). Kept available for any future per-frame work
-; that wants a phase-spread schedule.
+; Per-slot TIDY schedule (upstream Elite MCNT EOR XSAV). With $0F, each
+; slot is tidied every 16 frames, but the XOR with the slot index in
+; mveit_advance_one staggers them: slot 0 fires at mcnt=0,16,32,...;
+; slot 1 fires at mcnt=1,17,33,...; slot N at mcnt=N,N+16,N+32,... .
+; Performance isn't the motivation on MEGA65, but the cadence still
+; matters: tidy_ship clears the orient lo bytes, so running it every
+; frame would discard the lo-byte precision MVS4/MVS5 was accumulating.
+TIDY_MASK = $0F
+
 mcnt:             .byte 0           ; free-running per-frame counter
 
 
@@ -1771,21 +1776,26 @@ mveit_advance_one:
         lda ship_self_hi,x
         sta cur_self_ptr+1
 
-        ; --- Step 0: TIDY the orient block, every frame ---
-        ; Run BEFORE the rotation steps so MVS4/MVS5 operate on a freshly
-        ; orthonormal matrix; this also lets the lo bytes that TIDY zeros
-        ; accumulate fractional rotation precision over the rest of the
-        ; per-frame work, which the renderer reads. (Running TIDY AFTER
-        ; rotation would discard the lo-byte precision MVS4/MVS5 just put
-        ; there.) On MEGA65 we have cycles to spare, so the upstream
-        ; staggered-by-slot schedule is unnecessary -- every frame, every
-        ; slot.
+        ; --- Step 0: maybe TIDY the orient block, staggered per slot ---
+        ; Run BEFORE the rotation steps (matches upstream MVEIT order) so
+        ; MVS4/MVS5 operate on a freshly orthonormal matrix when TIDY
+        ; fires. The mcnt EOR slot phase keeps each slot at every-16-
+        ; frames TIDY (slot 0 at mcnt=0,16,32,...; slot 1 at mcnt=1,17,
+        ; 33,...). Performance isn't the reason -- correctness is: TIDY
+        ; clears the orient lo bytes, so running it every frame would
+        ; discard the fractional rotation precision MVS4/MVS5 was
+        ; accumulating in those bytes between TIDY passes.
+        lda mcnt
+        eor mvad_slot
+        and #TIDY_MASK
+        bne _mvad_skip_tidy
         jsr tidy_ship
+_mvad_skip_tidy:
 
         ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for
         ; the speed dereference; it gets overwritten with the real wx
         ; pointer in Step 2a before rotate_pos_pair_inplace needs it.
-        ldx mvad_slot                   ; tidy_ship clobbered X
+        ldx mvad_slot                   ; tidy_ship clobbered X (when fired)
         lda ship_speed_lo,x
         sta pos_a_ptr
         lda ship_speed_hi,x
