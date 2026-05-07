@@ -818,17 +818,13 @@ _ac_done:
 LCS_Z_DIST = 466
 
 ; Title-screen tumble rate (alpha/beta magnitude fed to MVS4 each frame).
-; MVS4 is rate-based (rotation amount proportional to magnitude), so this
-; is the per-frame angular delta in roughly atan(rate/96) radians.
+; MVS4 is rate-based; rotation per frame is approximately atan(rate / 96)
+; radians per axis, applied to nosev / roofv / sidev independently.
 ;
-;   1 -> ~0.6 deg/frame -> ~30 deg/sec each axis at 50 fps  (very calm)
-;   2 -> ~1.2 deg/frame -> ~60 deg/sec
-;   8 -> ~1.8 deg/frame * 50/96 ratio -> ~90 deg/sec
-;
-; If the cobra still appears to spin wildly with rate = 1, the cause is
-; not the rotation math -- it's the per-frame loop iterating faster than
-; vsync (wait_vblank failing to actually wait at 40MHz native VIC-IV).
-LCS_TITLE_RATE = 1
+;   1 -> ~0.6 deg/frame -> ~11 deg/sec each axis at 50 fps  (barely visible)
+;   3 -> ~1.8 deg/frame -> ~33 deg/sec
+;   8 -> ~4.8 deg/frame -> ~90 deg/sec  (matches pre-MVS5 build)
+LCS_TITLE_RATE = 3
 
 load_commander_screen:
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
@@ -927,8 +923,11 @@ _lcs_loop:
         and #$80
         beq _lcs_done
 
-        ; -------- $D610 buffer: Y/N exits the attract loop, others ignored --------
-_lcs_drain:
+        ; -------- $D610 buffer: Y/N exits the attract loop, others ignored --
+        ; Process AT MOST ONE buffered key per frame, same drain-cap rule the
+        ; in-game loop uses. A repeated key (or any key the firmware keeps
+        ; pushing into the buffer) was previously able to spin _lcs_drain
+        ; forever and never reach _lcs_render.
         lda $D610
         beq _lcs_render
         sta cb_tmp
@@ -947,7 +946,7 @@ _lcs_drain:
         beq _lcs_done
         cmp #$CE                        ; PETSCII shifted 'N'
         beq _lcs_done
-        bra _lcs_drain                  ; ignore everything else
+        ; ignore everything else -- fall through to render this frame
 
 _lcs_render:
         ; Re-anchor A at the centre every frame. The full mveit pipeline is

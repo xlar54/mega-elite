@@ -114,6 +114,19 @@ main_entry:
         lda #65
         sta $00
 
+        ; Pin CIA1 port directions for keyboard scan: PRA = output (we write
+        ; row-select bytes to $DC00), PRB = input (we read column states from
+        ; $DC01). KERNAL/BASIC sets these on boot, but the 40MHz native-mode
+        ; switch above is one of several places those defaults can shift, and
+        ; if PRB ends up an output the BIT-7 read in animate_cobra's STOP
+        ; check becomes "always pressed" -> immediate exit, OR matrix scan
+        ; returns the last row written instead of the keyboard column state
+        ; -> all controls dead.
+        lda #$FF
+        sta $DC02                       ; PRA DDR = all outputs
+        lda #$00
+        sta $DC03                       ; PRB DDR = all inputs
+
         lda #$00
         sta BORDERCOL
         sta BACKCOL
