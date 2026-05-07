@@ -877,12 +877,14 @@ _mva_beta_pos:
 _mva_beta_done:
 
         ; B always advances (no death-flash freeze for the wingman)
-        jsr mveit_advance_b
+        ldx #1
+        jsr mveit_advance_one
 
         ; A advances unless its death flash is active
         lda cb_death_flash
         bne _mva_after_advance
-        jsr mveit_advance_a
+        ldx #0
+        jsr mveit_advance_one
 _mva_after_advance:
 
         ; Periodic TIDY -- every TIDY_PERIOD frames, restore sidev = roofv x nosev
@@ -1992,182 +1994,187 @@ _rob_rotate_one_vector:
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_advance_a - per-ship MVEIT physics for cobra A. cb_a_zdist + cb_a_z_sgn
-; together form the ship's z component (stored split because cb_a_zdist used to
-; be ZP-only and unsigned; the sign byte was added for the MVEIT pitch
-; rotation to track behind-camera state). z_temp_* is a contiguous scratch
-; copy used while feeding the rotation primitive.
+; mveit_advance_one - per-ship MVEIT physics. Single routine, parameterised
+; by ship slot index in X (0 = cobra A, 1 = cobra B). Adding more ships is
+; just adding rows to the ship_* LUTs in ships.asm.
+;
+; Steps (matches the upstream MVEIT pipeline order):
+;   1. position += nosev * own_speed                  (camera_axis_add per axis)
+;   2a. rotate (wx, wy) by player alpha                (rotate_pos_pair_inplace)
+;   2b. rotate (wy, zdist) by player beta              (rotate_pos_pair_inplace,
+;                                                       via z_temp_* staging)
+;   3. z -= player_speed; underflow -> respawn this slot;
+;                         overflow -> clamp to COBRA_Z_MAX.
+;   4. rotate orient block by player alpha + beta      (mveit_rotate_orient_block)
+;   5. ship's own self-rotation                        (mveit_rotate_self_block)
+;
+; Inputs:  X = ship slot index (preserved across the routine via mvad_slot)
+;          mveit_alpha/beta_mag/sgn  -- player rates (set by mveit_advance)
+;          ship's per-slot state via the LUTs in ships.asm
+;
+; The position block is addressed via cur_pos_ptr at offsets:
+;   +0..2 = wx_lo, wx_hi, wx_sgn
+;   +3..5 = wy_lo, wy_hi, wy_sgn
+;   +6..7 = zdist (16-bit magnitude)
+;   +8    = z_sgn
 ;---------------------------------------------------------------------------------------
-mveit_advance_a:
-        ; --- Step 1: position += nosev * own_speed -----------------------------
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda cb_a_speed
-        jsr compute_ship_velocity      ; ship_d* = nosev * speed
+mveit_advance_one:
+        stx mvad_slot
 
-        lda cb_a_wx_lo
-        sta ca_base_lo
-        lda cb_a_wx_hi
-        sta ca_base_hi
-        lda cb_a_wx_sgn
-        sta ca_base_sgn
+        ; Stage per-ship pointers from the LUTs.
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        sta orient_vec_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        sta orient_vec_ptr+1
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for the
+        ; speed dereference; it gets overwritten with the real wx pointer
+        ; in Step 2a before rotate_pos_pair_inplace needs it.
+        lda ship_speed_lo,x
+        sta pos_a_ptr
+        lda ship_speed_hi,x
+        sta pos_a_ptr+1
+
+        ; --- Step 1: position += nosev * own_speed -----------------------------
+        ldy #0
+        lda (pos_a_ptr),y               ; A = speed
+        jsr compute_ship_velocity       ; ship_d{x,y,z}_* = nosev * speed
+
+        ldy #0                          ; wx at +0..+2
         lda ship_dx_mag
         sta ca_delta_mag
         lda ship_dx_sgn
         sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta cb_a_wx_lo
-        lda ca_out_hi
-        sta cb_a_wx_hi
-        lda ca_out_sgn
-        sta cb_a_wx_sgn
+        jsr _mvad_apply_axis_delta
 
-        lda cb_a_wy_lo
-        sta ca_base_lo
-        lda cb_a_wy_hi
-        sta ca_base_hi
-        lda cb_a_wy_sgn
-        sta ca_base_sgn
+        ldy #3                          ; wy at +3..+5
         lda ship_dy_mag
         sta ca_delta_mag
         lda ship_dy_sgn
         sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta cb_a_wy_lo
-        lda ca_out_hi
-        sta cb_a_wy_hi
-        lda ca_out_sgn
-        sta cb_a_wy_sgn
+        jsr _mvad_apply_axis_delta
 
-        lda cb_a_zdist
-        sta ca_base_lo
-        lda cb_a_zdist+1
-        sta ca_base_hi
-        lda cb_a_z_sgn
-        sta ca_base_sgn
+        ldy #6                          ; zdist+z_sgn at +6..+8
         lda ship_dz_mag
         sta ca_delta_mag
         lda ship_dz_sgn
         sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta cb_a_zdist
-        lda ca_out_hi
-        sta cb_a_zdist+1
-        lda ca_out_sgn
-        sta cb_a_z_sgn
+        jsr _mvad_apply_axis_delta
 
-        ; --- Step 2a: rotate position by alpha (xy plane) ----------------------
+        ; --- Step 2a: rotate (wx, wy) by alpha -----------------------------
         lda mveit_alpha_mag
         sta rot_theta_mag
         lda mveit_alpha_sgn
         sta rot_theta_sgn
-        lda #<cb_a_wx_lo
+        ; pos_a = &wx_lo, pos_b = &wy_lo (offsets 0 and 3 in pos block).
+        lda cur_pos_ptr
         sta pos_a_ptr
-        lda #>cb_a_wx_lo
+        lda cur_pos_ptr+1
         sta pos_a_ptr+1
-        lda #<cb_a_wy_lo
+        clc
+        lda cur_pos_ptr
+        adc #3
         sta pos_b_ptr
-        lda #>cb_a_wy_lo
+        lda cur_pos_ptr+1
+        adc #0
         sta pos_b_ptr+1
         jsr rotate_pos_pair_inplace
 
-        ; --- Step 2b: rotate position by beta (yz plane), via z_temp ----------
-        lda cb_a_zdist
-        sta z_temp_lo
-        lda cb_a_zdist+1
-        sta z_temp_hi
-        lda cb_a_z_sgn
-        sta z_temp_sgn
-
+        ; --- Step 2b: rotate (wy, zdist) by beta, via z_temp staging -------
+        ; The rotation primitive expects two contiguous lo/hi/sgn triples;
+        ; pos block has wy at +3..+5 and zdist+z_sgn at +6..+8 contiguously,
+        ; so we can point pos_a at wy and pos_b at zdist directly.
         lda mveit_beta_mag
         sta rot_theta_mag
         lda mveit_beta_sgn
         sta rot_theta_sgn
-        lda #<cb_a_wy_lo
+        clc
+        lda cur_pos_ptr
+        adc #3                          ; &wy_lo
         sta pos_a_ptr
-        lda #>cb_a_wy_lo
+        lda cur_pos_ptr+1
+        adc #0
         sta pos_a_ptr+1
-        lda #<z_temp_lo
+        clc
+        lda cur_pos_ptr
+        adc #6                          ; &zdist_lo (followed by zdist_hi, z_sgn)
         sta pos_b_ptr
-        lda #>z_temp_lo
+        lda cur_pos_ptr+1
+        adc #0
         sta pos_b_ptr+1
         jsr rotate_pos_pair_inplace
 
-        lda z_temp_lo
-        sta cb_a_zdist
-        lda z_temp_hi
-        sta cb_a_zdist+1
-        lda z_temp_sgn
-        sta cb_a_z_sgn
+        ; --- Step 3: z -= player_speed; respawn on underflow, clamp on max ---
+        ldy #8                          ; z_sgn
+        lda (cur_pos_ptr),y
+        bmi _mvad_orient                ; behind camera -> skip clamp/respawn
 
-        ; --- Step 3: z -= player_speed (with respawn / clamp checks) -----------
-        ; Behind-camera ships keep whatever position the rotation in Step 2
-        ; gave them -- their orientation still tumbles, but no speed-based z
-        ; update applies. Step 2's pitch rotation will eventually bring them
-        ; back to positive z if the player keeps pitching, so the compass
-        ; dot can wrap around the ring instead of teleporting back to centre.
-        lda cb_a_z_sgn
-        bmi _mva_a_orient
-
+        ldy #6                          ; zdist lo
         sec
-        lda cb_a_zdist
+        lda (cur_pos_ptr),y
         sbc player_speed
-        sta cb_a_zdist
-        lda cb_a_zdist+1
+        sta (cur_pos_ptr),y
+        iny
+        lda (cur_pos_ptr),y
         sbc #0
-        sta cb_a_zdist+1
-        bcc _mva_a_respawn              ; underflow -> ship flew through us
+        sta (cur_pos_ptr),y
+        bcc _mvad_respawn               ; underflow -> ship flew through us
 
-        ; The previous COBRA_Z_MIN close-pass respawn used to fire here, but
-        ; rotation in Step 2 naturally pulls z through small values as the
-        ; ship orbits behind the player. Tripping a respawn there teleports
-        ; the cobra back to Z_MAX before the compass dot can wrap, so the
-        ; check is gone now -- only a real "flew through" underflow above
-        ; or the Z_MAX clamp below intervene.
-        lda cb_a_zdist+1
+        ; Clamp to COBRA_Z_MAX (zdist hi already in A from the SBC above).
         cmp #>COBRA_Z_MAX
-        bcc _mva_a_orient
-        bne _mva_a_clamp_max
-        lda cb_a_zdist
+        bcc _mvad_orient
+        bne _mvad_clamp_max
+        ldy #6
+        lda (cur_pos_ptr),y
         cmp #<COBRA_Z_MAX
-        bcc _mva_a_orient
-_mva_a_clamp_max:
+        bcc _mvad_orient
+_mvad_clamp_max:
+        ldy #6
         lda #<COBRA_Z_MAX
-        sta cb_a_zdist
+        sta (cur_pos_ptr),y
+        iny
         lda #>COBRA_Z_MAX
-        sta cb_a_zdist+1
-        bra _mva_a_orient
+        sta (cur_pos_ptr),y
+        bra _mvad_orient
 
-_mva_a_respawn:
-        jsr respawn_cobra_a
-        ; Don't bother rotating orientation -- respawn reset us to identity-ish
-        rts
+_mvad_respawn:
+        ldx mvad_slot
+        lda ship_respawn_lo,x
+        sta mvad_speed_ptr              ; reuse as scratch jump target
+        lda ship_respawn_hi,x
+        sta mvad_speed_ptr+1
+        jmp (mvad_speed_ptr)            ; tail-call into per-ship respawn
 
-_mva_a_orient:
-        ; --- Step 4: rotate orientation vectors by player alpha and beta ------
-        lda #<cb_a_nosev
-        sta orient_vec_ptr
-        lda #>cb_a_nosev
-        sta orient_vec_ptr+1
+_mvad_orient:
+        ; --- Step 4: rotate orient by player alpha + beta -------------------
+        ; orient_vec_ptr was set above to the slot's nosev block.
         jsr mveit_rotate_orient_block
 
-        ; --- Step 5: ship A's own self-rotation (its own alpha/beta) ----------
-        ; Save player rates so they're still in mveit_alpha/beta for the next
-        ; ship's player rotation, then swap in A's self rates and rotate again.
-        ; cb_a_self_alpha/beta are Elite INWK+29/+30-shape sign-magnitude bytes
-        ; (bit 7 = sign, bits 0..6 = magnitude); split into mveit_*'s
-        ; (mag, sgn) pair before calling mveit_rotate_self_block, which still
-        ; expects the split form.
-        lda cb_a_self_alpha
-        ora cb_a_self_beta
+        ; --- Step 5: ship's own self-rotation -------------------------------
+        ; cb_X_self_alpha/beta are Elite-shape sign-mag bytes (bit 7 = sign,
+        ; bits 0..6 = magnitude) at offsets 0/1 in the ship's self block.
+        ldy #0
+        lda (cur_self_ptr),y
+        sta mvad_alpha_byte
+        ldy #1
+        lda (cur_self_ptr),y
+        sta mvad_beta_byte
+        lda mvad_alpha_byte
+        ora mvad_beta_byte
         and #$7F
-        beq _mva_a_no_self              ; both magnitudes zero -> skip
+        beq _mvad_no_self               ; both magnitudes zero -> done
 
+        ; Save the player's rates so the next ship's player rotation still
+        ; sees the right values, then plug in this ship's self rates.
         lda mveit_alpha_mag
         pha
         lda mveit_alpha_sgn
@@ -2177,23 +2184,20 @@ _mva_a_orient:
         lda mveit_beta_sgn
         pha
 
-        lda cb_a_self_alpha
+        lda mvad_alpha_byte
         and #$7F
         sta mveit_alpha_mag
-        lda cb_a_self_alpha
+        lda mvad_alpha_byte
         and #$80
         sta mveit_alpha_sgn
-        lda cb_a_self_beta
+        lda mvad_beta_byte
         and #$7F
         sta mveit_beta_mag
-        lda cb_a_self_beta
+        lda mvad_beta_byte
         and #$80
         sta mveit_beta_sgn
 
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
+        ; cur_orient_ptr is already pointing at the slot's nosev.
         jsr mveit_rotate_self_block
 
         pla
@@ -2204,211 +2208,45 @@ _mva_a_orient:
         sta mveit_alpha_sgn
         pla
         sta mveit_alpha_mag
-_mva_a_no_self:
+_mvad_no_self:
         rts
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_advance_b - same shape as mveit_advance_a, but on cobra B's storage.
+; _mvad_apply_axis_delta - apply a signed delta (ca_delta_mag/sgn) to a
+; lo/hi/sgn triple in the position block addressed by cur_pos_ptr at offset
+; Y. Internal helper for mveit_advance_one.
 ;---------------------------------------------------------------------------------------
-mveit_advance_b:
-        ; --- Step 1: position += nosev * own_speed -----------------------------
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda cb_b_speed
-        jsr compute_ship_velocity
-
-        lda cb_b_wx_lo
+_mvad_apply_axis_delta:
+        sty mvad_axis_y
+        lda (cur_pos_ptr),y
         sta ca_base_lo
-        lda cb_b_wx_hi
+        iny
+        lda (cur_pos_ptr),y
         sta ca_base_hi
-        lda cb_b_wx_sgn
+        iny
+        lda (cur_pos_ptr),y
         sta ca_base_sgn
-        lda ship_dx_mag
-        sta ca_delta_mag
-        lda ship_dx_sgn
-        sta ca_delta_sgn
         jsr camera_axis_add
+        ldy mvad_axis_y
         lda ca_out_lo
-        sta cb_b_wx_lo
+        sta (cur_pos_ptr),y
+        iny
         lda ca_out_hi
-        sta cb_b_wx_hi
+        sta (cur_pos_ptr),y
+        iny
         lda ca_out_sgn
-        sta cb_b_wx_sgn
-
-        lda cb_b_wy_lo
-        sta ca_base_lo
-        lda cb_b_wy_hi
-        sta ca_base_hi
-        lda cb_b_wy_sgn
-        sta ca_base_sgn
-        lda ship_dy_mag
-        sta ca_delta_mag
-        lda ship_dy_sgn
-        sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta cb_b_wy_lo
-        lda ca_out_hi
-        sta cb_b_wy_hi
-        lda ca_out_sgn
-        sta cb_b_wy_sgn
-
-        lda cb_b_zdist
-        sta ca_base_lo
-        lda cb_b_zdist+1
-        sta ca_base_hi
-        lda cb_b_z_sgn
-        sta ca_base_sgn
-        lda ship_dz_mag
-        sta ca_delta_mag
-        lda ship_dz_sgn
-        sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta cb_b_zdist
-        lda ca_out_hi
-        sta cb_b_zdist+1
-        lda ca_out_sgn
-        sta cb_b_z_sgn
-
-        ; --- Step 2a: rotate position by alpha (xy plane) ----------------------
-        lda mveit_alpha_mag
-        sta rot_theta_mag
-        lda mveit_alpha_sgn
-        sta rot_theta_sgn
-        lda #<cb_b_wx_lo
-        sta pos_a_ptr
-        lda #>cb_b_wx_lo
-        sta pos_a_ptr+1
-        lda #<cb_b_wy_lo
-        sta pos_b_ptr
-        lda #>cb_b_wy_lo
-        sta pos_b_ptr+1
-        jsr rotate_pos_pair_inplace
-
-        ; --- Step 2b: rotate position by beta (yz plane) ----------------------
-        lda cb_b_zdist
-        sta z_temp_lo
-        lda cb_b_zdist+1
-        sta z_temp_hi
-        lda cb_b_z_sgn
-        sta z_temp_sgn
-
-        lda mveit_beta_mag
-        sta rot_theta_mag
-        lda mveit_beta_sgn
-        sta rot_theta_sgn
-        lda #<cb_b_wy_lo
-        sta pos_a_ptr
-        lda #>cb_b_wy_lo
-        sta pos_a_ptr+1
-        lda #<z_temp_lo
-        sta pos_b_ptr
-        lda #>z_temp_lo
-        sta pos_b_ptr+1
-        jsr rotate_pos_pair_inplace
-
-        lda z_temp_lo
-        sta cb_b_zdist
-        lda z_temp_hi
-        sta cb_b_zdist+1
-        lda z_temp_sgn
-        sta cb_b_z_sgn
-
-        ; --- Step 3: z -= player_speed -----------------------------------------
-        ; Mirror mveit_advance_a: behind-camera ships keep their rotated
-        ; position so the compass can show their direction continuously
-        ; instead of triggering a respawn back to the front.
-        lda cb_b_z_sgn
-        bmi _mvb_orient
-
-        sec
-        lda cb_b_zdist
-        sbc player_speed
-        sta cb_b_zdist
-        lda cb_b_zdist+1
-        sbc #0
-        sta cb_b_zdist+1
-        bcc _mvb_respawn                ; underflow -> ship flew through us
-
-        ; COBRA_Z_MIN close-pass respawn dropped here too -- see the comment
-        ; in mveit_advance_a. Rotation in Step 2 pulls z through small
-        ; values as the ship rotates behind the player, and tripping a
-        ; respawn there breaks the compass wrap.
-        lda cb_b_zdist+1
-        cmp #>COBRA_Z_MAX
-        bcc _mvb_orient
-        bne _mvb_clamp_max
-        lda cb_b_zdist
-        cmp #<COBRA_Z_MAX
-        bcc _mvb_orient
-_mvb_clamp_max:
-        lda #<COBRA_Z_MAX
-        sta cb_b_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_b_zdist+1
-        bra _mvb_orient
-
-_mvb_respawn:
-        jsr respawn_cobra_b
+        sta (cur_pos_ptr),y
         rts
 
-_mvb_orient:
-        lda #<cb_b_nosev
-        sta orient_vec_ptr
-        lda #>cb_b_nosev
-        sta orient_vec_ptr+1
-        jsr mveit_rotate_orient_block
 
-        ; Ship B's own self-rotation. Combined Elite-style INWK+29/+30 byte
-        ; (bit 7 = sign, bits 0..6 = magnitude); split before invoking
-        ; mveit_rotate_self_block, which still consumes the (mag, sgn) pair.
-        lda cb_b_self_alpha
-        ora cb_b_self_beta
-        and #$7F
-        beq _mvb_no_self
+mvad_slot:        .byte 0
+mvad_axis_y:      .byte 0
+mvad_speed_ptr:   .word 0
+mvad_alpha_byte:  .byte 0
+mvad_beta_byte:   .byte 0
 
-        lda mveit_alpha_mag
-        pha
-        lda mveit_alpha_sgn
-        pha
-        lda mveit_beta_mag
-        pha
-        lda mveit_beta_sgn
-        pha
 
-        lda cb_b_self_alpha
-        and #$7F
-        sta mveit_alpha_mag
-        lda cb_b_self_alpha
-        and #$80
-        sta mveit_alpha_sgn
-        lda cb_b_self_beta
-        and #$7F
-        sta mveit_beta_mag
-        lda cb_b_self_beta
-        and #$80
-        sta mveit_beta_sgn
-
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        jsr mveit_rotate_self_block
-
-        pla
-        sta mveit_beta_sgn
-        pla
-        sta mveit_beta_mag
-        pla
-        sta mveit_alpha_sgn
-        pla
-        sta mveit_alpha_mag
-_mvb_no_self:
-        rts
 
 
 mveit_alpha_mag:  .byte 0

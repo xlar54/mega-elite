@@ -218,3 +218,21 @@ cb_b_scan_x:        .byte 0
 cb_b_scan_dot_y:    .byte 0
 cb_b_scan_base_y:   .byte 0
 cb_b_scan_visible:  .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; Per-ship pointer LUTs. Indexed by slot (0 = cobra A, 1 = cobra B). Used by
+; tactics_update and mveit_advance_one (and any other slot-driven routine)
+; to address either cobra through one shared body. Adding a third ship is
+; just adding a row to each table; the algorithms don't change.
+;---------------------------------------------------------------------------------------
+ship_orient_lo:  .byte <cb_a_nosev,      <cb_b_nosev
+ship_orient_hi:  .byte >cb_a_nosev,      >cb_b_nosev
+ship_pos_lo:     .byte <cb_a_wx_lo,      <cb_b_wx_lo
+ship_pos_hi:     .byte >cb_a_wx_lo,      >cb_b_wx_lo
+ship_self_lo:    .byte <cb_a_self_alpha, <cb_b_self_alpha
+ship_self_hi:    .byte >cb_a_self_alpha, >cb_b_self_alpha
+ship_speed_lo:   .byte <cb_a_speed,      <cb_b_speed
+ship_speed_hi:   .byte >cb_a_speed,      >cb_b_speed
+ship_respawn_lo: .byte <respawn_cobra_a, <respawn_cobra_b
+ship_respawn_hi: .byte >respawn_cobra_a, >respawn_cobra_b
