@@ -248,6 +248,7 @@ act_table:
 ;   audio        - SID-based engine drone + sound-effects pipeline.
 ;=======================================================================================
         .include "elite_math.asm"
+        .include "inwk.asm"
         .include "physics.asm"
         .include "render.asm"
         .include "ships.asm"
