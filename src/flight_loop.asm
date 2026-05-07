@@ -733,107 +733,22 @@ _ac_after_speed:
 .endif
         jsr update_and_plot_stars       ; star field first
 
-        ; --- Cobra B (wingman): world-anchored, full x/y/z position. Drawn
-        ;     first so target_c* ends the frame holding A's data for hit tests.
+        ; --- Per-ship render. B first so target_c[xyz]_world ends the frame
+        ;     holding A's data for check_laser_hit and the death-flash
+        ;     handler. render_one_ship reads the slot's pos block + orient
+        ;     + blueprint via the LUTs in ships.asm, snapshots the camera-
+        ;     frame coords back into cb_*_cam_* for the radar, then draws
+        ;     either the blueprint or (slot 0 only, while cb_death_flash is
+        ;     non-zero) the expanding particle ring.
         lda #COBRA_COLOR
         sta cb_color
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda cb_b_wx_lo
-        sta tgt_wx_lo
-        lda cb_b_wx_hi
-        sta tgt_wx_hi
-        lda cb_b_wx_sgn
-        sta tgt_wx_sgn
-        lda cb_b_wy_lo
-        sta tgt_wy_lo
-        lda cb_b_wy_hi
-        sta tgt_wy_hi
-        lda cb_b_wy_sgn
-        sta tgt_wy_sgn
-        lda cb_b_zdist
-        sta tgt_wz_lo
-        lda cb_b_zdist+1
-        sta tgt_wz_hi
-        lda cb_b_z_sgn
-        sta tgt_wz_sgn
-        jsr compute_target_camera_position
-        ; Snapshot camera-frame position for the radar (compute_target_camera_position
-        ; clobbers target_c* on the next call).
-        lda target_cx_world_hi
-        sta cb_b_cam_x_hi
-        lda target_cx_world_sgn
-        sta cb_b_cam_x_sgn
-        lda target_cy_world_hi
-        sta cb_b_cam_y_hi
-        lda target_cy_world_sgn
-        sta cb_b_cam_y_sgn
-        lda target_cz_world_hi
-        sta cb_b_cam_z_hi
-        lda target_cz_world_sgn
-        sta cb_b_cam_z_sgn
-        lda cb_b_blueprint_ptr
-        sta cur_blueprint_ptr
-        lda cb_b_blueprint_ptr+1
-        sta cur_blueprint_ptr+1
-        jsr draw_cobra_at
+        ldx #1
+        jsr render_one_ship             ; cobra B (wingman)
 
-        ; --- Cobra A (the chase target): full x/y/z world-relative position.
-        ;     Last so target_c[xyz]_world stays valid for laser hit testing.
         lda #COBRA_COLOR
         sta cb_color
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda cb_a_wx_lo
-        sta tgt_wx_lo
-        lda cb_a_wx_hi
-        sta tgt_wx_hi
-        lda cb_a_wx_sgn
-        sta tgt_wx_sgn
-        lda cb_a_wy_lo
-        sta tgt_wy_lo
-        lda cb_a_wy_hi
-        sta tgt_wy_hi
-        lda cb_a_wy_sgn
-        sta tgt_wy_sgn
-        lda cb_a_zdist
-        sta tgt_wz_lo
-        lda cb_a_zdist+1
-        sta tgt_wz_hi
-        lda cb_a_z_sgn
-        sta tgt_wz_sgn
-        jsr compute_target_camera_position
-        ; Snapshot camera-frame position for the radar (always, so the dot
-        ; tracks the explosion centre too).
-        lda target_cx_world_hi
-        sta cb_a_cam_x_hi
-        lda target_cx_world_sgn
-        sta cb_a_cam_x_sgn
-        lda target_cy_world_hi
-        sta cb_a_cam_y_hi
-        lda target_cy_world_sgn
-        sta cb_a_cam_y_sgn
-        lda target_cz_world_hi
-        sta cb_a_cam_z_hi
-        lda target_cz_world_sgn
-        sta cb_a_cam_z_sgn
-        ; Death flash active -> draw the expanding particle ring instead of
-        ; the cobra blueprint.
-        lda cb_death_flash
-        bne _ac_a_explode
-        lda cb_a_blueprint_ptr
-        sta cur_blueprint_ptr
-        lda cb_a_blueprint_ptr+1
-        sta cur_blueprint_ptr+1
-        jsr draw_cobra_at
-        bra _ac_a_after_render
-_ac_a_explode:
-        jsr draw_explosion
-_ac_a_after_render:
+        ldx #0
+        jsr render_one_ship             ; cobra A (chase target)
 
         jsr draw_crosshair              ; yellow + at cockpit centre
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)

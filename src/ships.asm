@@ -241,3 +241,7 @@ ship_speed_lo:   .byte <cb_a_speed,      <cb_b_speed
 ship_speed_hi:   .byte >cb_a_speed,      >cb_b_speed
 ship_init_x_sgn: .byte COBRA_A_X_SGN,    COBRA_B_X_SGN
 ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
+ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr
+ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr
+ship_cam_dest_lo:  .byte <cb_a_cam_x_hi,      <cb_b_cam_x_hi
+ship_cam_dest_hi:  .byte >cb_a_cam_x_hi,      >cb_b_cam_x_hi

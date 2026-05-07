@@ -1646,3 +1646,104 @@ cobra_faces    = cobra_blueprint + 340
 ;---------------------------------------------------------------------------------------
 sidewinder_blueprint:
         .binary "../target/SHIPS.bin", 3595, 218
+
+
+;---------------------------------------------------------------------------------------
+; render_one_ship - draw a single ship from its slot index, with per-frame
+; setup (target world position, blueprint pointer, camera-frame cache for
+; the radar) all derived from the ship_* LUTs. Mirrors the per-ship
+; collapses already done for tactics, mveit, and respawn.
+;
+; Inputs:  X = ship slot index (0 = cobra A, 1 = cobra B)
+;          cb_color is set by the caller (typically COBRA_COLOR; the death
+;          flash on slot 0 swaps to draw_explosion which ignores cb_color).
+;
+; Side effects:
+;   * stages tgt_w* from the ship's pos block
+;   * compute_target_camera_position fills target_c[xyz]_world; the per-ship
+;     hi/sgn snapshot is then copied to cb_*_cam_* (used by the radar)
+;   * draw_cobra_at on a non-flashing ship; draw_explosion on slot 0 when
+;     cb_death_flash is non-zero
+;
+; The "render B before A" ordering convention (B first so target_c* ends
+; the frame holding A's state for check_laser_hit) is enforced by the
+; caller, not by this routine.
+;---------------------------------------------------------------------------------------
+render_one_ship:
+        stx ros_slot
+
+        ; Orient pointer for the renderer's matrix-vector multiply.
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+
+        ; Stage tgt_w* from the ship's 8-byte position block. Layout:
+        ;   +0..2 = wx, +3..5 = wy, +6..7 = zdist (16-bit), +8 = z_sgn.
+        ; Note tgt_wx_lo..tgt_wz_sgn are 9 contiguous bytes in the same
+        ; lo/hi/sgn-per-axis shape, with one twist: tgt_w stores wz as
+        ; lo,hi,sgn (3 bytes), while the pos block has zdist as lo,hi (2
+        ; bytes) then z_sgn (1 byte). Same layout, different field names.
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #0
+_ros_pos_copy:
+        lda (cur_pos_ptr),y
+        sta tgt_wx_lo,y
+        iny
+        cpy #9
+        bne _ros_pos_copy
+
+        jsr compute_target_camera_position
+
+        ; Snapshot camera-frame (hi, sgn) per axis for the radar. Reuse
+        ; cur_self_ptr as a scratch indirect target -- render doesn't need
+        ; it for anything else.
+        ldx ros_slot
+        lda ship_cam_dest_lo,x
+        sta cur_self_ptr
+        lda ship_cam_dest_hi,x
+        sta cur_self_ptr+1
+
+        ldy #0
+        lda target_cx_world_hi
+        sta (cur_self_ptr),y
+        iny
+        lda target_cx_world_sgn
+        sta (cur_self_ptr),y
+        iny
+        lda target_cy_world_hi
+        sta (cur_self_ptr),y
+        iny
+        lda target_cy_world_sgn
+        sta (cur_self_ptr),y
+        iny
+        lda target_cz_world_hi
+        sta (cur_self_ptr),y
+        iny
+        lda target_cz_world_sgn
+        sta (cur_self_ptr),y
+
+        ; Set the active blueprint for draw_cobra_at.
+        ldx ros_slot
+        lda ship_blueprint_lo,x
+        sta cur_blueprint_ptr
+        lda ship_blueprint_hi,x
+        sta cur_blueprint_ptr+1
+
+        ; Slot 0 (cobra A) renders the death-flash particle ring instead of
+        ; the blueprint while cb_death_flash is non-zero. Other slots always
+        ; draw their blueprint.
+        ldx ros_slot
+        bne _ros_draw                   ; non-A slots skip the death check
+        lda cb_death_flash
+        bne _ros_explode
+_ros_draw:
+        jmp draw_cobra_at               ; tail call
+_ros_explode:
+        jmp draw_explosion
+
+ros_slot: .byte 0
