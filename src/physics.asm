@@ -876,6 +876,12 @@ _mva_beta_pos:
         sta mveit_beta_sgn
 _mva_beta_done:
 
+        ; Tick the main-loop counter once per frame. Used inside
+        ; mveit_advance_one to stagger per-ship TIDY across frames so the
+        ; cost of orthonormalising the orientation matrices spreads evenly
+        ; instead of all ships piling onto the same frame.
+        inc mcnt
+
         ; B always advances (no death-flash freeze for the wingman)
         ldx #1
         jsr mveit_advance_one
@@ -886,35 +892,18 @@ _mva_beta_done:
         ldx #0
         jsr mveit_advance_one
 _mva_after_advance:
-
-        ; Periodic TIDY -- every TIDY_PERIOD frames, restore sidev = roofv x nosev
-        ; for both ships to keep the orientation matrix from drifting out of
-        ; orthogonality due to the small-angle rotation approximation.
-        inc tidy_tick
-        lda tidy_tick
-        cmp #TIDY_PERIOD
-        bcc _mva_done
-        lda #0
-        sta tidy_tick
-
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr tidy_ship
-
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        jsr tidy_ship
-_mva_done:
         rts
 
 
-TIDY_PERIOD = 16
+; Bit mask for the per-ship TIDY schedule. With $0F, each ship is tidied
+; every 16 frames, but the XOR with the slot index in mveit_advance_one
+; staggers them: slot 0 fires at mcnt = 0, 16, 32, ...; slot 1 fires at
+; mcnt = 1, 17, 33, ...; slot N fires at mcnt = N, N+16, N+32, .... So
+; the per-frame cost is at most ceil(NSHIPS/16) tidy passes, regardless
+; of how many ships are alive.
+TIDY_MASK = $0F
 
-tidy_tick:        .byte 0
+mcnt:             .byte 0           ; free-running per-frame counter
 
 
 ;---------------------------------------------------------------------------------------
@@ -2214,6 +2203,17 @@ _mvad_orient:
         pla
         sta mveit_alpha_mag
 _mvad_no_self:
+        ; --- Step 6: maybe TIDY this ship's orient (Elite MCNT EOR XSAV) ---
+        ; Stagger across frames: ship X is tidied when (mcnt XOR X) & TIDY_MASK
+        ; == 0. With TIDY_MASK = $0F, each ship gets one tidy per 16 frames,
+        ; spread one slot per frame across the active set.
+        lda mcnt
+        eor mvad_slot
+        and #TIDY_MASK
+        bne _mvad_tidy_done
+        ; cur_orient_ptr is still pointing at this ship's nosev block.
+        jsr tidy_ship
+_mvad_tidy_done:
         rts
 
 
