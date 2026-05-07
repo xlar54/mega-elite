@@ -819,9 +819,16 @@ LCS_Z_DIST = 466
 
 ; Title-screen tumble rate (alpha/beta magnitude fed to MVS4 each frame).
 ; MVS4 is rate-based (rotation amount proportional to magnitude), so this
-; is the per-frame angular delta in 1/256-rad units. 8 -> ~1.8 deg/frame
-; -> ~90 deg/sec at 50 fps -- a calm, watchable tumble.
-LCS_TITLE_RATE = 8
+; is the per-frame angular delta in roughly atan(rate/96) radians.
+;
+;   1 -> ~0.6 deg/frame -> ~30 deg/sec each axis at 50 fps  (very calm)
+;   2 -> ~1.2 deg/frame -> ~60 deg/sec
+;   8 -> ~1.8 deg/frame * 50/96 ratio -> ~90 deg/sec
+;
+; If the cobra still appears to spin wildly with rate = 1, the cause is
+; not the rotation math -- it's the per-frame loop iterating faster than
+; vsync (wait_vblank failing to actually wait at 40MHz native VIC-IV).
+LCS_TITLE_RATE = 1
 
 load_commander_screen:
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
