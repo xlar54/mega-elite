@@ -1801,12 +1801,28 @@ mveit_advance_one:
         ; clears the orient lo bytes, so running it every frame would
         ; discard the fractional rotation precision MVS4/MVS5 was
         ; accumulating in those bytes between TIDY passes.
-        lda mcnt
-        eor mvad_slot
-        and #TIDY_MASK
-        bne _mvad_skip_tidy
-        jsr tidy_ship
-_mvad_skip_tidy:
+        ; In-game TIDY bypassed for the same reason as title (commit 42354b4):
+        ; tidy_ship's NORM step uses hi-byte-only magnitudes -- ignoring the
+        ; lo byte's contribution. With the renderer now folding lo bytes
+        ; (commit 4af1590), NORM's rescaled hi byte produces a visibly
+        ; different rendered orient than the pre-TIDY (lo+hi) value, so TIDY
+        ; snaps the ship every 16 frames. MVS5's (1-1/512) per-step damping
+        ; alone keeps magnitudes bounded over typical ship lifetimes (tens
+        ; of seconds, before respawn resets the orient via
+        ; set_orientation_from_yaw); long-term the orient slowly shrinks,
+        ; making the ship appear progressively smaller, but that's a much
+        ; better artifact than the snap.
+        ;
+        ; Proper fix (deferred): rewrite tidy_ship to use 16-bit values for
+        ; the magnitude computation (squa each 15-bit component, sum 32-bit,
+        ; sqrt to 16-bit |v|, scale each component by $6000/|v|). Preserves
+        ; lo-byte precision through the normalisation.
+        ;lda mcnt
+        ;eor mvad_slot
+        ;and #TIDY_MASK
+        ;bne _mvad_skip_tidy
+        ;jsr tidy_ship
+;_mvad_skip_tidy:
 
         ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for
         ; the speed dereference; it gets overwritten with the real wx
