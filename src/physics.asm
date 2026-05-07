@@ -2158,6 +2158,15 @@ _mvad_orient:
         ; --- Step 5: ship's own self-rotation -------------------------------
         ; cb_X_self_alpha/beta are Elite-shape sign-mag bytes (bit 7 = sign,
         ; bits 0..6 = magnitude) at offsets 0/1 in the ship's self block.
+        ;
+        ; NOTE: upstream MVEIT Part 8 also DAMPS each counter here (decrement
+        ; bits 0..6 unless they're at $7F). We don't apply that yet -- our
+        ; mveit_rotate_self_block is rate-based (rotation step is proportional
+        ; to magnitude), not fixed-step like Elite's MVS5, so damping the
+        ; magnitude here would kill the wingman's slow-tumble init within a
+        ; couple of frames. The damping fix is part of the MVS5 port: once
+        ; rotation is fixed-step, magnitude becomes a duration counter and
+        ; per-frame decrement starts making sense.
         ldy #0
         lda (cur_self_ptr),y
         sta mvad_alpha_byte
