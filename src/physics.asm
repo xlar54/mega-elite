@@ -2272,12 +2272,21 @@ mveit_advance_one:
         ; clears the orient lo bytes, so running it every frame would
         ; discard the fractional rotation precision MVS4/MVS5 was
         ; accumulating in those bytes between TIDY passes.
-        lda mcnt
-        eor mvad_slot
-        and #TIDY_MASK
-        bne _mvad_skip_tidy
-        jsr tidy_ship
-_mvad_skip_tidy:
+        ; In-game TIDY bypassed: the new 16-bit-precision tidy_ship
+        ; collapses the orient basis after the first TIDY pass (ships
+        ; bank, then vanish). The 16-bit Gram-Schmidt + Newton sqrt is
+        ; mathematically correct for unit inputs but lacks the
+        ; numerical-stability tricks of upstream Elite's stable-axis
+        ; TIDY shape. Until that's redesigned, MVS5's per-step (1-1/512)
+        ; damping alone keeps magnitudes bounded over typical ship
+        ; lifetimes, and respawn renews the orient via
+        ; set_orientation_from_yaw before any visible shrinkage builds.
+        ;lda mcnt
+        ;eor mvad_slot
+        ;and #TIDY_MASK
+        ;bne _mvad_skip_tidy
+        ;jsr tidy_ship
+;_mvad_skip_tidy:
 
         ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for
         ; the speed dereference; it gets overwritten with the real wx
