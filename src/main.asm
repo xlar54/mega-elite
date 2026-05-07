@@ -243,7 +243,8 @@ act_table:
 ;                  cockpit_retarget_view).
 ;   flight_loop  - animate_cobra (the per-frame in-cockpit loop) and
 ;                  load_commander_screen (the title/attract loop).
-;   tactics      - per-ship "turn toward player" AI (tactics_update_a/b).
+;   tactics      - per-ship "turn toward player" AI (tactics_update,
+;                  parameterised by slot index in X).
 ;   stars        - parallax star backdrop.
 ;   audio        - SID-based engine drone + sound-effects pipeline.
 ;=======================================================================================

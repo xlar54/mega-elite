@@ -51,6 +51,14 @@ orient_vec_ptr = $D6                    ; word
 ; setup_blueprint_state, which parses the header bytes via (cur_blueprint_ptr),y).
 cur_blueprint_ptr = $D8                 ; word
 
+; ZP pointers to the active ship's position block and self-rotation byte
+; pair. Used by the unified tactics_update (and a future unified
+; mveit_advance) to address either cobra through a single routine instead
+; of one routine per ship. Note: $DA-$DB is INF (the K_PCT slot pointer)
+; declared in inwk.asm.
+cur_pos_ptr   = $DC                     ; word -- &ship.wx_lo (8-byte block)
+cur_self_ptr  = $DE                     ; word -- &ship.self_alpha (2-byte pair)
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5
@@ -727,8 +735,10 @@ _ac_pitch_dz_done:
         ;     with the vector from itself to the player, so the next
         ;     mveit_advance rotates its orient toward us. Runs BEFORE
         ;     mveit_advance so the new rates take effect this frame.
-        jsr tactics_update_a
-        jsr tactics_update_b
+        ldx #0
+        jsr tactics_update                      ; cobra A
+        ldx #1
+        jsr tactics_update                      ; cobra B
 
         ; Elite-style MVEIT physics: in-place mutation of every ship's
         ; (camera-frame) position and orientation by the player's per-frame
