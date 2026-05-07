@@ -514,3 +514,74 @@ _add_diff_signs:
 _add_keep_sign:
         eor em_T                        ; restore (or invert, in the underflow path)
         rts
+
+
+;=======================================================================================
+; elite_mult1 - signed 8-bit * 8-bit multiply.
+;
+;   (A em_P) = em_Q * A
+;
+; Sign-magnitude format on input and output: bit 7 of A is the sign of the
+; first operand, bits 0..6 are the magnitude. em_Q has the same shape. The
+; 16-bit result has its sign in bit 7 of the output A and the lower 15 bits
+; of magnitude split as (A bits 0..6) * 256 + em_P.
+;
+; Direct port of upstream Elite's MULT1 / MUT1 / MULT3 wrapper used by MAD
+; and the orient rotation primitives. We use the MEGA65 32x32 hardware
+; multiplier on the magnitudes after extracting the result sign separately,
+; so this is faster than the upstream shift-and-add loop.
+;
+; Inputs:  A    = first signed-mag byte
+;          em_Q = second signed-mag byte
+; Outputs: A    = high byte of product (sign + bits 0..6 of magnitude)
+;          em_P = low byte of product
+; Preserves: em_R, em_S (so MAD can reuse them in the trailing ADD step)
+; Clobbers:  em_T, em_T1
+;=======================================================================================
+elite_mult1:
+        sta em_T1                       ; stash the original A
+        eor em_Q
+        and #$80
+        sta em_T                        ; T = sign(A) XOR sign(Q) = sign(result)
+
+        lda em_T1
+        and #$7F                        ; |A|
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+
+        lda em_Q
+        and #$7F                        ; |Q|
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda MULTOUT                     ; lo byte of |A| * |Q|
+        sta em_P
+        lda MULTOUT+1                   ; hi byte (max $7F * $7F = $3FFF, hi <= $3F)
+        ora em_T                        ; restore sign in bit 7
+        rts
+
+
+;=======================================================================================
+; elite_mad - multiply-and-add: (A X) = em_Q * A + (em_S em_R)
+;
+; Direct port of upstream MAD: signed 8x8 multiply followed by signed 16-bit
+; add. The orient rotation primitives MVS4 and MVS5 stage their (S R)
+; addend, then issue MAD to combine the multiply and add in one call.
+;
+; Inputs:  A    = first signed-mag byte (typically -vec_*_hi or vec_*_hi)
+;          em_Q = signed rotation rate (alpha or beta)
+;          em_S = high byte of (S R) addend
+;          em_R = low byte of (S R) addend
+; Outputs: (A X) = signed-mag 16-bit result; A = hi byte (sign + mag),
+;          X = lo byte
+; Clobbers: em_P, em_T, em_T1, em_U
+;=======================================================================================
+elite_mad:
+        jsr elite_mult1                 ; (A em_P) = em_Q * A
+        jmp elite_add                   ; (A X) = (A em_P) + (em_S em_R) -- tail call

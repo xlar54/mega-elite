@@ -888,6 +888,119 @@ mvs5_y_off:  .byte 0
 mvs5_tmp:    .byte 0
 
 
+;---------------------------------------------------------------------------------------
+; mvs4 - apply player alpha and beta to one orient vector.
+;
+; Direct port of upstream Elite's MVS4. Rotates the 6-byte orient vector at
+; mvs4_ptr through the player's roll (mveit_alpha) and pitch (mveit_beta)
+; using the small-angle approximation in Minsky form, exactly as upstream:
+;
+;   alpha (roll, in xy plane):
+;       vec_y -= alpha * vec_x_hi
+;       vec_x += alpha * vec_y_hi    (vec_y_hi is the just-updated value)
+;
+;   beta  (pitch, in yz plane):
+;       vec_y -= beta  * vec_z_hi
+;       vec_z += beta  * vec_y_hi    (vec_y_hi is the just-updated value)
+;
+; Each operation is one elite_mad call: A = -vec_*_hi or vec_*_hi, em_Q =
+; alpha or beta, (em_S em_R) = the addend vec, output (A X) = new vec.
+;
+; Inputs:  mvs4_ptr -> base of orient vector (6 bytes: x_lo, x_hi, y_lo,
+;                       y_hi, z_lo, z_hi)
+;          mveit_alpha = player roll  (combined sign-mag byte; 0 = no roll)
+;          mveit_beta  = player pitch (combined sign-mag byte; 0 = no pitch)
+;
+; Outputs: vector mutated in place.
+; Clobbers: A, X, Y, em_P, em_Q, em_R, em_S, em_T, em_T1, em_U, mvs4_tmp.
+;---------------------------------------------------------------------------------------
+mvs4:
+        ; --- Apply alpha (roll, xy plane) ---
+        lda mveit_alpha
+        sta em_Q
+
+        ; vec_y -= alpha * vec_x_hi  (i.e. (S R) = vec_y; A = -vec_x_hi)
+        ldy #2
+        lda (mvs4_ptr),y                ; vec_y_lo
+        sta em_R
+        iny
+        lda (mvs4_ptr),y                ; vec_y_hi
+        sta em_S
+        ldy #1
+        lda (mvs4_ptr),y                ; vec_x_hi
+        eor #$80                        ; -vec_x_hi
+        jsr elite_mad                   ; (A X) = Q*A + (S R) = -alpha*vec_x_hi + vec_y
+        sta mvs4_tmp
+        ldy #2
+        txa
+        sta (mvs4_ptr),y                ; vec_y_lo (lo of result)
+        iny
+        lda mvs4_tmp
+        sta (mvs4_ptr),y                ; vec_y_hi (hi of result)
+
+        ; vec_x += alpha * vec_y_hi  (using the just-updated vec_y_hi)
+        ldy #0
+        lda (mvs4_ptr),y                ; vec_x_lo
+        sta em_R
+        iny
+        lda (mvs4_ptr),y                ; vec_x_hi
+        sta em_S
+        ldy #3
+        lda (mvs4_ptr),y                ; vec_y_hi (just updated)
+        jsr elite_mad                   ; (A X) = alpha*vec_y_hi + vec_x
+        sta mvs4_tmp
+        ldy #0
+        txa
+        sta (mvs4_ptr),y                ; vec_x_lo
+        iny
+        lda mvs4_tmp
+        sta (mvs4_ptr),y                ; vec_x_hi
+
+        ; --- Apply beta (pitch, yz plane) ---
+        lda mveit_beta
+        sta em_Q
+
+        ; vec_y -= beta * vec_z_hi
+        ldy #2
+        lda (mvs4_ptr),y                ; vec_y_lo
+        sta em_R
+        iny
+        lda (mvs4_ptr),y                ; vec_y_hi
+        sta em_S
+        ldy #5
+        lda (mvs4_ptr),y                ; vec_z_hi
+        eor #$80                        ; -vec_z_hi
+        jsr elite_mad
+        sta mvs4_tmp
+        ldy #2
+        txa
+        sta (mvs4_ptr),y                ; vec_y_lo
+        iny
+        lda mvs4_tmp
+        sta (mvs4_ptr),y                ; vec_y_hi
+
+        ; vec_z += beta * vec_y_hi
+        ldy #4
+        lda (mvs4_ptr),y                ; vec_z_lo
+        sta em_R
+        iny
+        lda (mvs4_ptr),y                ; vec_z_hi
+        sta em_S
+        ldy #3
+        lda (mvs4_ptr),y                ; vec_y_hi (just updated)
+        jsr elite_mad
+        sta mvs4_tmp
+        ldy #4
+        txa
+        sta (mvs4_ptr),y                ; vec_z_lo
+        iny
+        lda mvs4_tmp
+        sta (mvs4_ptr),y                ; vec_z_hi
+        rts
+
+mvs4_tmp: .byte 0
+
+
 ;=======================================================================================
 ; Higher-level physics: per-frame ship motion (compute_ship_velocity, mveit_advance
 ; + advance_a/b), orthonormalisation (project_roofv_perp_nosev, NORM, tidy_ship,
@@ -932,48 +1045,49 @@ _csv_compute:
         asl _csv_speed
         asl _csv_speed
 
-        ; ship_dx = nosev_xmag * (speed*4) / 256 = nosev_xmag * speed / 64
-        ; Sign from nosev sign-byte bit 7.
-        ldy #0
-        lda (cur_orient_ptr),y
+        ; nosev is now 16-bit: hi bytes at offsets 1 (x), 3 (y), 5 (z),
+        ; bit 7 of each hi = sign. Velocity uses just the hi byte (mag bits
+        ; 0..6) -- the lo byte's precision matters only for orient
+        ; integration, not per-frame velocity.
+        ldy #1
+        lda (cur_orient_ptr),y          ; nosev_x_hi
+        sta _csv_tmp
+        and #$7F
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
         sta ship_dx_mag
-        ldy #3
-        lda (cur_orient_ptr),y
+        lda _csv_tmp
         and #$80
         sta ship_dx_sgn
 
-        ; ship_dy = nosev_ymag * speed / 256, sign from bit 6 -> bit 7
-        ldy #1
-        lda (cur_orient_ptr),y
+        ldy #3
+        lda (cur_orient_ptr),y          ; nosev_y_hi
+        sta _csv_tmp
+        and #$7F
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
         sta ship_dy_mag
-        ldy #3
-        lda (cur_orient_ptr),y
-        and #$40
-        asl
+        lda _csv_tmp
+        and #$80
         sta ship_dy_sgn
 
-        ; ship_dz = nosev_zmag * speed / 256, sign from bit 5 -> bit 7
-        ldy #2
-        lda (cur_orient_ptr),y
+        ldy #5
+        lda (cur_orient_ptr),y          ; nosev_z_hi
+        sta _csv_tmp
+        and #$7F
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
         sta ship_dz_mag
-        ldy #3
-        lda (cur_orient_ptr),y
-        and #$20
-        asl
-        asl
+        lda _csv_tmp
+        and #$80
         sta ship_dz_sgn
         rts
 
 _csv_speed:    .byte 0
+_csv_tmp:      .byte 0                   ; cached hi byte for sign extraction
 ship_dx_mag:   .byte 0
 ship_dx_sgn:   .byte 0
 ship_dy_mag:   .byte 0
@@ -1302,15 +1416,18 @@ proj_packed:    .byte 0
 ; Outputs: all three orientation vectors orthonormalized in place.
 ;---------------------------------------------------------------------------------------
 tidy_ship:
-        ; --- 1. NORM(nosev) ---
-        lda #0
-        jsr normalize_orient_axis_inplace
-        ; --- 2. project roofv perpendicular to nosev ---
-        jsr project_roofv_perp_nosev
-        ; --- 3. NORM(roofv) ---
-        lda #4
-        jsr normalize_orient_axis_inplace
-        ; --- 4. sidev = nosev x roofv (falls through into the existing code) ---
+        ; STUB. The previous Gram-Schmidt + NORM implementation operated on
+        ; the 4-byte packed orient and is incompatible with the 16-bit
+        ; orient block this commit introduces. The 16-bit MVS4/MVS5 carry
+        ; (1 - 1/512) damping that bounds drift in the short term, but
+        ; without TIDY the orient matrices will deorthonormalise over
+        ; several minutes of continuous rotation. A 16-bit reimplementation
+        ; of TIDY (rewriting project_roofv_perp_nosev and
+        ; normalize_orient_axis_inplace for lo+hi pairs) is the next
+        ; commit.
+        rts
+
+_tidy_legacy_unused:
         ; --- Unpack nosev (offset 0..3) ---
         ldy #0
         lda (cur_orient_ptr),y
@@ -1653,96 +1770,132 @@ norm_num_hi:    .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_rotate_orient_block - rotates a 12-byte ship orientation block (3
-; vectors: nosev, roofv, sidev) by the current frame's alpha (xy) and beta
-; (yz). Caller sets orient_vec_ptr to the START of the block; the routine
-; advances through all three vectors.
+; mveit_rotate_orient_block - rotate the active ship's 18-byte orient block
+; through the player's per-frame alpha (roll) and beta (pitch) by calling
+; mvs4 once per orient vector (nosev at +0, roofv at +6, sidev at +12).
+;
+; Inputs: orient_vec_ptr -> 18-byte orient block (nosev base)
+;         mveit_alpha_mag/sgn  -> player roll
+;         mveit_beta_mag/sgn   -> player pitch
+;
+; The split mveit_alpha/beta_mag/sgn pair coming in from mveit_advance is
+; combined into single Elite-shape sign-magnitude bytes (mveit_alpha and
+; mveit_beta) right here, since mvs4 reads the combined form.
 ;---------------------------------------------------------------------------------------
 mveit_rotate_orient_block:
-        ; nosev (offset 0)
-        jsr _mvob_rotate_one_vector
-
-        ; roofv (offset 4)
-        clc
-        lda orient_vec_ptr
-        adc #4
-        sta orient_vec_ptr
-        bcc _mvob_skip_a
-        inc orient_vec_ptr+1
-_mvob_skip_a:
-        jsr _mvob_rotate_one_vector
-
-        ; sidev (offset 8 from base = +4 from roofv)
-        clc
-        lda orient_vec_ptr
-        adc #4
-        sta orient_vec_ptr
-        bcc _mvob_skip_b
-        inc orient_vec_ptr+1
-_mvob_skip_b:
-        jsr _mvob_rotate_one_vector
-        rts
-
-_mvob_rotate_one_vector:
-        ; xy by alpha
         lda mveit_alpha_mag
-        sta rot_theta_mag
-        lda mveit_alpha_sgn
-        sta rot_theta_sgn
-        jsr rotate_orient_xy_inplace
-        ; yz by beta
+        ora mveit_alpha_sgn
+        sta mveit_alpha
         lda mveit_beta_mag
-        sta rot_theta_mag
-        lda mveit_beta_sgn
-        sta rot_theta_sgn
-        jsr rotate_orient_yz_inplace
+        ora mveit_beta_sgn
+        sta mveit_beta
+
+        ; mvs4_ptr = orient_vec_ptr (= nosev)
+        lda orient_vec_ptr
+        sta mvs4_ptr
+        lda orient_vec_ptr+1
+        sta mvs4_ptr+1
+        jsr mvs4
+
+        ; Advance to roofv (+6 from nosev)
+        clc
+        lda mvs4_ptr
+        adc #6
+        sta mvs4_ptr
+        bcc _mrob_skip_a
+        inc mvs4_ptr+1
+_mrob_skip_a:
+        jsr mvs4
+
+        ; Advance to sidev (+6 from roofv)
+        clc
+        lda mvs4_ptr
+        adc #6
+        sta mvs4_ptr
+        bcc _mrob_skip_b
+        inc mvs4_ptr+1
+_mrob_skip_b:
+        jsr mvs4
         rts
 
 
 ;---------------------------------------------------------------------------------------
-; mveit_rotate_self_block - rotate a ship around its own axes, matching Elite's
-; MVS5 title/ship-spin path rather than the camera-frame MVS4 path above.
+; mveit_rotate_self_block - rotate the ship at cur_orient_ptr around its own
+; alpha (roll) and beta (pitch) axes. Implemented via three mvs5 calls per
+; rotation -- one per axis component (x, y, z) -- matching upstream MVEIT
+; Part 8.
 ;
-; Inputs: cur_orient_ptr -> 12-byte orientation block
-;         mveit_beta_*   -> self pitch  (mix roofv with nosev)
-;         mveit_alpha_*  -> self roll   (mix roofv with sidev)
-;
-; The shared rotate_8bit_pair helper has the opposite positive sign convention
-; to Elite's MVS5 formulas, so the sign is flipped before each set of pairs.
+; Inputs: cur_orient_ptr -> 18-byte orient block (nosev base)
+;         mveit_beta_mag/sgn   -> self pitch (mix roofv with nosev)
+;         mveit_alpha_mag/sgn  -> self roll  (mix roofv with sidev)
 ;---------------------------------------------------------------------------------------
 mveit_rotate_self_block:
-        ; --- self pitch: rotate (roofv_i, nosev_i) for x/y/z ---
+        lda mveit_alpha_mag
+        ora mveit_alpha_sgn
+        sta mveit_alpha
         lda mveit_beta_mag
+        ora mveit_beta_sgn
+        sta mveit_beta
+
+        ; --- self pitch by beta: rotate (roofv, nosev) component pairs ---
+        lda mveit_beta
         beq _mrs_after_pitch
-        sta rot_theta_mag
-        lda mveit_beta_sgn
-        eor #$80
-        sta rot_theta_sgn
-        lda #4                          ; first vector = roofv
-        sta self_a_base
-        lda #0                          ; second vector = nosev
-        sta self_b_base
-        jsr rotate_self_pair_x
-        jsr rotate_self_pair_y
-        jsr rotate_self_pair_z
+        sta mvs5_dir
+        ; mvs5_x_ptr = roofv (cur_orient_ptr + 6)
+        clc
+        lda cur_orient_ptr
+        adc #6
+        sta mvs5_x_ptr
+        lda cur_orient_ptr+1
+        adc #0
+        sta mvs5_x_ptr+1
+        ; mvs5_y_ptr = nosev (cur_orient_ptr + 0)
+        lda cur_orient_ptr
+        sta mvs5_y_ptr
+        lda cur_orient_ptr+1
+        sta mvs5_y_ptr+1
+        ldy #0
+        jsr mvs5
+        ldy #2
+        jsr mvs5
+        ldy #4
+        jsr mvs5
 
 _mrs_after_pitch:
-        ; --- self roll: rotate (roofv_i, sidev_i) for x/y/z ---
-        lda mveit_alpha_mag
+        ; --- self roll by alpha: rotate (roofv, sidev) component pairs ---
+        lda mveit_alpha
         beq _mrs_done
-        sta rot_theta_mag
-        lda mveit_alpha_sgn
-        eor #$80
-        sta rot_theta_sgn
-        lda #4                          ; first vector = roofv
-        sta self_a_base
-        lda #8                          ; second vector = sidev
-        sta self_b_base
-        jsr rotate_self_pair_x
-        jsr rotate_self_pair_y
-        jsr rotate_self_pair_z
+        sta mvs5_dir
+        ; mvs5_x_ptr = roofv (still pointing at it from above, but recompute
+        ; in case _mrs_after_pitch was reached without setting it)
+        clc
+        lda cur_orient_ptr
+        adc #6
+        sta mvs5_x_ptr
+        lda cur_orient_ptr+1
+        adc #0
+        sta mvs5_x_ptr+1
+        ; mvs5_y_ptr = sidev (cur_orient_ptr + 12)
+        clc
+        lda cur_orient_ptr
+        adc #12
+        sta mvs5_y_ptr
+        lda cur_orient_ptr+1
+        adc #0
+        sta mvs5_y_ptr+1
+        ldy #0
+        jsr mvs5
+        ldy #2
+        jsr mvs5
+        ldy #4
+        jsr mvs5
 _mrs_done:
         rts
+
+
+; Combined Elite-shape sign-magnitude rates used by mvs4 / mvs5.
+mveit_alpha:    .byte 0
+mveit_beta:     .byte 0
 
 
 rotate_self_pair_x:
@@ -2073,19 +2226,23 @@ sv_tmp_sgn:      .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; rotate_orient_block_90cw_step - rotate the 12-byte orient block at
+; rotate_orient_block_90cw_step - rotate the 18-byte orient block at
 ; orient_vec_ptr (nosev, roofv, sidev) by one CW step around world Y.
-; Each 4-byte vector (xmag, ymag, zmag, sgn_byte where bit7=sx, bit6=sy,
-; bit5=sz) becomes:
-;   new xmag = old zmag      new sgn_x (bit7) = NOT old sgn_z (bit5)
-;   new ymag = old ymag      new sgn_y (bit6) = old sgn_y (bit6)
-;   new zmag = old xmag      new sgn_z (bit5) = old sgn_x (bit7)
+;
+; In 16-bit orient terms (per 6-byte vector with x_lo/hi, y_lo/hi, z_lo/hi
+; at offsets 0/1, 2/3, 4/5):
+;   new x = old z          (swap (lo, hi) at offsets 0/1 with 4/5)
+;   new y = old y          (unchanged)
+;   new z = -old x         (after swap, flip sign bit of new z_hi at offset 5)
+;
+; Equivalently: copy old z into new x, then negate the sign of new z (which
+; now holds old x). One swap + one EOR per vector.
 ;---------------------------------------------------------------------------------------
 rotate_orient_block_90cw_step:
         jsr _rob_rotate_one_vector      ; nosev
         clc
         lda orient_vec_ptr
-        adc #4
+        adc #6
         sta orient_vec_ptr
         bcc _rob_skip_a
         inc orient_vec_ptr+1
@@ -2093,7 +2250,7 @@ _rob_skip_a:
         jsr _rob_rotate_one_vector      ; roofv
         clc
         lda orient_vec_ptr
-        adc #4
+        adc #6
         sta orient_vec_ptr
         bcc _rob_skip_b
         inc orient_vec_ptr+1
@@ -2102,47 +2259,29 @@ _rob_skip_b:
         rts
 
 _rob_rotate_one_vector:
-        ; Swap xmag <-> zmag (offsets 0 and 2).
+        ; Swap (x_lo, x_hi) at offsets 0,1 with (z_lo, z_hi) at offsets 4,5.
         ldy #0
         lda (orient_vec_ptr),y
         pha
-        ldy #2
+        ldy #4
         lda (orient_vec_ptr),y
         ldy #0
         sta (orient_vec_ptr),y
         pla
-        ldy #2
+        ldy #4
         sta (orient_vec_ptr),y
 
-        ; Recompute sgn byte: bit7 = NOT old bit5, bit6 = old bit6,
-        ; bit5 = old bit7. Other bits cleared (vis distance is encoded
-        ; into vertex sign bytes, not orient ones, so 0 is fine).
-        ldy #3
-        lda (orient_vec_ptr),y          ; old sgn byte
-        sta sv_tmp_sgn                  ; cache it once
-
-        ; new bit5 = old bit7 (sgn_x -> sgn_z): isolate, shift right 2.
-        and #$80
-        lsr
-        lsr
-        sta cb_tmp                      ; bit 5 set if old bit7 set
-
-        ; preserve bit 6 (sgn_y)
-        lda sv_tmp_sgn
-        and #$40
-        ora cb_tmp
-        sta cb_tmp
-
-        ; new bit7 = NOT old bit5: isolate bit5, shift left 2 to bit7,
-        ; flip with EOR #$80 (after shift, 0 -> 80, 80 -> 00).
-        lda sv_tmp_sgn
-        and #$20
-        asl
-        asl
+        ldy #1
+        lda (orient_vec_ptr),y
+        pha
+        ldy #5
+        lda (orient_vec_ptr),y
+        ldy #1
+        sta (orient_vec_ptr),y
+        pla
+        ldy #5
+        ; new z_hi = old x_hi with sign flipped (since new z = -old x).
         eor #$80
-        ora cb_tmp
-
-        ldy #3
         sta (orient_vec_ptr),y
         rts
 

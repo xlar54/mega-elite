@@ -136,21 +136,26 @@ cb_b_z_sgn:          .byte 0
 ;   nosev = ship-local +Z (nose) direction in world frame
 ;   roofv = ship-local +Y (top)  direction in world frame
 ;   sidev = ship-local +X (right) direction in world frame
-; Stored in packed sign-byte format (matches blueprint vertex layout): four
-; bytes per vector -- xmag, ymag, zmag, sign_byte where bit7=sgn_x,
-; bit6=sgn_y, bit5=sgn_z. Set via set_orientation_from_yaw or by hand.
 ;
-; cur_orient_ptr (zero page) addresses the active ship's 12-byte block (nosev
-; first, roofv at +4, sidev at +8). compute_effective_orientation reads
-; through this pointer and bakes camera rotation into the eff_* scratch.
+; Stored in upstream Elite's 16-bit signed-magnitude format: each vector
+; takes 6 bytes -- (x_lo, x_hi, y_lo, y_hi, z_lo, z_hi) -- with bit 7 of
+; each hi byte the sign and the lower 15 bits the magnitude. ORIENT_ONE_HI
+; ($60 = 96) represents +1.0 in this scale; $E000 = -1.0. The lo byte
+; carries the precision that lets MVS4/MVS5's Minsky-form rotations
+; accumulate cleanly across many frames.
+;
+; cur_orient_ptr (zero page) addresses the active ship's 18-byte block
+; (nosev first, roofv at +6, sidev at +12). set_orientation_from_yaw
+; writes here; compute_effective_orientation unpacks the hi bytes for the
+; renderer's matrix-vector multiply.
 ;---------------------------------------------------------------------------------------
-cb_a_nosev:          .fill 4, 0
-cb_a_roofv:          .fill 4, 0
-cb_a_sidev:          .fill 4, 0
+cb_a_nosev:          .fill 6, 0
+cb_a_roofv:          .fill 6, 0
+cb_a_sidev:          .fill 6, 0
 
-cb_b_nosev:          .fill 4, 0
-cb_b_roofv:          .fill 4, 0
-cb_b_sidev:          .fill 4, 0
+cb_b_nosev:          .fill 6, 0
+cb_b_roofv:          .fill 6, 0
+cb_b_sidev:          .fill 6, 0
 
 
 ;---------------------------------------------------------------------------------------

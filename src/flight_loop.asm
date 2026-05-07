@@ -65,6 +65,11 @@ cur_self_ptr  = $DE                     ; word -- &ship.self_alpha (2-byte pair)
 mvs5_x_ptr    = $E0                     ; word -- &first orient vector base
 mvs5_y_ptr    = $E2                     ; word -- &second orient vector base
 
+; Pointer used by mvs4 (player camera-frame rotation). Points at the base
+; of one orient vector (6 bytes: x_lo, x_hi, y_lo, y_hi, z_lo, z_hi). MVS4
+; rotates the vector through mveit_alpha and mveit_beta in place.
+mvs4_ptr      = $E4                     ; word -- &orient vector base
+
 ; Per-vertex rotated coords (sign-magnitude). rx_mag/rz_mag can reach ~156 for
 ; the Cobra (sqrt(128^2 + 90^2)), so 8-bit unsigned magnitude is enough.
 rx_mag        = $B5

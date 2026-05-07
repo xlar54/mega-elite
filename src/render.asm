@@ -22,27 +22,30 @@
 ;=======================================================================================
 
 ;---------------------------------------------------------------------------------------
-; set_orientation_from_yaw - fill the 12-byte orientation block at
-; cur_orient_ptr with the nosev/roofv/sidev triple corresponding to a pure yaw
-; rotation around world Y axis. Used at setup time (and any time we want to
-; reset a ship's facing from a single angle).
+; set_orientation_from_yaw - fill the 18-byte orientation block at
+; cur_orient_ptr with the nosev/roofv/sidev triple corresponding to a pure
+; yaw rotation around world Y axis. Used at setup time (and any time we
+; want to reset a ship's facing from a single angle).
 ;
-; Inputs:  cur_orient_ptr -> destination 12-byte block
+; Inputs:  cur_orient_ptr -> destination 18-byte block
 ;          A = yaw angle (0..255 = 0..2pi)
 ;
-; Output vectors (each 4 bytes: xmag, ymag, zmag, packed sign byte):
+; Output vectors, upstream Elite 16-bit signed-magnitude (6 bytes each:
+; x_lo, x_hi, y_lo, y_hi, z_lo, z_hi), $6000 = +1.0 / $E000 = -1.0:
 ;   nosev = ( sin(y),   0,    cos(y))
-;   roofv = ( 0,      127,    0      )
+;   roofv = ( 0,      $6000,  0      )
 ;   sidev = ( cos(y),   0,   -sin(y))
 ;
-; |sin| and |cos| from smooth_signed_sin are 0..255 (SNE table peaks at $FF),
-; so "1.0" in this representation is 255 -- that's what we use for roofv's
-; identity Y. Sign packing matches cobra blueprint format: bit7=sgn_x,
-; bit6=sgn_y, bit5=sgn_z.
+; smooth_signed_sin returns A = magnitude (0..255) and X = sign byte (bit
+; 7 set if negative). We rescale magnitude to the Elite $6000 scale by
+; multiplying by 96 (ORIENT_ONE_HI), giving a 16-bit product whose lo+hi
+; bytes go straight into the orient slots. For an exact unit value
+; (sin=$FF), the result is $5FA0 instead of $6000 -- a 0.4% rounding
+; shortfall that TIDY's NORM step is designed to absorb.
 ;---------------------------------------------------------------------------------------
 set_orientation_from_yaw:
         pha
-        jsr smooth_signed_sin
+        jsr smooth_signed_sin           ; A = mag (0..255), X = sgn byte
         sta _sof_sin_mag
         stx _sof_sin_sgn
         pla
@@ -54,162 +57,197 @@ set_orientation_from_yaw:
 
         ; --- nosev = (sin, 0, cos) ---
         ldy #0
-        lda _sof_sin_mag
-        sta (cur_orient_ptr),y
-        iny
-        lda #0
-        sta (cur_orient_ptr),y          ; nosev_ymag = 0
-        iny
-        lda _sof_cos_mag
-        sta (cur_orient_ptr),y
-        iny
-        ; sign byte: bit7 = sgn_x (sin sign), bit5 = sgn_z (cos sign)
         lda _sof_sin_sgn
-        and #$80
-        sta cb_tmp
-        lda _sof_cos_sgn
-        and #$80
-        lsr
-        lsr                             ; bit 7 -> bit 5
-        ora cb_tmp
+        sta _sof_pack_sgn
+        lda _sof_sin_mag
+        jsr _sof_pack_axis              ; nosev_x_lo / _hi at offsets 0/1
+        ; nosev_y = (0, 0)
+        lda #0
         sta (cur_orient_ptr),y
+        iny
+        sta (cur_orient_ptr),y
+        iny
+        lda _sof_cos_sgn
+        sta _sof_pack_sgn
+        lda _sof_cos_mag
+        jsr _sof_pack_axis              ; nosev_z at offsets 4/5
 
-        ; --- roofv = (0, 255, 0) ---
-        iny                             ; y=4
+        ; --- roofv = (0, $6000, 0) ---
         lda #0
-        sta (cur_orient_ptr),y          ; roofv_xmag
+        sta (cur_orient_ptr),y          ; roofv_x_lo
         iny
-        lda #255
-        sta (cur_orient_ptr),y          ; roofv_ymag (1.0 in SNE-255 units)
+        sta (cur_orient_ptr),y          ; roofv_x_hi
+        iny
+        sta (cur_orient_ptr),y          ; roofv_y_lo
+        iny
+        lda #ORIENT_ONE_HI              ; +1.0
+        sta (cur_orient_ptr),y          ; roofv_y_hi
         iny
         lda #0
-        sta (cur_orient_ptr),y          ; roofv_zmag
+        sta (cur_orient_ptr),y          ; roofv_z_lo
         iny
-        lda #0
-        sta (cur_orient_ptr),y          ; roofv sign byte (all positive)
+        sta (cur_orient_ptr),y          ; roofv_z_hi
+        iny
 
         ; --- sidev = (cos, 0, -sin) ---
-        iny                             ; y=8
-        lda _sof_cos_mag
-        sta (cur_orient_ptr),y          ; sidev_xmag = |cos|
-        iny
-        lda #0
-        sta (cur_orient_ptr),y          ; sidev_ymag = 0
-        iny
-        lda _sof_sin_mag
-        sta (cur_orient_ptr),y          ; sidev_zmag = |sin|
-        iny
-        ; sign byte: bit7 = sgn_x (cos sign), bit5 = NOT sgn_z (negated sin)
         lda _sof_cos_sgn
-        and #$80
-        sta cb_tmp
+        sta _sof_pack_sgn
+        lda _sof_cos_mag
+        jsr _sof_pack_axis              ; sidev_x
+        ; sidev_y = (0, 0)
+        lda #0
+        sta (cur_orient_ptr),y
+        iny
+        sta (cur_orient_ptr),y
+        iny
         lda _sof_sin_sgn
         eor #$80                        ; -sin sign
-        and #$80
-        lsr
-        lsr                             ; bit 7 -> bit 5
-        ora cb_tmp
-        sta (cur_orient_ptr),y
+        sta _sof_pack_sgn
+        lda _sof_sin_mag
+        jsr _sof_pack_axis              ; sidev_z
         rts
-
-_sof_sin_mag: .byte 0
-_sof_sin_sgn: .byte 0
-_sof_cos_mag: .byte 0
-_sof_cos_sgn: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; compute_effective_orientation - unpack the active ship's orientation block
-; into the eff_* per-component scratch (one byte per mag, one per sgn) used
-; by the per-vertex matrix multiply in rotate_loaded_vector_combined.
+; _sof_pack_axis - convert (mag in A, sign in _sof_pack_sgn) to a 16-bit
+; Elite $6000-scale (lo, hi) pair, write at (cur_orient_ptr),y and ,y+1,
+; advance Y to Y+2.
+;---------------------------------------------------------------------------------------
+_sof_pack_axis:
+        sta MULTINA                     ; A * 96 via HW multiplier
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #ORIENT_ONE_HI              ; 96 = $60
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT                     ; lo byte of mag*96
+        sta (cur_orient_ptr),y
+        iny
+        lda MULTOUT+1                   ; hi byte (max 95.6 = $5F for mag=255)
+        and #$7F                        ; ensure sign bit clear (always is)
+        ora _sof_pack_sgn               ; restore sign
+        sta (cur_orient_ptr),y
+        iny
+        rts
+
+_sof_sin_mag:  .byte 0
+_sof_sin_sgn:  .byte 0
+_sof_cos_mag:  .byte 0
+_sof_cos_sgn:  .byte 0
+_sof_pack_sgn: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; compute_effective_orientation - unpack the active ship's 16-bit orient
+; block into the eff_*_mag/_sgn 8-bit per-component scratch consumed by
+; rotate_loaded_vector_combined.
 ;
-; Under MVEIT, ship orientation vectors live directly in camera frame
-; (mveit_advance rotates them in place each frame), so this routine no longer
-; applies any camera transform -- it just propagates the bytes and unpacks
-; the packed sign byte into per-component sign bytes. eff_* and cur_orient_ptr's
-; vectors now share magnitudes; only the sign storage shape differs.
+; The orient block is upstream Elite shape: 18 bytes, three 6-byte vectors,
+; each component a (lo, hi) pair where bit 7 of hi is the sign and bits
+; 0..6 of hi (plus the lo byte) are the 15-bit magnitude. ORIENT_ONE_HI =
+; $60 represents +1.0.
 ;
-; Inputs:  cur_orient_ptr -> 12-byte packed orientation block
+; The renderer's matrix-vector multiply (elite_fmltu) takes 8-bit
+; magnitudes, so we extract just the hi byte of each component: mag = hi
+; & $7F (range 0..96), sgn = hi & $80. The lo byte is currently dropped
+; -- it carries the precision MVS4/MVS5 use to accumulate rotations
+; smoothly, but per-vertex projection doesn't need it.
+;
+; Inputs:  cur_orient_ptr -> 18-byte orient block
 ; Outputs: eff_nosev_*, eff_roofv_*, eff_sidev_* (mag + sgn per component)
 ;---------------------------------------------------------------------------------------
 compute_effective_orientation:
-        ; --- nosev (offset 0..3) ---
-        ldy #0
+        ; --- nosev (offsets 1, 3, 5 are the hi bytes) ---
+        ldy #1
         lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
         sta eff_nosev_xmag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_nosev_ymag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_nosev_zmag
-        iny
-        lda (cur_orient_ptr),y
-        sta ceo_packed                  ; packed sign byte
+        lda ceo_hi
         and #$80
         sta eff_nosev_xsgn
-        lda ceo_packed
-        and #$40
-        asl                             ; bit 6 -> bit 7
+
+        ldy #3
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_nosev_ymag
+        lda ceo_hi
+        and #$80
         sta eff_nosev_ysgn
-        lda ceo_packed
-        and #$20
-        asl
-        asl                             ; bit 5 -> bit 7
+
+        ldy #5
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_nosev_zmag
+        lda ceo_hi
+        and #$80
         sta eff_nosev_zsgn
 
-        ; --- roofv (offset 4..7) ---
-        ldy #4
+        ; --- roofv (vector base +6; hi bytes at +7, +9, +11) ---
+        ldy #7
         lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
         sta eff_roofv_xmag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_roofv_ymag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_roofv_zmag
-        iny
-        lda (cur_orient_ptr),y
-        sta ceo_packed
+        lda ceo_hi
         and #$80
         sta eff_roofv_xsgn
-        lda ceo_packed
-        and #$40
-        asl
+
+        ldy #9
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_roofv_ymag
+        lda ceo_hi
+        and #$80
         sta eff_roofv_ysgn
-        lda ceo_packed
-        and #$20
-        asl
-        asl
+
+        ldy #11
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_roofv_zmag
+        lda ceo_hi
+        and #$80
         sta eff_roofv_zsgn
 
-        ; --- sidev (offset 8..11) ---
-        ldy #8
+        ; --- sidev (vector base +12; hi bytes at +13, +15, +17) ---
+        ldy #13
         lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
         sta eff_sidev_xmag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_sidev_ymag
-        iny
-        lda (cur_orient_ptr),y
-        sta eff_sidev_zmag
-        iny
-        lda (cur_orient_ptr),y
-        sta ceo_packed
+        lda ceo_hi
         and #$80
         sta eff_sidev_xsgn
-        lda ceo_packed
-        and #$40
-        asl
+
+        ldy #15
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_sidev_ymag
+        lda ceo_hi
+        and #$80
         sta eff_sidev_ysgn
-        lda ceo_packed
-        and #$20
-        asl
-        asl
+
+        ldy #17
+        lda (cur_orient_ptr),y
+        sta ceo_hi
+        and #$7F
+        sta eff_sidev_zmag
+        lda ceo_hi
+        and #$80
         sta eff_sidev_zsgn
         rts
 
-ceo_packed: .byte 0
+ceo_hi: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
