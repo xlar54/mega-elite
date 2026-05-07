@@ -15,6 +15,8 @@ Last updated: 2026-05-07
       slots (`K_PCT[0]`, `K_PCT[1]`).
 - [x] Position/orientation/speed/self-rotation routines are mostly slot-driven
       through LUTs rather than duplicated A/B routines.
+- [x] Demo ships spawn through a shared active-slot lifecycle (`spawn_ship`,
+      `respawn_ship`, `despawn_ship`) instead of hand-poking `FRIN+0/1`.
 - [x] Starfield, cockpit, scanner frame, roll/dive-climb bars, lasers, basic
       fire hit test, and simple target death/respawn are working.
 
@@ -31,8 +33,10 @@ Last updated: 2026-05-07
       per-slot energy, and each slot renders/freezes/ticks its own explosion.
       `cb_hp` and `cb_death_flash` remain legacy slot-0 aliases for older
       setup/title call sites.
-- [ ] Replace two hard-coded active ships with a real active-slot lifecycle:
-      allocate slot, initialise slot, mark FRIN entry, expire/respawn/remove.
+- [x] Replace two hard-coded active ships with a real active-slot lifecycle:
+      current LUT-backed slots use `spawn_ship`, `respawn_ship`, and
+      `despawn_ship`; `find_free_ship_slot` is in place for the next spawn
+      pipeline.
 - [ ] Convert rendering order to iterate FRIN when visual ordering is ready.
       Rendering is still partly explicit so the current target/demos are stable.
 - [ ] Add a small debug/status mode for slot state:
@@ -164,3 +168,6 @@ Last updated: 2026-05-07
       `DIVOUT+4..+7`, not the fractional bytes at `DIVOUT+0..+3`.
 - [ ] Any routine using hardware multiply/divide must assume registers are
       shared. Keep sequences tight and avoid interleaving unrelated math.
+- [ ] Current respawn renews ships at `COBRA_Z_MAX`, which is intentionally
+      near the edge of radar for playtesting. Real encounter spawning should
+      choose entry points from system context and bubble population rules.

@@ -228,63 +228,31 @@ animate_cobra:
         lda #`CHAR_DATA_ALT
         sta bitmap_draw_bank
 
-        ; Populate FRIN with two active slots (any non-zero type stub) so
-        ; the per-frame iterators in tactics, mveit, and scanner walk both
-        ; cobras. FRIN[N] = 0 terminates the active list (matches upstream
-        ; Elite). Adding more ships later is just bumping more entries.
-        lda #1
-        sta FRIN+0                      ; cobra A (slot 0 active)
-        sta FRIN+1                      ; cobra B (slot 1 active)
+        ; Reset the supported active-slot range, then spawn the current demo
+        ; encounter through the shared lifecycle path. FRIN[N] = 0 terminates
+        ; the active list for the per-frame walkers.
+        ldx #0
+        jsr despawn_ship
+        ldx #1
+        jsr despawn_ship
         lda #0
         sta FRIN+2                      ; null terminator
 
-        ; Spawn both cobras through respawn_ship for symmetric init: each
-        ; gets parked at COBRA_Z_MAX with the orient yawed by its
-        ; ship_init_yaw[X] entry. Then pull cobra B in to COBRA_B_INIT_Z
-        ; so it's visible off to the right from frame 1 instead of starting
-        ; as a far dot.
         ldx #0
-        jsr respawn_ship                ; cobra A
+        lda #SHIP_TYPE_COBRA
+        jsr spawn_ship                  ; cobra A
         ldx #1
-        jsr respawn_ship                ; cobra B
+        lda #SHIP_TYPE_SIDEWINDER
+        jsr spawn_ship                  ; sidewinder B
 
+        ; Demo setup only: pull B in from the normal edge-of-radar spawn
+        ; distance so there is something visible immediately after launch.
+        ; Later encounter spawning should choose entry points from system
+        ; context instead of doing this manual nudge.
         lda #<COBRA_B_INIT_Z
         sta cb_b_zdist
         lda #>COBRA_B_INIT_Z
         sta cb_b_zdist+1
-
-        ; Per-ship forward speed (Elite-equivalent INWK+27 range, ~0..40).
-        ; Both cobras drift along their own nosev now that tactics_update_*
-        ; turns them toward the player every frame. The /64 scaling in
-        ; compute_ship_velocity makes 1 unit a small per-frame nudge -- for
-        ; reference, a Cobra Mk III at full Elite speed = 28.
-        lda #2
-        sta cb_a_speed
-        lda #2
-        sta cb_b_speed
-
-        ; Per-ship self-rotation (Elite INWK+29/+30 shape: bit 7 = sign,
-        ; bits 0..6 = magnitude). A is static, B has a gentle roll + pitch
-        ; that combined produce a slow tumble while drifting forward.
-        lda #0
-        sta cb_a_self_alpha
-        sta cb_a_self_beta
-        lda #2
-        sta cb_b_self_alpha
-        lda #1
-        sta cb_b_self_beta
-
-        ; Per-ship blueprint pick. A flies a Cobra Mk III; B flies a Sidewinder
-        ; for visual variety -- different vertex/edge/face counts derived from
-        ; the blueprint header at render time by setup_blueprint_state.
-        lda #<cobra_blueprint
-        sta cb_a_blueprint_ptr
-        lda #>cobra_blueprint
-        sta cb_a_blueprint_ptr+1
-        lda #<sidewinder_blueprint
-        sta cb_b_blueprint_ptr
-        lda #>sidewinder_blueprint
-        sta cb_b_blueprint_ptr+1
 
         ; Always start in the front view (F1) regardless of where the
         ; previous run left things.

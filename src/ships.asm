@@ -18,12 +18,23 @@
 ;   * cached camera-frame position (snapshotted by render, read by radar)
 ;   * cached scanner dot position (snapshotted by render, read by undraw)
 ;
-; respawn_ship resets one ship's persistent state to a just-spawned
-; configuration: positioned offset from the player at the far end of the
-; spawn-distance window (COBRA_Z_MAX), yawed to face roughly toward the
-; camera, with zero velocity and rotation. Called at game start and again
-; whenever a ship has been killed and the death-flash window has expired.
+; spawn_ship / respawn_ship form the current active-slot lifecycle:
+;
+;   * spawn_ship marks FRIN[X] with a ship type and initialises type-specific
+;     metadata (blueprint, speed, self-rotation defaults).
+;   * respawn_ship renews an already-active slot at the far end of the
+;     spawn-distance window (COBRA_Z_MAX), yawed to face roughly toward the
+;     camera, with HP/death state reset.
+;   * despawn_ship clears FRIN[X] and the radar cache for a slot.
+;
+; The live game still uses two LUT-backed slots, but callers no longer poke
+; FRIN and per-slot fields directly for normal spawn/renewal.
 ;=======================================================================================
+
+SHIP_LUT_COUNT       = 2                ; LUT-backed slots currently supported
+SHIP_TYPE_NONE       = 0
+SHIP_TYPE_COBRA      = 1
+SHIP_TYPE_SIDEWINDER = 2
 
 ;---------------------------------------------------------------------------------------
 ; Spawn constants. The two cobras spawn mirrored across world-x so the
@@ -45,6 +56,125 @@ COBRA_B_INIT_YAW = 32                   ; ~ 45 deg, gentle yaw away from forward
 ; at COBRA_Z_MAX via respawn_ship; this is just for the visible-from-frame-1
 ; setup that puts B mid-distance off the right while A is far ahead.
 COBRA_B_INIT_Z   = 3500
+
+
+;---------------------------------------------------------------------------------------
+; find_free_ship_slot - find a free LUT-backed ship slot.
+;
+; Returns: C set and X = free slot, or C clear if all supported slots are active.
+;---------------------------------------------------------------------------------------
+find_free_ship_slot:
+        ldx #0
+_ffss_loop:
+        lda FRIN,x
+        beq _ffss_found
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _ffss_loop
+        clc
+        rts
+_ffss_found:
+        sec
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; spawn_ship - activate and initialise slot X as ship type A.
+;
+; Inputs:  X = slot index (0..SHIP_LUT_COUNT-1), A = SHIP_TYPE_*
+; Outputs: FRIN[X] = type, slot persistent state initialised.
+;---------------------------------------------------------------------------------------
+spawn_ship:
+        sta ss_type
+        stx ss_slot
+
+        ; Mark active before respawn_ship so the slot is visible to all FRIN
+        ; walkers as soon as initialisation returns.
+        sta FRIN,x
+
+        jsr respawn_ship
+
+        ; Type-specific blueprint pointer.
+        ldy ss_type
+        lda ship_type_blueprint_lo,y
+        sta ss_bp_lo
+        lda ship_type_blueprint_hi,y
+        sta ss_bp_hi
+
+        ldx ss_slot
+        lda ship_blueprint_lo,x
+        sta cur_self_ptr
+        lda ship_blueprint_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda ss_bp_lo
+        sta (cur_self_ptr),y
+        iny
+        lda ss_bp_hi
+        sta (cur_self_ptr),y
+
+        ; Type-specific default speed.
+        ldx ss_slot
+        lda ship_speed_lo,x
+        sta cur_self_ptr
+        lda ship_speed_hi,x
+        sta cur_self_ptr+1
+        ldy ss_type
+        lda ship_type_speed,y
+        ldy #0
+        sta (cur_self_ptr),y
+
+        ; Type-specific initial self-rotation counters.
+        ldy ss_type
+        lda ship_type_self_alpha,y
+        sta ss_alpha
+        lda ship_type_self_beta,y
+        sta ss_beta
+        ldx ss_slot
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda ss_alpha
+        sta (cur_self_ptr),y
+        iny
+        lda ss_beta
+        sta (cur_self_ptr),y
+
+        ; Clear any stale scanner cache from a previous occupant.
+        ldx ss_slot
+        jsr clear_ship_scan_cache
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; despawn_ship - deactivate slot X and clear its scan cache.
+;---------------------------------------------------------------------------------------
+despawn_ship:
+        lda #0
+        sta FRIN,x
+        jsr clear_ship_scan_cache
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; clear_ship_scan_cache - zero slot X's four-byte scanner cache.
+;---------------------------------------------------------------------------------------
+clear_ship_scan_cache:
+        stx css_slot
+        lda ship_scan_lo,x
+        sta cur_self_ptr
+        lda ship_scan_hi,x
+        sta cur_self_ptr+1
+        ldy #3
+        lda #0
+_css_loop:
+        sta (cur_self_ptr),y
+        dey
+        bpl _css_loop
+        ldx css_slot
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -126,6 +256,13 @@ respawn_ship:
         rts
 
 rs_slot: .byte 0
+ss_slot: .byte 0
+ss_type: .byte 0
+ss_bp_lo: .byte 0
+ss_bp_hi: .byte 0
+ss_alpha: .byte 0
+ss_beta: .byte 0
+css_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -296,3 +433,19 @@ ship_cam_dest_lo:  .byte <cb_a_cam_x_hi,      <cb_b_cam_x_hi
 ship_cam_dest_hi:  .byte >cb_a_cam_x_hi,      >cb_b_cam_x_hi
 ship_scan_lo:      .byte <cb_a_scan_x,        <cb_b_scan_x
 ship_scan_hi:      .byte >cb_a_scan_x,        >cb_b_scan_x
+
+
+;---------------------------------------------------------------------------------------
+; Ship-type defaults. FRIN stores these type ids; spawn_ship maps them to the
+; per-slot blueprint pointer and initial movement defaults.
+;---------------------------------------------------------------------------------------
+ship_type_blueprint_lo:
+        .byte 0, <cobra_blueprint, <sidewinder_blueprint
+ship_type_blueprint_hi:
+        .byte 0, >cobra_blueprint, >sidewinder_blueprint
+ship_type_speed:
+        .byte 0, 2, 2
+ship_type_self_alpha:
+        .byte 0, 0, 2
+ship_type_self_beta:
+        .byte 0, 0, 1
