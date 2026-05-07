@@ -35,7 +35,9 @@
 ;   +21..26 sidev  (same shape)
 ;   +27     speed (8-bit unsigned)
 ;   +28     acceleration (signed; not yet wired in this port)
-;   +29     self alpha (roll counter; bit 7 = sign, bit 6 = no-damping flag)
+;   +29     self alpha (roll counter; bit 7 = sign, bits 0..6 = magnitude;
+;            magnitude $7F is the no-damping marker, otherwise it
+;            decrements once per frame in mveit_advance_one Step 5)
 ;   +30     self beta  (pitch counter; same shape as +29)
 ;   +31     exploding/missile flags
 ;   +32     AI flag / aggression
@@ -139,9 +141,9 @@ FRIN:           .fill NOSH + 1, 0
 ; frame 1 anyway, so the visible behaviour matches Elite's even with the
 ; opposite-handed init.
 ;
-; If a future commit switches to a Elite-strict camera-frame, this is the
-; single line to flip (drop the `ora #$80` and reverse the projection's
-; z-sign convention to match).
+; If a future commit switches to an Elite-strict camera frame, the change
+; is a single line in zinf (OR `ora #$80` onto nosev_z_hi to set the sign
+; bit) plus a coordinated flip in the projection's z-sign convention.
 ;---------------------------------------------------------------------------------------
 zinf:
         ldy #NI-1

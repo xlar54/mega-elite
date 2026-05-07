@@ -170,15 +170,10 @@ cb_b_speed:          .byte 0
 ;---------------------------------------------------------------------------------------
 ; Per-ship self-rotation counters. Match Elite's INWK byte 29 (roll/alpha)
 ; and byte 30 (pitch/beta): a single byte per axis with bit 7 = sign and
-; bits 0..6 = duration (or rate, in our current pre-damping shape). Zero
-; means "no self-rotation". Set by tactics_update_*; read by mveit_advance
-; via mveit_rotate_self_block.
-;
-; Elite's full semantics (which we do NOT yet implement) decrement bits 0..6
-; once per frame, except when the value is $7F (all bits 0..6 set), where
-; the rotation continues forever with no damping. A future commit will add
-; that decrement so AI ships ease out of turns instead of holding rate
-; until tactics overwrites them.
+; bits 0..6 = duration counter. Zero means "no self-rotation". Set by
+; tactics_update; read by mveit_advance_one Step 5 (which decrements per
+; the upstream Part 8 rule -- mag -- 1 each frame unless mag == $7F, the
+; no-damping marker -- before invoking mveit_rotate_self_block).
 ;---------------------------------------------------------------------------------------
 cb_a_self_alpha:     .byte 0            ; roll  counter (sign+mag, INWK+29 shape)
 cb_a_self_beta:      .byte 0            ; pitch counter (sign+mag, INWK+30 shape)

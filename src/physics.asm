@@ -1001,24 +1001,32 @@ mcnt:             .byte 0           ; free-running per-frame counter
 ; magnitude and orthogonality drift introduced by MVS4/MVS5's small-angle
 ; rotation approximation.
 ;
-; Operates on the HIGH BYTES only, matching the upstream TIDY shape: lo
-; bytes carry MVS4/MVS5's accumulated rotation precision and we leave
-; them alone; new hi bytes get rescaled to the $60 = 1.0 unit, so after
-; TIDY the orient (lo, hi) pairs represent magnitudes within ~1/256 of
-; perfect unit length. The renderer reads hi bytes only via
-; compute_effective_orientation, so this is sufficient for visual stability.
+; Operates on the HIGH BYTES, matching the upstream TIDY shape. After the
+; new hi bytes are written we zero the lo bytes (matching upstream's TIL1
+; loop): the rescaled hi byte's "implicit lo" isn't related to whatever
+; MVS4/MVS5 left in the lo slot, so the (lo, new_hi) pair would represent
+; an inconsistent magnitude if we kept the old lo. Subsequent MVS4/MVS5
+; calls rebuild lo-byte precision over the next 16 frames until the next
+; TIDY pass.
 ;
 ; Algorithm:
-;   1. NORM(nosev_hi)            -- rescale nosev to unit length
-;   2. dot = roofv . nosev       -- 8-bit hi-byte dot product
-;      roofv -= dot * nosev      -- subtract parallel component (per axis)
-;   3. NORM(roofv_hi)            -- rescale the now-perpendicular roofv to unit
-;   4. sidev = nosev x roofv     -- cross product (negate to get roofv x nosev),
-;                                   each element / 96 to stay in $60 scale
+;   1. NORM(nosev_hi)            -- rescale nosev to unit on the $60 scale
+;   2. dot = (roofv . nosev) / 96 -- full 16-bit precision for the dot,
+;                                    /96 to land back on $60 scale (8-bit
+;                                    signed-mag). Per-axis subtraction is
+;                                    (dot * nosev_axis) / 96, also at $60
+;                                    scale -- both /96 steps are critical;
+;                                    using /256 instead under-counts the
+;                                    correction by 38% per multiply.
+;      roofv -= projection         -- per axis
+;   3. NORM(roofv_hi)            -- rescale the now-perpendicular roofv
+;   4. sidev = nosev x roofv     -- cross product, each element / 96 to
+;                                   land back on $60 scale
+;   5. Clear orient lo bytes     -- _tidy_clear_lo_bytes
 ;
 ; Inputs:  cur_orient_ptr -> 18-byte orient block (nosev at +0, roofv at +6,
 ;          sidev at +12; each vector laid out x_lo, x_hi, y_lo, y_hi, z_lo, z_hi)
-; Outputs: orient block orthonormalised in place (hi bytes only).
+; Outputs: orient block orthonormalised in place (lo bytes zeroed).
 ;---------------------------------------------------------------------------------------
 tidy_ship:
         ; --- 1. NORM(nosev hi bytes) ---
@@ -1084,7 +1092,9 @@ tidy_ship:
         jsr _tidy_cross_div96
         ldy #17                         ; sidev_z_hi
         sta (cur_orient_ptr),y
-        rts
+
+        ; --- 5. Clear orient lo bytes (matches upstream TIDY's TIL1) ---
+        jmp _tidy_clear_lo_bytes        ; tail call
 
 
 ;---------------------------------------------------------------------------------------
@@ -1195,63 +1205,52 @@ _tna_done:
 ; Outputs: roofv hi bytes mutated in place
 ;---------------------------------------------------------------------------------------
 _tidy_perp_roofv:
-        ; --- Compute dot = nosev . roofv (hi bytes, sign-mag 8-bit) ---
-        ; dot_x = nosev_x * roofv_x
-        ldy #1                          ; nosev_x_hi
+        ; --- Compute dot = (nosev . roofv) at 16-bit precision, then /96 ---
+        ; Each hi-byte product is signed 16-bit ($60*$60 = $2400 max). The
+        ; sum across three axes stays in signed 16-bit range. Dividing by
+        ; 96 puts the result back on the $60 = 1.0 scale as 8-bit signed-mag.
+        ;
+        ; The naive "high byte of product" approach used /256 scaling, which
+        ; under-counts by 96/256 = 37.5% per multiply -- the dot ends up at
+        ; 38% of its true value, and the per-axis subtraction at 38% again,
+        ; so each TIDY pass removes only 14% of the parallel component.
+
+        ; Term 1: nosev_x * roofv_x  -> (em_S em_R)
+        ldy #1
         lda (cur_orient_ptr),y
         sta em_Q
-        ldy #7                          ; roofv_x_hi
+        ldy #7
         lda (cur_orient_ptr),y
-        jsr elite_mult1                 ; (A em_P) = signed product
-        ; Use just the hi byte of the product (8-bit signed-mag) for sa_a
-        sta sa_a_mag
-        and #$80
-        sta sa_a_sgn
-        lda sa_a_mag
-        and #$7F
-        sta sa_a_mag
+        jsr elite_mult1                 ; (A em_P) = signed 16-bit product
+        sta em_S
+        lda em_P
+        sta em_R
 
-        ; dot_y = nosev_y * roofv_y
+        ; Term 2: nosev_y * roofv_y, MAD-add into (S R)
         ldy #3
         lda (cur_orient_ptr),y
         sta em_Q
         ldy #9
         lda (cur_orient_ptr),y
-        jsr elite_mult1
-        sta sa_b_mag
-        and #$80
-        sta sa_b_sgn
-        lda sa_b_mag
-        and #$7F
-        sta sa_b_mag
+        jsr elite_mad                   ; (A X) = Q*A + (S R)
+        sta em_S
+        stx em_R
 
-        ; dot += dot_y
-        jsr signed_add
-        sta sa_a_mag
-        stx sa_a_sgn
-
-        ; dot_z = nosev_z * roofv_z
+        ; Term 3: nosev_z * roofv_z, MAD-add -- result is the full 16-bit dot
         ldy #5
         lda (cur_orient_ptr),y
         sta em_Q
         ldy #11
         lda (cur_orient_ptr),y
-        jsr elite_mult1
-        sta sa_b_mag
-        and #$80
-        sta sa_b_sgn
-        lda sa_b_mag
-        and #$7F
-        sta sa_b_mag
+        jsr elite_mad                   ; (A X) = signed 16-bit dot
 
-        jsr signed_add                  ; A = |dot|, X = dot sign byte
-        sta tidy_dot_mag
-        stx tidy_dot_sgn
+        ; Divide by 96 -> 8-bit signed-mag dot on $60 scale.
+        jsr _tidy_div16_by_96
+        sta tidy_dot                    ; combined sign+mag byte
 
-        ; --- For each axis: roofv_axis -= dot * nosev_axis / 256 ---
-        ; The hi byte of (dot * nosev_hi) is the parallel-component contribution.
-        ldy #1                          ; nosev_x_hi (offset for nosev) = 1
-        ldx #7                          ; roofv_x_hi (offset for roofv) = 7
+        ; --- For each axis: roofv_axis -= (dot * nosev_axis) / 96 ---
+        ldy #1                          ; nosev_x_hi
+        ldx #7                          ; roofv_x_hi
         jsr _tidy_perp_one_axis
         ldy #3
         ldx #9
@@ -1263,39 +1262,41 @@ _tidy_perp_roofv:
 
 
 ;---------------------------------------------------------------------------------------
-; _tidy_perp_one_axis - subtract dot * nosev_axis/256 from roofv_axis.
+; _tidy_perp_one_axis - subtract (tidy_dot * nosev_axis) / 96 from
+; roofv_axis (Gram-Schmidt projection step at proper $60-scale precision).
 ;
 ; Inputs:  Y = nosev axis hi-byte offset (1/3/5)
 ;          X = roofv axis hi-byte offset (7/9/11)
-;          tidy_dot_mag, tidy_dot_sgn = 8-bit signed-mag dot product
+;          tidy_dot = 8-bit signed-mag dot product on $60 scale
 ;          cur_orient_ptr -> orient block
 ; Outputs: (cur_orient_ptr),x mutated in place
 ;---------------------------------------------------------------------------------------
 _tidy_perp_one_axis:
         stx tidy_x_save                 ; save roofv axis offset
-        ; subtrahend = dot * nosev_axis (hi byte of product = scaled small)
+        ; (A em_P) = tidy_dot * nosev_axis (signed 16-bit)
         lda (cur_orient_ptr),y          ; nosev_axis hi byte
         sta em_Q
-        lda tidy_dot_mag
-        ora tidy_dot_sgn                ; combine sign + mag
-        jsr elite_mult1                 ; (A em_P) = dot * nosev_axis
-        ; Take the hi byte of that signed product as the subtrahend.
+        lda tidy_dot
+        jsr elite_mult1                 ; (A em_P) = signed product
+
+        ; Stage (A em_P) for the divider: hi+sign in A, lo in X.
+        ldx em_P
+        jsr _tidy_div16_by_96           ; A = subtrahend (signed-mag 8-bit)
+
+        ; sa_b = -subtrahend (so we add the negation = subtraction)
         sta sa_b_mag
         and #$80
+        eor #$80                        ; flip sign
         sta sa_b_sgn
         lda sa_b_mag
         and #$7F
         sta sa_b_mag
-        ; NEGATE so we add (-subtrahend) instead of subtracting.
-        lda sa_b_sgn
-        eor #$80
-        sta sa_b_sgn
 
         ; sa_a = roofv_axis hi byte
         ldx tidy_x_save
         txa
         tay
-        lda (cur_orient_ptr),y          ; roofv axis hi byte
+        lda (cur_orient_ptr),y
         sta sa_a_mag
         and #$80
         sta sa_a_sgn
@@ -1303,14 +1304,58 @@ _tidy_perp_one_axis:
         and #$7F
         sta sa_a_mag
 
-        jsr signed_add                  ; A = |sum|, X = sign byte
-        ; Compose result with sign in bit 7
+        jsr signed_add                  ; A = mag, X = sign byte
         sta tidy_t
         txa
         and #$80
         ora tidy_t
         ldy tidy_x_save
         sta (cur_orient_ptr),y
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _tidy_div16_by_96 - divide a signed-mag 16-bit value by 96, return 8-bit
+; signed-mag (clamped to magnitude $7F if the quotient would overflow).
+;
+; Inputs:  A = sign + |hi|  (sign in bit 7, magnitude bits 0..6)
+;          X = lo byte (magnitude)
+; Output:  A = 8-bit signed-mag quotient
+;---------------------------------------------------------------------------------------
+_tidy_div16_by_96:
+        sta tidy_t                      ; stash sign + |hi|
+        txa
+        sta MULTINA                     ; numerator lo
+        lda tidy_t
+        and #$7F
+        sta MULTINA+1                   ; numerator hi (|hi| only)
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_td96_wait:
+        bit DIVBUSY
+        bmi _td96_wait
+
+        lda DIVOUT+5
+        bne _td96_clamp                 ; quotient overflows 8 bits
+        lda DIVOUT+4
+        cmp #$80
+        bcs _td96_clamp                 ; would set sign bit unintentionally
+        sta tidy_t1
+        lda tidy_t
+        and #$80
+        ora tidy_t1
+        rts
+_td96_clamp:
+        lda tidy_t
+        and #$80
+        ora #$7F
         rts
 
 
@@ -1336,33 +1381,30 @@ _tidy_cross_div96:
         sta em_Q
         lda tidy_e
         eor #$80                        ; -E
-        jsr elite_mad                   ; (A X) = -D*E + (S R)
+        jsr elite_mad                   ; (A X) = -D*E + (S R) = B*C - D*E
+        jmp _tidy_div16_by_96           ; tail call: divide by 96 -> A = result
 
-        ; (A X) is signed-mag 16-bit. Divide by 96.
-        sta tidy_t                      ; sign + |hi|
-        txa
-        sta MULTINA                     ; lo
-        lda tidy_t
-        and #$7F
-        sta MULTINA+1                   ; |hi|
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda #96
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-_tcd_wait:
-        bit DIVBUSY
-        bmi _tcd_wait
 
-        lda DIVOUT+4                    ; quotient (max ~127)
-        sta tidy_t1
-        lda tidy_t
-        and #$80                        ; original sign
-        ora tidy_t1
+;---------------------------------------------------------------------------------------
+; _tidy_clear_lo_bytes - zero the orient block's nine lo bytes after TIDY,
+; matching upstream TIDY's TIL1 step. The lo bytes carry MVS4/MVS5's
+; accumulated rotation precision relative to the OLD hi bytes; after NORM
+; rescales hi, the (lo, new_hi) pair would represent a value off by the
+; rescale factor's truncation. Zeroing lo means the orient is exactly on
+; the $60 = 1.0 scale just after TIDY; subsequent MVS4/MVS5 rebuild lo-
+; byte precision over the next 16 frames.
+;
+; Lo bytes are at offsets 0, 2, 4 (nosev), 6, 8, 10 (roofv), 12, 14, 16
+; (sidev) within the 18-byte orient block.
+;---------------------------------------------------------------------------------------
+_tidy_clear_lo_bytes:
+        lda #0
+        ldy #16
+_tcl_loop:
+        sta (cur_orient_ptr),y
+        dey
+        dey
+        bpl _tcl_loop
         rts
 
 
@@ -1373,8 +1415,7 @@ tidy_t:         .byte 0
 tidy_t1:        .byte 0
 tidy_y_save:    .byte 0
 tidy_x_save:    .byte 0
-tidy_dot_mag:   .byte 0
-tidy_dot_sgn:   .byte 0
+tidy_dot:       .byte 0           ; combined sign-mag dot byte
 tidy_b:         .byte 0
 tidy_c:         .byte 0
 tidy_d:         .byte 0
