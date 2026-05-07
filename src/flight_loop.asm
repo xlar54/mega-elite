@@ -990,16 +990,21 @@ _lcs_render:
         ; "jump" small/distant. For the attract scene we only need A's orient
         ; vectors to tumble, not the full physics pass.
         ;
-        ; DIAGNOSTIC: title TIDY bypassed. The post-renderer-lo-fold title
-        ; cobra was still jumping closer/farther per frame; since _lcs_render
-        ; pins position every frame, that's an orientation-matrix
-        ; discontinuity, not position drift. Skip TIDY here entirely. If the
-        ; cobra now tumbles smoothly (with eventual slow drift), TIDY is
-        ; confirmed as the pop source. If it still jumps, the bug is in
-        ; MVS4 / elite_add / elite_mad or the renderer unpack path.
-        inc lcs_tick                    ; keep ticking so lcs_tick stays in
-                                        ; sync with surrounding cadence work
-        ; jsr tidy_ship  ; bypassed
+        ; Step 0: TIDY every 16 frames (matches in-game cadence). With the
+        ; full 16-bit-precision TIDY rewrite, NORM produces a result
+        ; consistent with the renderer's lo-byte fold, so TIDY's correction
+        ; is a tiny per-pass adjustment instead of the visible snap the
+        ; old hi-byte-only NORM produced.
+        inc lcs_tick
+        lda lcs_tick
+        and #$0F
+        bne _lcs_skip_tidy
+        lda #<cb_a_nosev
+        sta cur_orient_ptr
+        lda #>cb_a_nosev
+        sta cur_orient_ptr+1
+        jsr tidy_ship
+_lcs_skip_tidy:
 
         ; Step 4: MVS4 rate-based rotation (rotation amount proportional to
         ; alpha/beta magnitude). MVS5 (fixed 1/16 rad step regardless of
