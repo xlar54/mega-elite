@@ -10,6 +10,7 @@
 ;   * orientation block (nosev/roofv/sidev, 16-bit sign-mag per component)
 ;   * forward speed (8-bit unsigned)
 ;   * self-rotation rates (alpha/beta, sign-magnitude)
+;   * explosion/AI/energy/NEWB metadata from the original INWK tail
 ;
 ; Non-INWK metadata still lives in this file for now:
 ;
@@ -52,9 +53,9 @@ COBRA_B_INIT_Z   = 3500
 ;   wy     = 0
 ;   zdist  = COBRA_Z_MAX, z_sgn = 0   (in front of player)
 ;   orient = set_orientation_from_yaw(ship_init_yaw[X])
-; All other per-ship fields keep their existing values (caller is expected
-; to have already cleared them via game-init or the previous death-flash
-; sequence). Inputs:  X = ship slot index (0 = cobra A, 1 = cobra B).
+; Also resets the INWK-tail gameplay fields that belong to this ship:
+; explosion timer, AI flags, energy/HP, and NEWB flags. Inputs:
+; X = ship slot index (0 = cobra A, 1 = cobra B).
 ;---------------------------------------------------------------------------------------
 respawn_ship:
         stx rs_slot
@@ -104,6 +105,24 @@ respawn_ship:
         ldx rs_slot
         lda ship_init_yaw,x
         jsr set_orientation_from_yaw
+
+        ; Reset per-slot gameplay metadata that now lives in K% / INWK.
+        ldx rs_slot
+        lda ship_expl_lo,x
+        sta cur_self_ptr
+        lda ship_expl_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda #0
+        sta (cur_self_ptr),y            ; INWK+31 explosion timer / flags
+        iny
+        sta (cur_self_ptr),y            ; INWK+32 AI/aggression flags
+        ldy #4
+        lda #COBRA_HP_MAX
+        sta (cur_self_ptr),y            ; INWK+35 energy / HP
+        iny
+        lda #0
+        sta (cur_self_ptr),y            ; INWK+36 NEWB flags
         rts
 
 rs_slot: .byte 0
@@ -188,6 +207,27 @@ cb_b_self_beta       = SHIP_SLOT_B + INWK_BETA
 
 
 ;---------------------------------------------------------------------------------------
+; Per-ship gameplay metadata from the tail of Elite's INWK block.
+; These are now slot-local fields rather than single globals. The current
+; combat code still treats slot 0 as the active laser target, so cb_hp and
+; cb_death_flash remain compatibility aliases to slot 0 until targeting is
+; generalised.
+;---------------------------------------------------------------------------------------
+cb_a_expl            = SHIP_SLOT_A + INWK_EXPL
+cb_a_ai              = SHIP_SLOT_A + INWK_AI
+cb_a_energy          = SHIP_SLOT_A + INWK_ENERGY
+cb_a_newb            = SHIP_SLOT_A + INWK_NEWB
+
+cb_b_expl            = SHIP_SLOT_B + INWK_EXPL
+cb_b_ai              = SHIP_SLOT_B + INWK_AI
+cb_b_energy          = SHIP_SLOT_B + INWK_ENERGY
+cb_b_newb            = SHIP_SLOT_B + INWK_NEWB
+
+cb_death_flash       = cb_a_expl        ; current target explosion timer
+cb_hp                = cb_a_energy      ; current target HP/energy
+
+
+;---------------------------------------------------------------------------------------
 ; Per-ship blueprint pointer. Each ship picks any blueprint we've loaded
 ; from SHIPS.bin; setup_blueprint_state then derives vertex/edge/face
 ; addresses and counts at render time from the blueprint header bytes.
@@ -245,6 +285,10 @@ ship_self_lo:    .byte <cb_a_self_alpha, <cb_b_self_alpha
 ship_self_hi:    .byte >cb_a_self_alpha, >cb_b_self_alpha
 ship_speed_lo:   .byte <cb_a_speed,      <cb_b_speed
 ship_speed_hi:   .byte >cb_a_speed,      >cb_b_speed
+ship_expl_lo:    .byte <cb_a_expl,       <cb_b_expl
+ship_expl_hi:    .byte >cb_a_expl,       >cb_b_expl
+ship_energy_lo:  .byte <cb_a_energy,     <cb_b_energy
+ship_energy_hi:  .byte >cb_a_energy,     >cb_b_energy
 ship_init_x_sgn: .byte COBRA_A_X_SGN,    COBRA_B_X_SGN
 ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
 ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr

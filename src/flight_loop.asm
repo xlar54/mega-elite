@@ -12,7 +12,7 @@
 ; Beyond the loop bodies, this file also currently owns the global ZP map
 ; for the rendering/physics pipeline (cb_*, sa_*, rx_/ry_/rz_*, cur_orient_ptr,
 ; etc.) plus the per-frame control state (ac_*, cb_pitch_rate, cb_visible_page,
-; cb_fire_*, cb_hp/color, etc.) and a handful of render scratch slots
+; cb_fire_*, cb_color, etc.) and a handful of render scratch slots
 ; (target_*, tgt_*, cur_*, eff_*, cobra_off_screen). The render scratch can
 ; migrate to render.asm in a follow-up cleanup; the rest belongs here.
 ;=======================================================================================
@@ -1085,8 +1085,6 @@ cb_draw_page:        .byte 1
 cdb_count:           .word 0
 cb_fire_cd:          .byte 0
 cb_fire_flash:       .byte 0
-cb_death_flash:      .byte 0
-cb_hp:               .byte COBRA_HP_MAX
 cb_color:            .byte COBRA_COLOR
 ; Camera-space target centre after applying player pitch to a world-relative
 ; target position (tgt_w*). target_c[xy]_world also drive the line-of-fire hit

@@ -966,9 +966,9 @@ _mva_beta_done:
         ; instead of all ships piling onto the same frame.
         inc mcnt
 
-        ; Walk FRIN, advancing every active ship. Slot 0 (the player's
-        ; current target) is frozen while its death flash is active so
-        ; the explosion ring doesn't drift mid-explosion.
+        ; Walk FRIN, advancing every active ship. A slot whose INWK+31
+        ; explosion timer is non-zero is frozen so its explosion doesn't
+        ; drift mid-flash.
         ;
         ; mveit_advance_one clobbers X (uses it for LUT lookups, calls
         ; into TIDY/MVS4/MVS5 that don't preserve X), so save the loop
@@ -978,15 +978,22 @@ _mva_beta_done:
 _mva_loop:
         lda FRIN,x
         beq _mva_done
-        cpx #0
-        bne _mva_advance
-        lda cb_death_flash
-        bne _mva_skip                   ; freeze slot 0 mid-flash (X still has slot)
-_mva_advance:
         stx mva_xsav
-        jsr mveit_advance_one
+
+        ; Freeze exploding slots generically. The current combat path only
+        ; sets slot 0's timer, but the state now lives in every K% slot.
+        lda ship_expl_lo,x
+        sta pos_a_ptr
+        lda ship_expl_hi,x
+        sta pos_a_ptr+1
+        ldy #0
+        lda (pos_a_ptr),y
+        bne _mva_skip_restore
+
         ldx mva_xsav
-_mva_skip:
+        jsr mveit_advance_one
+_mva_skip_restore:
+        ldx mva_xsav
         inx
         bra _mva_loop
 _mva_done:
