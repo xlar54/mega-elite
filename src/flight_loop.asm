@@ -818,13 +818,19 @@ _ac_done:
 LCS_Z_DIST = 466
 
 ; Title-screen tumble rate (alpha/beta magnitude fed to MVS4 each frame).
-; MVS4 is rate-based; rotation per frame is approximately atan(rate / 96)
-; radians per axis, applied to nosev / roofv / sidev independently.
+; Both alpha and beta apply each frame, so the apparent compound tumble
+; rate is roughly sqrt(2) times a single-axis rate.
 ;
-;   1 -> ~0.6 deg/frame -> ~11 deg/sec each axis at 50 fps  (barely visible)
-;   3 -> ~1.8 deg/frame -> ~33 deg/sec
-;   8 -> ~4.8 deg/frame -> ~90 deg/sec  (matches pre-MVS5 build)
-LCS_TITLE_RATE = 3
+;   1 -> ~11 deg/sec each axis -> ~16 deg/sec compound
+;   3 -> ~33 deg/sec each      -> ~47 deg/sec compound
+;   8 -> ~90 deg/sec each      -> ~127 deg/sec compound (matches pre-MVS5)
+;
+; Reverted to 1 after the TIDY-handedness fix: with TIDY no longer
+; flipping the side-vector basis on every frame, the title's actual
+; rotation is now coherent and the per-axis rate that's "just visible"
+; is much smaller than it looked before (the basis flip was making the
+; tumble appear chaotic-fast).
+LCS_TITLE_RATE = 1
 
 load_commander_screen:
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---

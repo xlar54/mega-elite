@@ -1036,8 +1036,13 @@ mcnt:             .byte 0           ; free-running per-frame counter
 ;                                    correction by 38% per multiply.
 ;      roofv -= projection         -- per axis
 ;   3. NORM(roofv_hi)            -- rescale the now-perpendicular roofv
-;   4. sidev = nosev x roofv     -- cross product, each element / 96 to
-;                                   land back on $60 scale
+;   4. sidev = roofv x nosev     -- cross product, each element / 96 to
+;                                   land back on $60 scale. (NOT
+;                                   nosev x roofv -- this port uses
+;                                   nose = +z forward, the opposite
+;                                   handedness of upstream Elite's -z
+;                                   nose convention; the operand order
+;                                   needs to flip to match.)
 ;   5. Clear orient lo bytes     -- _tidy_clear_lo_bytes
 ;
 ; Inputs:  cur_orient_ptr -> 18-byte orient block (nosev at +0, roofv at +6,
@@ -1056,53 +1061,64 @@ tidy_ship:
         ldy #7
         jsr _tidy_norm_axis_hi
 
-        ; --- 4. sidev = nosev x roofv, each / 96 ---
-        ; sidev_x = (ny*rz - nz*ry) / 96
-        ; sidev_y = (nz*rx - nx*rz) / 96
-        ; sidev_z = (nx*ry - ny*rx) / 96
-        ; (Match upstream's sign convention: this gives a right-handed sidev.)
-        ldy #3                          ; nosev_y_hi
+        ; --- 4. sidev = roofv x nosev, each / 96 ---
+        ; HANDEDNESS: this port uses nose = +z forward (set_orientation_from_yaw
+        ; and zinf both produce identity nosev = (0, 0, +1)). With that
+        ; convention sidev should equal +x for the identity case, so the
+        ; cross product is roofv x nosev:
+        ;     sidev_x = ry*nz - rz*ny    (= +1 for identity)
+        ;     sidev_y = rz*nx - rx*nz
+        ;     sidev_z = rx*ny - ry*nx
+        ; Upstream Elite uses nosev = -z (nose toward camera) and runs the
+        ; cross the OTHER way (nosev x roofv); when the nose convention
+        ; flipped, this routine kept producing nosev x roofv = -sidev,
+        ; flipping the side basis on every TIDY pass. Caught by review.
+
+        ; sidev_x = ry*nz - rz*ny  (B=ry@9, C=nz@5, D=rz@11, E=ny@3)
+        ldy #9                          ; roofv_y_hi
         lda (cur_orient_ptr),y
         sta tidy_b
-        ldy #11                         ; roofv_z_hi
-        lda (cur_orient_ptr),y
-        sta tidy_c
         ldy #5                          ; nosev_z_hi
         lda (cur_orient_ptr),y
+        sta tidy_c
+        ldy #11                         ; roofv_z_hi
+        lda (cur_orient_ptr),y
         sta tidy_d
-        ldy #9                          ; roofv_y_hi
+        ldy #3                          ; nosev_y_hi
         lda (cur_orient_ptr),y
         sta tidy_e
         jsr _tidy_cross_div96
         ldy #13                         ; sidev_x_hi
         sta (cur_orient_ptr),y
 
-        ldy #5                          ; nosev_z_hi
+        ; sidev_y = rz*nx - rx*nz  (B=rz@11, C=nx@1, D=rx@7, E=nz@5)
+        ldy #11
         lda (cur_orient_ptr),y
         sta tidy_b
-        ldy #7                          ; roofv_x_hi
+        ldy #1
         lda (cur_orient_ptr),y
         sta tidy_c
-        ldy #1                          ; nosev_x_hi
+        ldy #7
         lda (cur_orient_ptr),y
         sta tidy_d
-        ldy #11                         ; roofv_z_hi
+        ldy #5
         lda (cur_orient_ptr),y
         sta tidy_e
         jsr _tidy_cross_div96
         ldy #15                         ; sidev_y_hi
         sta (cur_orient_ptr),y
 
-        ldy #1                          ; nosev_x_hi
+        ; sidev_z = rx*ny - ry*nx  (B=rx@7, C=ny@3, D=ry@9, E=nx@1)
+        ldy #7
         lda (cur_orient_ptr),y
         sta tidy_b
-        ldy #9                          ; roofv_y_hi
+        ldy #3
         lda (cur_orient_ptr),y
         sta tidy_c
-        ldy #3                          ; nosev_y_hi
+        ldy #9
         lda (cur_orient_ptr),y
         sta tidy_d
-        ldy #7                          ; roofv_x_hi
+        ldy #1
         lda (cur_orient_ptr),y
         sta tidy_e
         jsr _tidy_cross_div96
