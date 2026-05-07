@@ -37,8 +37,8 @@ Last updated: 2026-05-07
       current LUT-backed slots use `spawn_ship`, `respawn_ship`, and
       `despawn_ship`; `find_free_ship_slot` is in place for the next spawn
       pipeline.
-- [ ] Convert rendering order to iterate FRIN when visual ordering is ready.
-      Rendering is still partly explicit so the current target/demos are stable.
+- [x] Convert rendering order to iterate FRIN when visual ordering is ready.
+      Render now walks active slots like tactics, MVEIT, and scanner.
 - [ ] Add a small debug/status mode for slot state:
       slot id, type, z, energy, alpha/beta, and flags.
 

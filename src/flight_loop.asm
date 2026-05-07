@@ -774,20 +774,23 @@ _ac_after_speed:
 .endif
         jsr update_and_plot_stars       ; star field first
 
-        ; --- Per-ship render. render_one_ship reads the slot's pos block +
-        ;     orient + blueprint via the LUTs in ships.asm, snapshots the
-        ;     camera-frame coords back into cb_*_cam_* for the radar, then
-        ;     draws either the blueprint or that slot's expanding particle
-        ;     ring while its INWK+31 explosion timer is non-zero.
-        lda #COBRA_COLOR
-        sta cb_color
-        ldx #1
-        jsr render_one_ship             ; cobra B (wingman)
-
-        lda #COBRA_COLOR
-        sta cb_color
+        ; --- Per-ship render. Walk FRIN like tactics, MVEIT, and scanner.
+        ;     render_one_ship reads the slot's pos block + orient + blueprint
+        ;     via the LUTs in ships.asm, snapshots camera-frame coords for
+        ;     radar, then draws either the blueprint or that slot's expanding
+        ;     particle ring while INWK+31 is non-zero.
         ldx #0
-        jsr render_one_ship             ; cobra A (chase target)
+_ac_render_ship_loop:
+        lda FRIN,x
+        beq _ac_render_ship_done
+        stx ac_xsav
+        lda #COBRA_COLOR
+        sta cb_color
+        jsr render_one_ship
+        ldx ac_xsav
+        inx
+        bra _ac_render_ship_loop
+_ac_render_ship_done:
 
         jsr draw_crosshair              ; yellow + at cockpit centre
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
