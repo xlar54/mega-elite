@@ -209,15 +209,16 @@ animate_cobra:
         sta bitmap_draw_bank
 
         ; Spawn the target ship far ahead so the player has something to chase.
-        jsr respawn_cobra_a
+        ldx #0
+        jsr respawn_ship
 
         ; Cobra B starts mid-distance so it's visible right away off to the
         ; right while A is far. Uses the same throttle-driven physics as A.
-        lda #COBRA_B_WX_LO
+        lda #SPAWN_X_LO
         sta cb_b_wx_lo
-        lda #COBRA_B_WX_HI
+        lda #SPAWN_X_HI
         sta cb_b_wx_hi
-        lda #COBRA_B_WX_SGN
+        lda #COBRA_B_X_SGN
         sta cb_b_wx_sgn
         lda #0
         sta cb_b_wy_lo
@@ -526,7 +527,8 @@ _ac_tick_death:
         dec cb_death_flash
         bne _ac_drain                   ; still flashing -- skip fire/speed
         ; Just transitioned 1 -> 0: respawn the cobra fresh.
-        jsr respawn_cobra_a
+        ldx #0
+        jsr respawn_ship
         lda #COBRA_HP_MAX
         sta cb_hp
         bra _ac_drain                   ; no fire on the same frame as respawn

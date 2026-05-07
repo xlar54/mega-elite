@@ -12,91 +12,96 @@
 ;   * cached camera-frame position (snapshotted by render, read by radar)
 ;   * cached scanner dot position (snapshotted by render, read by undraw)
 ;
-; respawn_cobra_a / respawn_cobra_b reset that state for one ship to a
-; just-spawned configuration: positioned offset from the player at the far
-; end of the spawn-distance window, yawed to face roughly toward the camera,
-; with zero velocity and rotation. Called at game start and again whenever
-; a ship has been killed and the death-flash window has expired.
+; respawn_ship resets one ship's persistent state to a just-spawned
+; configuration: positioned offset from the player at the far end of the
+; spawn-distance window (COBRA_Z_MAX), yawed to face roughly toward the
+; camera, with zero velocity and rotation. Called at game start and again
+; whenever a ship has been killed and the death-flash window has expired.
 ;=======================================================================================
 
 ;---------------------------------------------------------------------------------------
-; Spawn constants. Cobras A and B start mirrored across world-x so the
+; Spawn constants. The two cobras spawn mirrored across world-x so the
 ; chase AI has non-trivial geometry to act on from frame 1 -- without an
 ; off-centre start, the dot products of orient vs (-pos) all collapse to
-; zero and neither ship picks up any AI rotation.
-;
-; Cobra A: spawn left of the player (x sign bit set) and yaw the orientation
-; so its nose roughly points back toward the camera.
-; Cobra B (the wingman): spawn right of the player at +800 world-x, used
-; mainly as a fixed reference for the radar. Same z, mirrored x. Order
-; matters in _ac_render: B is drawn first so target_c[xyz]_world ends the
-; frame holding A's data, which is what check_laser_hit and the death-flash
-; logic expect.
+; zero and neither ship picks up any AI rotation. Both ships spawn at the
+; same |x| (= 800) and the same z (= COBRA_Z_MAX); only the x sign and
+; the initial yaw differ, fed to respawn_ship through the per-slot LUTs
+; ship_init_x_sgn and ship_init_yaw at the bottom of this file.
 ;---------------------------------------------------------------------------------------
-COBRA_B_WX_LO   = <800
-COBRA_B_WX_HI   = >800
-COBRA_B_WX_SGN  = $00                   ; positive = to the right of the player
-COBRA_B_INIT_Z  = 3500                  ; starting world-z for cobra B
-
-COBRA_A_WX_LO   = <800
-COBRA_A_WX_HI   = >800
-COBRA_A_WX_SGN  = $80                   ; bit 7 = negative -> left of player
+SPAWN_X_LO       = <800
+SPAWN_X_HI       = >800
+COBRA_A_X_SGN    = $80                  ; cobra A: bit 7 = negative -> left of player
+COBRA_B_X_SGN    = $00                  ; cobra B: positive -> right of player
 COBRA_A_INIT_YAW = 224                  ; ~315 deg, mirror of B's 32 deg yaw
+COBRA_B_INIT_YAW = 32                   ; ~ 45 deg, gentle yaw away from forward
+
+; Cobra B's initial-spawn distance (game start only). After death, B respawns
+; at COBRA_Z_MAX via respawn_ship; this is just for the visible-from-frame-1
+; setup that puts B mid-distance off the right while A is far ahead.
+COBRA_B_INIT_Z   = 3500
 
 
 ;---------------------------------------------------------------------------------------
-; respawn_cobra_a / respawn_cobra_b - reset one ship's persistent state to
-; just-spawned values: park at COBRA_Z_MAX, x-offset per the spawn constants,
-; y=0, orientation yawed to face the camera, no inherited velocity or
-; rotation. Both routines clobber A and use cur_orient_ptr.
+; respawn_ship - reset slot X's persistent state to just-spawned values:
+;   wx     = (800, ship_init_x_sgn[X])
+;   wy     = 0
+;   zdist  = COBRA_Z_MAX, z_sgn = 0   (in front of player)
+;   orient = set_orientation_from_yaw(ship_init_yaw[X])
+; All other per-ship fields keep their existing values (caller is expected
+; to have already cleared them via game-init or the previous death-flash
+; sequence). Inputs:  X = ship slot index (0 = cobra A, 1 = cobra B).
 ;---------------------------------------------------------------------------------------
-respawn_cobra_a:
-        lda #COBRA_A_WX_LO
-        sta cb_a_wx_lo
-        lda #COBRA_A_WX_HI
-        sta cb_a_wx_hi
-        lda #COBRA_A_WX_SGN
-        sta cb_a_wx_sgn
-        lda #0
-        sta cb_a_wy_lo
-        sta cb_a_wy_hi
-        sta cb_a_wy_sgn
-        sta cb_a_z_sgn                  ; z is positive after respawn (in front)
-        lda #<COBRA_Z_MAX
-        sta cb_a_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_a_zdist+1
-        lda #<cb_a_nosev
+respawn_ship:
+        stx rs_slot
+
+        ; Stage per-ship pointers from the LUTs.
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        lda ship_orient_lo,x
         sta cur_orient_ptr
-        lda #>cb_a_nosev
+        lda ship_orient_hi,x
         sta cur_orient_ptr+1
-        lda #COBRA_A_INIT_YAW
+
+        ; wx = (SPAWN_X_LO, SPAWN_X_HI, ship_init_x_sgn[X])
+        ldy #0
+        lda #SPAWN_X_LO
+        sta (cur_pos_ptr),y
+        iny
+        lda #SPAWN_X_HI
+        sta (cur_pos_ptr),y
+        iny
+        lda ship_init_x_sgn,x
+        sta (cur_pos_ptr),y
+
+        ; wy = (0, 0, 0)
+        ldy #3
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        sta (cur_pos_ptr),y
+        iny
+        sta (cur_pos_ptr),y
+
+        ; zdist = COBRA_Z_MAX, z_sgn = 0 (positive -> in front of player)
+        ldy #6
+        lda #<COBRA_Z_MAX
+        sta (cur_pos_ptr),y
+        iny
+        lda #>COBRA_Z_MAX
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+
+        ; orient = identity rotated by ship_init_yaw[X]
+        ldx rs_slot
+        lda ship_init_yaw,x
         jsr set_orientation_from_yaw
         rts
 
-respawn_cobra_b:
-        lda #COBRA_B_WX_LO
-        sta cb_b_wx_lo
-        lda #COBRA_B_WX_HI
-        sta cb_b_wx_hi
-        lda #COBRA_B_WX_SGN
-        sta cb_b_wx_sgn
-        lda #0
-        sta cb_b_wy_lo
-        sta cb_b_wy_hi
-        sta cb_b_wy_sgn
-        sta cb_b_z_sgn
-        lda #<COBRA_Z_MAX
-        sta cb_b_zdist
-        lda #>COBRA_Z_MAX
-        sta cb_b_zdist+1
-        lda #<cb_b_nosev
-        sta cur_orient_ptr
-        lda #>cb_b_nosev
-        sta cur_orient_ptr+1
-        lda #32
-        jsr set_orientation_from_yaw
-        rts
+rs_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -234,5 +239,5 @@ ship_self_lo:    .byte <cb_a_self_alpha, <cb_b_self_alpha
 ship_self_hi:    .byte >cb_a_self_alpha, >cb_b_self_alpha
 ship_speed_lo:   .byte <cb_a_speed,      <cb_b_speed
 ship_speed_hi:   .byte >cb_a_speed,      >cb_b_speed
-ship_respawn_lo: .byte <respawn_cobra_a, <respawn_cobra_b
-ship_respawn_hi: .byte >respawn_cobra_a, >respawn_cobra_b
+ship_init_x_sgn: .byte COBRA_A_X_SGN,    COBRA_B_X_SGN
+ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW

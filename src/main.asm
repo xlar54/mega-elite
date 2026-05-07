@@ -236,7 +236,7 @@ act_table:
 ;                  blueprint .binary slices.
 ;   ships        - per-ship persistent state (positions, orient, speed,
 ;                  self-rotation rates, blueprint pointer, scan cache)
-;                  plus respawn_cobra_a/b.
+;                  plus respawn_ship (one routine for any slot).
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
 ;                  explosion, gauges, scanner, compass) + the double-buffer
 ;                  infra (cockpit_double_buffer_setup, cockpit_flip_buffers,

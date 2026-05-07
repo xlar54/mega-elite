@@ -2148,11 +2148,7 @@ _mvad_clamp_max:
 
 _mvad_respawn:
         ldx mvad_slot
-        lda ship_respawn_lo,x
-        sta mvad_speed_ptr              ; reuse as scratch jump target
-        lda ship_respawn_hi,x
-        sta mvad_speed_ptr+1
-        jmp (mvad_speed_ptr)            ; tail-call into per-ship respawn
+        jmp respawn_ship                ; tail call
 
 _mvad_orient:
         ; --- Step 4: rotate orient by player alpha + beta -------------------
@@ -2242,7 +2238,6 @@ _mvad_apply_axis_delta:
 
 mvad_slot:        .byte 0
 mvad_axis_y:      .byte 0
-mvad_speed_ptr:   .word 0
 mvad_alpha_byte:  .byte 0
 mvad_beta_byte:   .byte 0
 
