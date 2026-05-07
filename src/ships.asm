@@ -100,11 +100,11 @@ respawn_cobra_b:
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship persistent state. Cobra A's z magnitude lives in the legacy ZP
-; cb_a_zdist slot because projection code already treats that as the primary
-; target depth; cb_a_z_sgn tracks its sign so MVEIT pitch rotation can
-; move A to negative-z (which mveit_advance_a then catches as "ship behind
-; camera -> respawn"). Cobra B has its own contiguous cb_b_zdist + sign.
+; Per-ship world-relative position. Cobras A and B now share the same field
+; layout (8 bytes: wx_lo/hi/sgn, wy_lo/hi/sgn, zdist (2 bytes), z_sgn) so
+; tactics and mveit can address either ship through a single pointer. The
+; offsets within each block match Elite's INWK_X_LO..INWK_Z_SGN positions
+; once you sub in the 2-byte z magnitude in place of Elite's z_lo+z_hi pair.
 ;---------------------------------------------------------------------------------------
 cb_a_wx_lo:          .byte 0
 cb_a_wx_hi:          .byte 0
@@ -112,6 +112,7 @@ cb_a_wx_sgn:         .byte 0
 cb_a_wy_lo:          .byte 0
 cb_a_wy_hi:          .byte 0
 cb_a_wy_sgn:         .byte 0
+cb_a_zdist:          .word 0
 cb_a_z_sgn:          .byte 0
 
 cb_b_wx_lo:          .byte 0

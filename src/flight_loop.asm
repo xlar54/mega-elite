@@ -28,7 +28,10 @@ cb_idx        = $AF                     ; loop counter
 ; pitch/roll trig snapshot + the four pitch*roll composites that the old
 ; render-time camera transform consumed; that pipeline is gone now).
 
-cb_a_zdist      = $CD                     ; Cobra A camera-frame z low byte (16-bit, hi at $CE)
+; cb_a_zdist used to live at ZP $CD/$CE (Cobra A camera-frame z, 16-bit).
+; It now lives in main RAM next to cb_a_wx/wy/z_sgn in ships.asm so cobras
+; A and B share an identical position-block layout, which lets tactics and
+; mveit address either ship through one pointer instead of two routines.
 cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 
 ; ZP pointer to the active ship's orientation block (12 bytes, packed).
