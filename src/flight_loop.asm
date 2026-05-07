@@ -161,6 +161,7 @@ SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop
 ; on-screen because the renderer clips off-viewport edges anyway.
 COBRA_Z_MIN     = 250                   ; close-pass distance: ship fills viewport
 COBRA_Z_MAX     = 5000                  ; spawn far enough to start as a tiny dot
+SHIP_REAR_RESPAWN_HI = $40              ; matches scanner range cutoff (|z_hi| >= 64)
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
 COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0

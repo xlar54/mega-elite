@@ -917,7 +917,7 @@ ship_dz_sgn:   .byte 0
 ;   1. position += own_nosev * own_speed     (ship's own forward velocity)
 ;   2. position rotated by player roll alpha (xy plane, small angle)
 ;   3. position rotated by player pitch beta (yz plane)
-;   4. position.z -= player_speed             (universe streams toward us)
+;   4. position.z += -player_speed            (crosses through zero into rear z)
 ;   5. orientation vectors rotated by alpha and beta
 ;
 ; alpha = cb_roll_rate (8-bit two's complement -> sign-mag).
@@ -2477,8 +2477,8 @@ _rob_rotate_one_vector:
 ;   2a. rotate (wx, wy) by player alpha                (rotate_pos_pair_inplace)
 ;   2b. rotate (wy, zdist) by player beta              (rotate_pos_pair_inplace,
 ;                                                       via z_temp_* staging)
-;   3. z -= player_speed; underflow -> respawn this slot;
-;                         overflow -> clamp to COBRA_Z_MAX.
+;   3. z += -player_speed; behind and outside scanner range -> respawn;
+;                          front overflow -> clamp to COBRA_Z_MAX.
 ;   4. rotate orient block by player alpha + beta      (mveit_rotate_orient_block)
 ;   5. ship's own self-rotation                        (mveit_rotate_self_block)
 ;
@@ -2608,28 +2608,45 @@ _mvad_skip_tidy:
         sta pos_b_ptr+1
         jsr rotate_pos_pair_inplace
 
-        ; --- Step 3: z -= player_speed; respawn on underflow, clamp on max ---
-        ldy #8                          ; z_sgn
+        ; --- Step 3: z += -player_speed. Use the sign-magnitude helper so
+        ;     crossing z=0 becomes negative z instead of an immediate respawn.
+        ;     The scanner can then show the ship passing into the rear half.
+        ldy #6                          ; zdist+z_sgn at +6..+8
         lda (cur_pos_ptr),y
-        bmi _mvad_orient                ; behind camera -> skip clamp/respawn
-
-        ldy #6                          ; zdist lo
-        sec
-        lda (cur_pos_ptr),y
-        sbc player_speed
-        sta (cur_pos_ptr),y
+        sta ca_base_lo
         iny
         lda (cur_pos_ptr),y
-        sbc #0
-        sta (cur_pos_ptr),y
-        bcc _mvad_respawn               ; underflow -> ship flew through us
+        sta ca_base_hi
+        iny
+        lda (cur_pos_ptr),y
+        sta ca_base_sgn
+        lda player_speed
+        sta ca_delta_mag
+        lda #$80                        ; subtract player_speed along z
+        sta ca_delta_sgn
+        jsr camera_axis_add
 
-        ; Clamp to COBRA_Z_MAX (zdist hi already in A from the SBC above).
+        ldy #6
+        lda ca_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_sgn
+        sta (cur_pos_ptr),y
+
+        ; Behind-camera ships stay alive while the scanner can place them in
+        ; the lower half. Respawn only when they cross the same high-byte
+        ; cutoff scanner_compute_dot_pos uses for visibility.
+        bmi _mvad_check_rear_range
+
+        ; Front-facing: clamp to COBRA_Z_MAX if own motion sent it too far out.
+        lda ca_out_hi
         cmp #>COBRA_Z_MAX
         bcc _mvad_orient
         bne _mvad_clamp_max
-        ldy #6
-        lda (cur_pos_ptr),y
+        lda ca_out_lo
         cmp #<COBRA_Z_MAX
         bcc _mvad_orient
 _mvad_clamp_max:
@@ -2640,6 +2657,11 @@ _mvad_clamp_max:
         lda #>COBRA_Z_MAX
         sta (cur_pos_ptr),y
         bra _mvad_orient
+
+_mvad_check_rear_range:
+        lda ca_out_hi
+        cmp #SHIP_REAR_RESPAWN_HI
+        bcc _mvad_orient
 
 _mvad_respawn:
         ldx mvad_slot
