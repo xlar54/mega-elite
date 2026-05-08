@@ -51,6 +51,9 @@ Last updated: 2026-05-08
       upstream roll `x -= alpha*x*y; y += alpha*y*y + alpha*256` with alpha
       negated on right view per upstream `ST2`). View-aware respawn brings
       new dust in from the entering edge instead of randomising.
+- [x] First-pass planet object: camera-frame position follows the same
+      MVEIT roll/pitch/throttle updates as ships, rotates with F1/F3/F5/F7,
+      and renders as a distance-scaled clipped circle behind ships.
 - [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
       cells to their original bitmap-pointing screen codes -- avoids leaving
       black character-cell holes that obscure the bitmap underneath. Used by
@@ -367,7 +370,10 @@ Thargon, Transporter, Viper, Worm.
       cloud (random pixels expanding inside a bounding circle).
 - [ ] Missile in-flight visual (small thrust trail + glow).
 - [ ] Laser beams in all four views, not just front.
-- [ ] Planet sphere + meridian / equator latitude lines.
+- [~] Planet sphere + meridian / equator latitude lines. First-pass planet
+      body is wired as a scaled circle; still needs true sphere detail,
+      system-driven spawn/distance, altitude interaction, and sun/station
+      coexistence.
 - [ ] Sun disc with bright core + rim shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).

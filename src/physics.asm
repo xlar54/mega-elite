@@ -997,7 +997,7 @@ _mva_skip_restore:
         inx
         bra _mva_loop
 _mva_done:
-        rts
+        jmp planet_update
 
 
 mva_xsav:         .byte 0           ; FRIN-loop slot save across mveit_advance_one
@@ -2334,6 +2334,7 @@ switch_view:
         sta cb_current_view
 _sv_loop:
         jsr rotate_all_ships_90cw_step
+        jsr rotate_planet_90cw_step
         dec sv_steps
         bne _sv_loop
 _sv_done:

@@ -650,6 +650,7 @@ _ac_after_speed:
         jsr clear_bitmap_viewport       ; partial clear so dashboard pixels survive
 .endif
         jsr update_and_plot_stars       ; star field first
+        jsr render_planet               ; system body background, before ships
 
         ; --- Per-ship render. Walk FRIN like tactics, MVEIT, and scanner.
         ;     render_one_ship reads the slot's pos block + orient + blueprint
@@ -1197,6 +1198,8 @@ launch:
         ldx #1
         lda #SHIP_TYPE_SIDEWINDER
         jsr spawn_ship                  ; sidewinder B
+
+        jsr planet_init                 ; first-pass system body for flight
 
         ; Demo setup only: pull B in from the normal edge-of-radar spawn
         ; distance so there is something visible immediately after launch.

@@ -263,6 +263,8 @@ act_table:
 ;   ships        - per-ship persistent state + the per-slot LUTs
 ;                  (ship_orient/pos/self/speed/blueprint/cam_dest/scan)
 ;                  + respawn_ship.
+;   celestial    - planet/station-sized world objects that use the same
+;                  camera-frame position model as ships.
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
 ;                  explosion, gauges, scanner, compass); scanner_update
 ;                  iterates the slot list via _su_undraw_one /
@@ -279,6 +281,7 @@ act_table:
         .include "physics.asm"
         .include "render.asm"
         .include "ships.asm"
+        .include "celestial.asm"
         .include "commander.asm"
         .include "galaxy.asm"
         .include "cockpit.asm"
