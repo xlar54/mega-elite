@@ -33,47 +33,87 @@ Last updated: 2026-05-07
 The manual's player loop is **boot → status page (docked at Lave) → trade /
 buy equipment / chart → launch → flight + combat → dock → repeat**. Right now
 the cockpit is wired but there is no docked half. Land that first; everything
-else hangs off it. Suggested order:
+else hangs off it.
 
-1. **Game state machine** -- introduce `game_state` (DOCKED, LAUNCHING,
-   FLYING, HYPERSPACE, GAME_OVER, BRIEFING) and route `animate_cobra` /
-   `load_commander_screen` through it. Most "docked" screens just swap which
-   render+input handler runs each frame.
-2. **Status page (key 8)** -- system, hyperspace target, condition, fuel,
-   cash, legal status, rating, equipment list. Docked default screen.
-3. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk so
-   `TT102` / `TT16` chart code can plot ~256 stars per galaxy, with
-   government / economy / tech level / population / productivity / radius
-   per system. Lave is `seed[16]` in galaxy 0.
-4. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`, `>`,
-   joystick), `O` recalls cursor, `D` shows distance to cursor, range circle.
-5. **System data (key 6)** -- distance, economy, government, tech level,
-   population species + count, gross productivity, average radius. Source from
-   the seeded system row.
-6. **Hyperspace jump (H)** -- consume `(distance / 10) ly` fuel, validate
-   range, swap current/hyperspace systems, witch-space transition graphic,
+**Architecture:** match upstream Elite's shape -- a single main loop gated by
+a docked flag, NOT a modern multi-state dispatcher. Upstream uses one
+top-level loop (`MLOOP` / `TT100`), one docked flag `QQ12` (`$FF` = docked,
+`$00` = in flight), one current-view byte `QQ11`, and a `TT102`-style key
+router that JSRs into screen routines (`STATUS`, `TT22`, `EQSHP`, `TT219`,
+etc.) which draw and return. Transitions are JSRs and flag flips, not state
+changes. Keeping that shape means future ports of `TACTICS` / spawn /
+docking / save-load drop in by name.
+
+Suggested order:
+
+1. **`qq12` docked flag + `qq11` view byte + `TT102`-style key router.**
+   Add the two flag bytes. Keep `animate_cobra` as the single main loop.
+   Carve the key handling out of `_ac_loop` into a single dispatch routine
+   that reads a key, checks `qq12`, and JSRs into the right screen / action
+   routine. Existing flight controls (A/Z roll/pitch/etc.) become entries
+   in that dispatcher gated on `qq12 = 0`. Boot flow becomes:
+   `main_entry → load_commander_screen (title) → bay_init → animate_cobra`.
+   `bay_init` (upstream `BAY` at elite-source.asm:31579) sets `qq12 = $FF`
+   and routes to the status screen by faking an "8" press; `launch`
+   (upstream `TT110` at elite-source.asm:21768) clears `qq12`, spawns the
+   flight bubble, and switches to the front view.
+
+2. **Gate flight mutation behind `qq12 = 0`.** Cockpit chrome and
+   dashboard bars stay drawn always (they're idempotent). When docked,
+   skip `tactics_update`, `mveit_advance`, ship render, scanner update,
+   star scroll. Don't gate this until step 3 has a placeholder so the
+   viewport has something to show -- otherwise the docked screen looks
+   blank during development.
+
+3. **Status page (key 8)** -- system, hyperspace target, condition, fuel,
+   cash, legal status, rating, equipment list. Docked default; the
+   placeholder that step 2 needs.
+
+4. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk
+   so chart code can plot ~256 stars per galaxy, with government / economy
+   / tech level / population / productivity / radius per system. Lave is
+   `seed[16]` in galaxy 0.
+
+5. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`,
+   `>`, joystick), `O` recalls cursor, `D` shows distance to cursor,
+   range circle.
+
+6. **System data (key 6)** -- distance, economy, government, tech level,
+   population species + count, gross productivity, average radius.
+
+7. **Hyperspace jump (H)** -- consume `(distance / 10) ly` fuel, validate
+   range, swap current/hyperspace systems, witch-space transition,
    re-seed bubble at the edge of safety. `CTRL-H` for galactic hyperdrive.
-7. **Bubble encounter generation** -- replace the two-ship demo. On entry
+
+8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
    (police), pirates around feudal/anarchy, occasional Thargoid. Use NEWB
    flags (trader/pirate/docking/innocent/police) for behaviour.
-8. **Docking** -- detect collision/proximity with the Coriolis station
+
+9. **Docking** -- detect collision/proximity with the Coriolis station
    entry plane, require correct roll alignment (tunnel horizontal), set
-   `game_state = DOCKED`, run station break-pattern animation.
-9. **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities per
-   manual at p.39 (Food..Alien Items). Use upstream's GVL/TT151/TT213 price
-   formulas seeded by system + government + economy. Cargo bay 20 TC default,
-   35 with extension. Slaves/Narcotics/Firearms flagged illegal.
-10. **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
-    Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy bomb
-    $900, Extra energy $1500, Docking computer $1500, Galactic hyperdrive
-    $5000, Mining $800, Military $6000, Large cargo bay $400, Missiles $30
-    each, Fuel always (limit 7 ly).
-11. **Save / load commander (key @)** -- menu: Load, Save, Change to
-    Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file via
-    MEGA65 DOS or disk image direct sectors).
-12. **Death and new commander** -- when the player's energy banks empty,
-    show DEATH screen, restart at Lave docked (Clean / Harmless / 100 CR /
+   `qq12 = $FF`, run station break-pattern animation, route to status
+   screen via `bay_init`.
+
+10. **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
+    per manual at p.39 (Food..Alien Items). Use upstream's GVL / TT151 /
+    TT213 price formulas seeded by system + government + economy. Cargo
+    bay 20 TC default, 35 with extension. Slaves/Narcotics/Firearms
+    flagged illegal.
+
+11. **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
+    Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy
+    bomb $900, Extra energy $1500, Docking computer $1500, Galactic
+    hyperdrive $5000, Mining $800, Military $6000, Large cargo bay $400,
+    Missiles $30 each, Fuel always (limit 7 ly).
+
+12. **Save / load commander (key @)** -- menu: Load, Save, Change to
+    Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file
+    via MEGA65 DOS or disk image direct sectors).
+
+13. **Death and new commander** -- when the player's energy banks empty,
+    show DEATH screen (upstream `DEATH` at elite-source.asm:31162),
+    restart at Lave docked via `bay_init` (Clean / Harmless / 100 CR /
     7 ly fuel) -- or default commander, or load saved.
 
 ## Per-Screen Checklists (Docked)
