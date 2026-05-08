@@ -669,7 +669,10 @@ _ac_render_ship_loop:
         bra _ac_render_ship_loop
 _ac_render_ship_done:
 
-        jsr draw_crosshair              ; yellow + at cockpit centre
+        lda cb_current_view             ; crosshair only in front view; the
+        bne _ac_skip_crosshair          ; rear/left/right views have no front-
+        jsr draw_crosshair              ; mounted laser, so no aiming reticle.
+_ac_skip_crosshair:
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
         bra _ac_render_chrome
 
