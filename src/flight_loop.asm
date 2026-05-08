@@ -633,76 +633,7 @@ _ac_fire_hit:
         ; locked. One key per frame still feels instant at human typing
         ; rates.
 _ac_drain:
-        lda $D610
-        beq _ac_render
-        sta ac_key
-        lda #0
-        sta $D610
-        lda ac_key
-
-        ; Skip A/Z (already handled by matrix scan) -- discard and render.
-        cmp #'A'
-        beq _ac_render
-        cmp #'a'
-        beq _ac_render
-        cmp #'Z'
-        beq _ac_render
-        cmp #'z'
-        beq _ac_render
-        ; Skip the PETSCII-shifted forms 64tass uses too
-        cmp #$C1                        ; PETSCII 'A'
-        beq _ac_render
-        cmp #$DA                        ; PETSCII 'Z'
-        beq _ac_render
-
-        ; Drain SPACE without acting -- matrix scan owns it now (fire key).
-        cmp #' '
-        beq _ac_render
-
-        ; Drain roll keys without acting -- matrix scan owns held roll now.
-        cmp #','
-        beq _ac_render
-        cmp #'<'
-        beq _ac_render
-        cmp #'.'
-        beq _ac_render
-        cmp #'>'
-        beq _ac_render
-
-        ; Function keys -- swap view by rotating every ship's position +
-        ; orientation around world Y. Each handler tail-calls switch_view,
-        ; which is a no-op when the view is already current.
-        cmp #$85                        ; F1 = front
-        beq _ac_view_front
-        cmp #$86                        ; F3 = rear
-        beq _ac_view_rear
-        cmp #$87                        ; F5 = left
-        beq _ac_view_left
-        cmp #$88                        ; F7 = right
-        beq _ac_view_right
-
-        and #$5F                        ; case-fold for letters
-        cmp #$53                        ; 'S'
-        beq _ac_render                  ; matrix scan owns held pitch now
-        cmp #$58                        ; 'X'
-        beq _ac_render                  ; matrix scan owns held pitch now
-        jmp _ac_render                  ; unrecognised key -- discard, render
-
-_ac_view_front:
-        lda #0
-        jsr switch_view
-        jmp _ac_render
-_ac_view_right:
-        lda #1
-        jsr switch_view
-        jmp _ac_render
-_ac_view_rear:
-        lda #2
-        jsr switch_view
-        jmp _ac_render
-_ac_view_left:
-        lda #3
-        jsr switch_view
+        jsr dispatch_buffered_key
         jmp _ac_render
 
 _ac_yaw_left:                           ; (now: roll left -- decrements roll rate)
@@ -862,6 +793,99 @@ _ac_render_ship_done:
 _ac_done:
         jsr engine_stop                 ; silence the noise rumble on cockpit exit
         rts
+
+
+;---------------------------------------------------------------------------------------
+; dispatch_buffered_key - upstream-shape key router (TT102 at
+; elite-source.asm:30679). Reads at most one buffered key from the MEGA65
+; ASCII queue at $D610, drains it, and dispatches.
+;
+; The held flight controls (A/Z throttle, ,/. roll, S/X pitch, SPACE fire)
+; live on the matrix-scan path, not here -- they need every-frame integration
+; which a buffered queue can't give us. Buffered drain is for discrete keys
+; only: function-key view switches today, plus docked-screen keys (status,
+; chart, market, equip, save) once those land.
+;
+; Cap: at most one buffered key per frame. If a held key keeps refilling
+; the buffer, draining all of them in one frame would starve rendering and
+; the input would feel locked. One per frame still feels instant at human
+; typing rates.
+;
+; Inputs:  none (reads $D610 directly)
+; Returns: nothing; key has been actioned or silently discarded
+; Clobbers: A, X, Y (X/Y via switch_view on the F1/F3/F5/F7 paths). ac_key
+;           holds the read code for any handler that needs it later.
+;---------------------------------------------------------------------------------------
+dispatch_buffered_key:
+        lda $D610
+        beq _dbk_done                   ; queue empty -> nothing to do
+        sta ac_key
+        lda #0
+        sta $D610
+        lda ac_key
+
+        ; Skip A/Z (already handled by matrix scan) -- discard.
+        cmp #'A'
+        beq _dbk_done
+        cmp #'a'
+        beq _dbk_done
+        cmp #'Z'
+        beq _dbk_done
+        cmp #'z'
+        beq _dbk_done
+        ; Skip the PETSCII-shifted forms 64tass uses too
+        cmp #$C1                        ; PETSCII 'A'
+        beq _dbk_done
+        cmp #$DA                        ; PETSCII 'Z'
+        beq _dbk_done
+
+        ; Drain SPACE without acting -- matrix scan owns it now (fire key).
+        cmp #' '
+        beq _dbk_done
+
+        ; Drain roll keys without acting -- matrix scan owns held roll now.
+        cmp #','
+        beq _dbk_done
+        cmp #'<'
+        beq _dbk_done
+        cmp #'.'
+        beq _dbk_done
+        cmp #'>'
+        beq _dbk_done
+
+        ; Function keys -- swap view by rotating every ship's position +
+        ; orientation around world Y. Each handler tail-calls switch_view,
+        ; which is a no-op when the view is already current.
+        cmp #$85                        ; F1 = front
+        beq _dbk_view_front
+        cmp #$86                        ; F3 = rear
+        beq _dbk_view_rear
+        cmp #$87                        ; F5 = left
+        beq _dbk_view_left
+        cmp #$88                        ; F7 = right
+        beq _dbk_view_right
+
+        and #$5F                        ; case-fold for letters
+        cmp #$53                        ; 'S'
+        beq _dbk_done                   ; matrix scan owns held pitch now
+        cmp #$58                        ; 'X'
+        beq _dbk_done                   ; matrix scan owns held pitch now
+        ; unrecognised key -- discard, return
+_dbk_done:
+        rts
+
+_dbk_view_front:
+        lda #0
+        jmp switch_view                 ; tail call, switch_view rts -> caller
+_dbk_view_right:
+        lda #1
+        jmp switch_view
+_dbk_view_rear:
+        lda #2
+        jmp switch_view
+_dbk_view_left:
+        lda #3
+        jmp switch_view
 
 
 ;---------------------------------------------------------------------------------------
