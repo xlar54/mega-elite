@@ -4,12 +4,14 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-07
+Last updated: 2026-05-08
 
 ## Current Baseline
 
-- [x] Native MEGA65 build boots through the title attract loop straight into a
-      flight cockpit (Lave is implicit; no docked screen yet).
+- [x] Native MEGA65 build boots title attract -> docked status placeholder
+      ("Status" header + "Press F1 to launch") -> F1 launches into flight.
+      Boot flow: `main_entry -> setup_cockpit_chrome -> bay_init ->
+      animate_cobra`. RUN/STOP from flight still drops to BASIC for now.
 - [x] Title Cobra renders and tumbles smoothly.
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
@@ -26,7 +28,25 @@ Last updated: 2026-05-07
       damage, per-slot expanding-particle death flash, scanner-range respawn
       (ships pass through `z=0` to the rear half before respawning).
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
-      RUN/STOP exit. Matrix scan in `_ac_loop` ([flight_loop.asm:268](src/flight_loop.asm#L268)).
+      RUN/STOP exit. Matrix scan in `_ac_loop`.
+- [x] Upstream-shape game flow: `qq12` (docked flag) + `qq11` (current view)
+      + `dispatch_buffered_key` (TT102-style key router). Held flight inputs,
+      fire path, AI / MVEIT / star scroll / ship render / crosshair / lasers
+      / engine drone all gated on `qq12 = 0`. Cockpit chrome + dashboard bars
+      always draw. F1 split: docked -> `launch`, flying -> front view.
+      `bay_init` and `launch` flip the flag and update the row-1 HUD label.
+- [x] Per-view star fields: front (STARS1), rear (STARS6 with sign-flipped
+      perspective + alpha-flipped roll), left/right (STARS2 -- delta_x lateral
+      motion, cross-coupled pitch `x += beta*y; y -= beta*x_new`, curved
+      upstream roll `x -= alpha*x*y; y += alpha*y*y + alpha*256` with alpha
+      negated on right view per upstream `ST2`). View-aware respawn brings
+      new dust in from the entering edge instead of randomising.
+- [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
+      cells to their original bitmap-pointing screen codes -- avoids leaving
+      black character-cell holes that obscure the bitmap underneath. Used by
+      `launch` to clear the docked hint row.
+- [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
+      reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
 
 ## Path To A Minimum Playable Elite
 
@@ -46,28 +66,26 @@ docking / save-load drop in by name.
 
 Suggested order:
 
-1. **`qq12` docked flag + `qq11` view byte + `TT102`-style key router.**
-   Add the two flag bytes. Keep `animate_cobra` as the single main loop.
-   Carve the key handling out of `_ac_loop` into a single dispatch routine
-   that reads a key, checks `qq12`, and JSRs into the right screen / action
-   routine. Existing flight controls (A/Z roll/pitch/etc.) become entries
-   in that dispatcher gated on `qq12 = 0`. Boot flow becomes:
-   `main_entry → load_commander_screen (title) → bay_init → animate_cobra`.
-   `bay_init` (upstream `BAY` at elite-source.asm:31579) sets `qq12 = $FF`
-   and routes to the status screen by faking an "8" press; `launch`
-   (upstream `TT110` at elite-source.asm:21768) clears `qq12`, spawns the
-   flight bubble, and switches to the front view.
+1. [x] **`qq12` docked flag + `qq11` view byte + `TT102`-style key router.**
+   Done. `dispatch_buffered_key` reads from `$D610`, branches on `qq12`,
+   routes F1 to `launch` (docked) or front-view switch (flying). F3/F5/F7
+   wired to `switch_view` for rear/left/right. Boot flow is now
+   `main_entry -> setup_cockpit_chrome -> bay_init -> animate_cobra`.
+   `bay_init` at flight_loop.asm sets `qq12 = $FF`, `qq11 = VIEW_STATUS`,
+   and writes the row-1 "Status" header + viewport hint. `launch` clears
+   `qq12`, populates the demo bubble, switches to front view, and
+   restores the hint cells to bitmap.
 
-2. **Gate flight mutation behind `qq12 = 0`.** Cockpit chrome and
-   dashboard bars stay drawn always (they're idempotent). When docked,
-   skip `tactics_update`, `mveit_advance`, ship render, scanner update,
-   star scroll. Don't gate this until step 3 has a placeholder so the
-   viewport has something to show -- otherwise the docked screen looks
-   blank during development.
+2. [x] **Gate flight mutation behind `qq12 = 0`.** Done. Held flight
+   inputs (A/Z/,/./S/X/SPACE), fire path, `tactics_update`,
+   `mveit_advance`, ship render, star scroll, crosshair, lasers, and
+   `engine_update` all skip when docked. Cockpit chrome, dashboard
+   bars, and scanner background still draw every frame.
 
-3. **Status page (key 8)** -- system, hyperspace target, condition, fuel,
-   cash, legal status, rating, equipment list. Docked default; the
-   placeholder that step 2 needs.
+3. [~] **Status page (key 8)** -- placeholder shipped (header + launch
+   hint). Full content still TODO: system / hyperspace target / condition
+   / fuel / cash / legal status / rating / equipment list. See checklist
+   below.
 
 4. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk
    so chart code can plot ~256 stars per galaxy, with government / economy
@@ -201,10 +219,11 @@ changes. Manual references in parentheses.
 - [x] `<` / `>` roll.
 - [x] `X` / `S` pitch (X climb, S dive). _Verify S is wired -- only X is in the
       current matrix scan._
-- [ ] `f1` Launch (only meaningful from DOCKED state).
-- [ ] `f1` / `f3` / `f5` / `f7` Front / Rear / Left / Right view (during
-      flight). `cockpit_retarget_view` and `cb_current_view` exist but the
-      key handler is not wired.
+- [x] `f1` Launch (only meaningful from DOCKED state). Wired in
+      `dispatch_buffered_key` -> `launch` when `qq12 = $FF`.
+- [x] `f1` / `f3` / `f5` / `f7` Front / Rear / Left / Right view (during
+      flight). Each updates the row-1 HUD label via `set_view_label` and
+      calls `switch_view`. Star fields respond per view (STARS1/STARS6/STARS2).
 - [ ] `H` Hyperspace.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
@@ -309,7 +328,11 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
 - [ ] Witch-space tunnel break-pattern animation.
-- [ ] Stars: roll/pitch with player view in all four views.
+- [x] Stars: roll/pitch with player view in all four views (STARS1 front,
+      STARS6 rear, STARS2 lateral with cross-coupled pitch + curved roll).
+      Open: row-1 HUD label cells still obscure stars passing behind them
+      (character cells overlay the bitmap). Would need bitmap-pixel text
+      rendering to fix; deferred.
 - [ ] Compass dot color (green = behind, yellow = front, "S" letter inside
       the compass when inside station safety zone).
 - [ ] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
