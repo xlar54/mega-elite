@@ -22,10 +22,12 @@ RATING_HARMLESS    = 0
 
 EQUIP_FRONT_PULSE  = %00000001
 
+SYSTEM_NAME_BYTES = 12
+
 commander_name:            .text "JAMESON", $00
 
-current_system_name:       .text "Lave", $00
-hyperspace_system_name:    .text "Lave", $00
+current_system_name:       .fill SYSTEM_NAME_BYTES, 0
+hyperspace_system_name:    .fill SYSTEM_NAME_BYTES, 0
 
 ; Lave's starting coordinates from upstream's QQ0/QQ1 defaults.
 current_system_x:          .byte 20
@@ -33,8 +35,26 @@ current_system_y:          .byte 173
 hyperspace_system_x:       .byte 20
 hyperspace_system_y:       .byte 173
 current_galaxy:            .byte 0
-current_system_index:      .byte 16      ; Lave in galaxy 0
-hyperspace_system_index:   .byte 16
+current_system_index:      .byte 7       ; Lave in galaxy 0
+hyperspace_system_index:   .byte 7
+
+current_economy:           .byte 0
+current_government:        .byte 0
+current_tech_level:        .byte 0
+current_population:        .byte 0
+current_productivity_lo:   .byte 0
+current_productivity_hi:   .byte 0
+current_radius_lo:         .byte 0
+current_radius_hi:         .byte 0
+
+hyperspace_economy:        .byte 0
+hyperspace_government:     .byte 0
+hyperspace_tech_level:     .byte 0
+hyperspace_population:     .byte 0
+hyperspace_productivity_lo:.byte 0
+hyperspace_productivity_hi:.byte 0
+hyperspace_radius_lo:      .byte 0
+hyperspace_radius_hi:      .byte 0
 
 commander_condition:       .byte COND_DOCKED
 commander_fuel_tenths:     .byte 70      ; QQ14: 70 = 7.0 light years

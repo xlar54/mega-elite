@@ -149,6 +149,7 @@ main_entry:
         ;     page, then route through bay_init so animate_cobra opens on
         ;     the full-screen docked Commander Status page. launch (called
         ;     via F1) rebuilds the cockpit chrome for flight.
+        jsr galaxy_init_defaults
         jsr setup_cockpit_chrome
         jsr bay_init
         jsr animate_cobra
@@ -279,6 +280,7 @@ act_table:
         .include "render.asm"
         .include "ships.asm"
         .include "commander.asm"
+        .include "galaxy.asm"
         .include "cockpit.asm"
         .include "flight_loop.asm"
         .include "tactics.asm"

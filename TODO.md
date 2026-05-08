@@ -94,14 +94,16 @@ Suggested order:
 
 3. [~] **Status page (key 8)** -- Jameson/Lave full-screen page shipped,
    matching the original Commander layout. It now reads commander name,
-   system names, condition, fuel, legal status, rating, and equipment
-   ownership from `commander.asm`; cash still uses a display cache until
+   generated system names, condition, fuel, legal status, rating, and
+   equipment ownership from state; cash still uses a display cache until
    market/save-load code brings in the full credit formatter.
 
-4. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk
-   so chart code can plot ~256 stars per galaxy, with government / economy
-   / tech level / population / productivity / radius per system. Lave is
-   `seed[16]` in galaxy 0.
+4. [~] **Galaxy seed + system table** -- first slice landed in `galaxy.asm`:
+   upstream galaxy-0 seed, `TT54`/`TT20` twisting, `cpl`-style name generation,
+   and `TT24`-style economy/government/tech/population/productivity/radius for
+   a selected system. Lave is system index `7` in galaxy 0. Still TODO:
+   chart iteration over all 256 systems, cursor-nearest lookup (`TT111`),
+   generated descriptions/species, and hyperspace target selection.
 
 5. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`,
    `>`, joystick), `O` recalls cursor, `D` shows distance to cursor,
@@ -161,8 +163,8 @@ changes. Manual references in parentheses.
       Rating (HARMLESS .. ELITE), and Equipment list draw from live state.
       Cash is still a display string next to `commander_cash_tenths` until
       buy/sell/save-load work needs the full formatter.
-- [ ] Present System / Hyperspace System should be backed by generated
-      galaxy seeds rather than the default Lave strings.
+- [x] Present System / Hyperspace System names are generated from galaxy seed
+      state (`galaxy.asm`) instead of fixed Lave strings.
 - [ ] Equipment list -- expand past Front Pulse Laser as equipment ownership
       bits are added.
 - [ ] Combat condition while flying must update the status header.
