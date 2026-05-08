@@ -1692,9 +1692,10 @@ draw_compass:
         jsr draw_ellipse
 
         ; --- Dot offset from cobra A's camera-frame high bytes ---
-        ; Clamp |cam_x_hi| to (R-2)*2 = 16 so dot/2 stays in -8..+8; that
-        ; keeps the 2-pixel dot fully inside a radius-10 ring with a 1px
-        ; margin around it.
+        ; First clamp each axis into a small signed-screen offset, then clamp
+        ; the combined vector to the circular ring. The old per-axis-only
+        ; clamp let diagonal targets land at (+/-8,+/-8), which puts the
+        ; 2x2 dot outside a radius-10 compass.
         lda cb_a_cam_x_hi
         cmp #17
         bcc _dco_x_clamp_done
@@ -1702,6 +1703,37 @@ draw_compass:
 _dco_x_clamp_done:
         lsr
         sta dco_dx
+
+        lda cb_a_cam_y_hi
+        cmp #17
+        bcc _dco_y_clamp_done
+        lda #16
+_dco_y_clamp_done:
+        lsr
+        sta dco_dy
+
+_dco_circle_clamp:
+        ldx dco_dx
+        lda dco_sq_plus1,x
+        ldx dco_dy
+        clc
+        adc dco_sq_plus1,x              ; (dx+1)^2 + (dy+1)^2
+        cmp #82                         ; keep <= 81, a 1px margin inside ring
+        bcc _dco_offsets_ok
+        lda dco_dx
+        cmp dco_dy
+        bcc _dco_dec_y
+        lda dco_dx
+        beq _dco_offsets_ok             ; defensive; should not happen
+        dec dco_dx
+        bra _dco_circle_clamp
+_dco_dec_y:
+        lda dco_dy
+        beq _dco_offsets_ok
+        dec dco_dy
+        bra _dco_circle_clamp
+
+_dco_offsets_ok:
         bit cb_a_cam_x_sgn
         bmi _dco_x_neg
         clc
@@ -1717,13 +1749,6 @@ _dco_x_neg:
         sta dco_dot_x
 
 _dco_y:
-        lda cb_a_cam_y_hi
-        cmp #17
-        bcc _dco_y_clamp_done
-        lda #16
-_dco_y_clamp_done:
-        lsr
-        sta dco_dy
         ; cam_y positive (target above us) -> dot above compass centre,
         ; which is a smaller screen y. cam_y negative -> dot below centre.
         bit cb_a_cam_y_sgn
@@ -1798,6 +1823,8 @@ dco_dot_y:     .byte 0
 ; over the spot where the new dot is about to land.
 dco_prev_dot_x: .byte COMPASS_CX
 dco_prev_dot_y: .byte COMPASS_CY
+dco_sq_plus1:
+        .byte 1, 4, 9, 16, 25, 36, 49, 64, 81
 
 scanner_side_slice_pts:
         ; Full perspective side slices, mirrored. Each side is a straight
