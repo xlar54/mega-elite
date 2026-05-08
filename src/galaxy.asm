@@ -20,7 +20,11 @@ GAL_NAME_ZP = $FA                         ; 2-byte zero-page pointer, shared wit
 
 galaxy_init_defaults:
         jsr galaxy_generate_current_system
-        jmp galaxy_generate_hyperspace_system
+        lda current_system_x
+        sta chart_cursor_x
+        lda current_system_y
+        sta chart_cursor_y
+        jmp galaxy_select_hyperspace_nearest_cursor
 
 ;---------------------------------------------------------------------------------------
 ; galaxy_generate_current_system / galaxy_generate_hyperspace_system
@@ -29,6 +33,7 @@ galaxy_init_defaults:
 galaxy_generate_current_system:
         lda current_system_index
         jsr galaxy_select_system_by_index
+        jsr galaxy_copy_selected_seed_to_current
 
         lda gal_selected_x
         sta current_system_x
@@ -61,6 +66,7 @@ galaxy_generate_current_system:
 galaxy_generate_hyperspace_system:
         lda hyperspace_system_index
         jsr galaxy_select_system_by_index
+        jsr galaxy_copy_selected_seed_to_hyperspace
 
         lda gal_selected_x
         sta hyperspace_system_x
@@ -91,6 +97,68 @@ galaxy_generate_hyperspace_system:
         jmp galaxy_build_selected_name
 
 ;---------------------------------------------------------------------------------------
+; galaxy_select_hyperspace_nearest_cursor
+; TT111-shaped selection step. Given chart_cursor_x/y (QQ9/QQ10 equivalent),
+; find the nearest generated system, copy it into the hyperspace/selected state,
+; regenerate the name/data, and compute current->selected distance in QQ8-style
+; units (distance * 4).
+;---------------------------------------------------------------------------------------
+galaxy_select_hyperspace_nearest_cursor:
+        jsr galaxy_find_nearest_to_cursor
+
+        lda gal_nearest_index
+        sta hyperspace_system_index
+        jsr galaxy_copy_selected_seed_to_hyperspace
+
+        lda gal_selected_x
+        sta hyperspace_system_x
+        lda gal_selected_y
+        sta hyperspace_system_y
+
+        lda gal_selected_economy
+        sta hyperspace_economy
+        lda gal_selected_government
+        sta hyperspace_government
+        lda gal_selected_tech_level
+        sta hyperspace_tech_level
+        lda gal_selected_population
+        sta hyperspace_population
+        lda gal_selected_productivity_lo
+        sta hyperspace_productivity_lo
+        lda gal_selected_productivity_hi
+        sta hyperspace_productivity_hi
+        lda gal_selected_radius_lo
+        sta hyperspace_radius_lo
+        lda gal_selected_radius_hi
+        sta hyperspace_radius_hi
+
+        jsr galaxy_compute_hyperspace_distance
+
+        lda #<hyperspace_system_name
+        sta GAL_NAME_ZP
+        lda #>hyperspace_system_name
+        sta GAL_NAME_ZP+1
+        jmp galaxy_build_selected_name
+
+galaxy_copy_selected_seed_to_current:
+        ldx #5
+_gcstc_loop:
+        lda gal_selected_seed,x
+        sta current_system_seed,x
+        dex
+        bpl _gcstc_loop
+        rts
+
+galaxy_copy_selected_seed_to_hyperspace:
+        ldx #5
+_gcsth_loop:
+        lda gal_selected_seed,x
+        sta hyperspace_system_seed,x
+        dex
+        bpl _gcsth_loop
+        rts
+
+;---------------------------------------------------------------------------------------
 ; galaxy_select_system_by_index
 ; Input : A = system index in the current galaxy (0..255)
 ; Output: gal_selected_seed = seed for that system; gal_selected_* fields updated.
@@ -107,6 +175,71 @@ _gss_loop:
         bne _gss_loop
 
 _gss_fields:
+        jmp galaxy_compute_selected_fields
+
+;---------------------------------------------------------------------------------------
+; galaxy_find_nearest_to_cursor
+; Port of the search half of upstream TT111. It scans all 256 generated systems
+; and keeps the candidate with the smallest rough metric:
+;   |system_x - cursor_x| / 2 + |system_y - cursor_y| / 2
+; Output: gal_selected_seed/fields = nearest system, gal_nearest_index = index.
+;---------------------------------------------------------------------------------------
+galaxy_find_nearest_to_cursor:
+        jsr galaxy_copy_seed0_to_selected
+
+        lda #$7F
+        sta gal_nearest_metric
+        lda #0
+        sta gal_scan_index
+
+_gfn_loop:
+        lda gal_selected_seed+3          ; x = s1_hi
+        sec
+        sbc chart_cursor_x
+        bcs _gfn_x_abs
+        eor #$FF
+        adc #1
+_gfn_x_abs:
+        lsr a
+        sta gal_dx_half
+
+        lda gal_selected_seed+1          ; y = s0_hi
+        sec
+        sbc chart_cursor_y
+        bcs _gfn_y_abs
+        eor #$FF
+        adc #1
+_gfn_y_abs:
+        lsr a
+        clc
+        adc gal_dx_half
+
+        cmp gal_nearest_metric
+        bcs _gfn_next
+
+        sta gal_nearest_metric
+        lda gal_scan_index
+        sta gal_nearest_index
+
+        ldx #5
+_gfn_copy_best:
+        lda gal_selected_seed,x
+        sta gal_nearest_seed,x
+        dex
+        bpl _gfn_copy_best
+
+_gfn_next:
+        jsr galaxy_twist4_selected
+        inc gal_scan_index
+        bne _gfn_loop
+
+        ldx #5
+_gfn_restore_best:
+        lda gal_nearest_seed,x
+        sta gal_selected_seed,x
+        dex
+        bpl _gfn_restore_best
+
         jmp galaxy_compute_selected_fields
 
 galaxy_copy_seed0_to_selected:
@@ -242,6 +375,57 @@ _gcf_tech:
         rts
 
 ;---------------------------------------------------------------------------------------
+; galaxy_compute_hyperspace_distance
+; Upstream TT111 distance tail: sqrt(dx^2 + (dy/2)^2) * 4, stored like QQ8.
+;---------------------------------------------------------------------------------------
+galaxy_compute_hyperspace_distance:
+        lda gal_selected_x
+        sec
+        sbc current_system_x
+        bcs _gchd_x_abs
+        eor #$FF
+        adc #1
+_gchd_x_abs:
+        jsr elite_squa2                  ; (A em_P) = dx^2
+        sta gal_dist_hi
+        lda em_P
+        sta gal_dist_lo
+
+        lda gal_selected_y
+        sec
+        sbc current_system_y
+        bcs _gchd_y_abs
+        eor #$FF
+        adc #1
+_gchd_y_abs:
+        lsr a
+        jsr elite_squa2                  ; (A em_P) = (dy/2)^2
+
+        pha
+        lda em_P
+        clc
+        adc gal_dist_lo
+        sta em_Q
+
+        pla
+        adc gal_dist_hi
+        bcc +
+        lda #$FF
++
+        sta em_R
+        jsr elite_ll5                    ; em_Q = sqrt(em_R em_Q)
+
+        lda em_Q                         ; QQ8 = distance * 4
+        asl a
+        ldx #0
+        stx hyperspace_distance_hi
+        rol hyperspace_distance_hi
+        asl a
+        rol hyperspace_distance_hi
+        sta hyperspace_distance_lo
+        rts
+
+;---------------------------------------------------------------------------------------
 ; galaxy_build_selected_name
 ; cpl-style name generation. GAL_NAME_ZP points at a SYSTEM_NAME_BYTES buffer.
 ;---------------------------------------------------------------------------------------
@@ -350,9 +534,16 @@ gal_name_pairs:
 
 gal_selected_seed:            .fill 6, 0
 gal_name_seed:                .fill 6, 0
+gal_nearest_seed:             .fill 6, 0
 gal_index_counter:            .byte 0
+gal_scan_index:               .byte 0
+gal_nearest_index:            .byte 0
+gal_nearest_metric:           .byte 0
+gal_dx_half:                  .byte 0
 gal_name_count:               .byte 0
 gal_name_pos:                 .byte 0
+gal_dist_lo:                  .byte 0
+gal_dist_hi:                  .byte 0
 
 gal_selected_x:               .byte 0
 gal_selected_y:               .byte 0

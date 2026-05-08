@@ -29,11 +29,18 @@ commander_name:            .text "JAMESON", $00
 current_system_name:       .fill SYSTEM_NAME_BYTES, 0
 hyperspace_system_name:    .fill SYSTEM_NAME_BYTES, 0
 
+current_system_seed:       .fill 6, 0
+hyperspace_system_seed:    .fill 6, 0
+
 ; Lave's starting coordinates from upstream's QQ0/QQ1 defaults.
 current_system_x:          .byte 20
 current_system_y:          .byte 173
 hyperspace_system_x:       .byte 20
 hyperspace_system_y:       .byte 173
+chart_cursor_x:            .byte 20
+chart_cursor_y:            .byte 173
+hyperspace_distance_lo:    .byte 0
+hyperspace_distance_hi:    .byte 0
 current_galaxy:            .byte 0
 current_system_index:      .byte 7       ; Lave in galaxy 0
 hyperspace_system_index:   .byte 7

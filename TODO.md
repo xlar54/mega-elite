@@ -101,9 +101,11 @@ Suggested order:
 4. [~] **Galaxy seed + system table** -- first slice landed in `galaxy.asm`:
    upstream galaxy-0 seed, `TT54`/`TT20` twisting, `cpl`-style name generation,
    and `TT24`-style economy/government/tech/population/productivity/radius for
-   a selected system. Lave is system index `7` in galaxy 0. Still TODO:
-   chart iteration over all 256 systems, cursor-nearest lookup (`TT111`),
-   generated descriptions/species, and hyperspace target selection.
+   a selected system. `TT111`-style cursor-nearest lookup now backs the
+   hyperspace/selected target and computes QQ8-style current-to-target
+   distance. Lave is system index `7` in galaxy 0. Still TODO: chart plotting
+   over all 256 systems, cursor movement, generated descriptions/species, and
+   hyperspace jump execution.
 
 5. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`,
    `>`, joystick), `O` recalls cursor, `D` shows distance to cursor,
