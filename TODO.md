@@ -8,10 +8,10 @@ Last updated: 2026-05-08
 
 ## Current Baseline
 
-- [x] Native MEGA65 build boots title attract -> docked status placeholder
-      ("Status" header + "Press F1 to launch") -> F1 launches into flight.
-      Boot flow: `main_entry -> setup_cockpit_chrome -> bay_init ->
-      animate_cobra`. RUN/STOP from flight still drops to BASIC for now.
+- [x] Native MEGA65 build boots title attract -> full-screen docked
+      Commander Status screen -> F1 launches into cockpit flight. Boot flow:
+      `main_entry -> setup_cockpit_chrome -> bay_init -> animate_cobra`.
+      RUN/STOP from flight still drops to BASIC for now.
 - [x] Title Cobra renders and tumbles smoothly.
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
@@ -91,10 +91,10 @@ Suggested order:
    `engine_update` all skip when docked. Cockpit chrome, dashboard
    bars, and scanner background still draw every frame.
 
-3. [~] **Status page (key 8)** -- placeholder shipped (header + launch
-   hint). Full content still TODO: system / hyperspace target / condition
-   / fuel / cash / legal status / rating / equipment list. See checklist
-   below.
+3. [~] **Status page (key 8)** -- first-pass static Jameson/Lave full-screen
+   page shipped, matching the original Commander layout.
+   Dynamic commander name / system names / cash / fuel / legal status /
+   equipment ownership still TODO. See checklist below.
 
 4. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk
    so chart code can plot ~256 stars per galaxy, with government / economy
@@ -150,11 +150,13 @@ changes. Manual references in parentheses.
 
 ### Status (key 8) -- p.8
 
-- [ ] Header: `COMMANDER <name>` (default JAMESON).
+- [x] Static first-pass screen: `COMMANDER JAMESON`, Lave/Lave, Docked,
+      7.0 LY, 100.0 CR, Clean, Harmless, Front Pulse Laser.
+- [ ] Back fields with commander/game-state variables instead of static text.
 - [ ] Present System, Hyperspace System, Condition (DOCKED / GREEN /
-      YELLOW / RED).
+      YELLOW / RED) from live state.
 - [ ] Fuel (Light Years), Cash (CR), Legal Status (CLEAN / OFFENDER /
-      FUGITIVE), Rating (HARMLESS .. ELITE).
+      FUGITIVE), Rating (HARMLESS .. ELITE) from live state.
 - [ ] Equipment list -- only items the commander owns.
 - [ ] Combat condition while flying must update the status header.
 

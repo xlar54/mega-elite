@@ -675,13 +675,11 @@ _ac_render_ship_done:
 
 _ac_render_docked:
         ; Docked: no flight bubble, no stars, no ships, no crosshair.
-        ; Just clear the viewport and let the screen-RAM placeholder text
-        ; (drawn by bay_init when we entered the docked half) show through.
-        jsr cockpit_select_back_buffer
-.if COBRA_DEBUG_NO_VIEW_CLEAR = 0
-        lda #$00
-        jsr clear_bitmap_viewport
-.endif
+        ; Docked screens are static full-screen pages drawn on entry (or
+        ; explicit key dispatch), so this path deliberately does not repaint
+        ; cockpit chrome or flip the flight viewport buffers.
+        jsr audio_update_frame
+        jmp _ac_loop
 
 _ac_render_chrome:
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
@@ -783,6 +781,8 @@ dispatch_buffered_key:
         beq _dbk_view_left
         cmp #$F7                        ; F7 = right
         beq _dbk_view_right
+        cmp #'8'                        ; Status mode while docked
+        beq _dbk_status
 
         and #$5F                        ; case-fold for letters
         cmp #$53                        ; 'S'
@@ -807,6 +807,13 @@ _dbk_f1_launch:
         ; Docked: F1 = launch. launch sets qq12=0, populates the bubble,
         ; writes the "Front View" label, and drops us into front view.
         jmp launch                      ; tail call
+
+_dbk_status:
+        bit qq12
+        bpl _dbk_done                   ; key 8 is docked-only for now
+        lda #VIEW_STATUS
+        sta qq11
+        jmp draw_status_screen          ; tail call
 
 _dbk_view_right:
         lda #1
@@ -835,10 +842,8 @@ _dbk_view_left:
 ; set qq11 directly because our dispatcher (when it lands) will read qq11
 ; rather than re-injecting a key.
 ;
-; Not yet wired into main_entry -- the docked screens don't exist yet, so
-; calling this would land the player on a blank viewport. Once the status
-; placeholder ships, main_entry calls bay_init between the title and the
-; main loop. See TODO.md "Path To A Minimum Playable Elite" steps 1..3.
+; main_entry calls bay_init between the title and the main loop, so the
+; commander lands on the Status Mode screen before launching.
 ;---------------------------------------------------------------------------------------
 bay_init:
         lda #$FF
@@ -846,43 +851,63 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
 
-        ; Replace whatever was at row-1 col-15 (e.g. "Front View" from a
-        ; previous flight) with the docked header. The screen-RAM character
-        ; layer persists across viewport bitmap clears, so this only needs
-        ; writing on the docked-entry transition.
-        lda #<docked_header_text
-        sta str_ptr
-        lda #>docked_header_text
-        sta str_ptr+1
-        lda #1
-        sta str_row
-        lda #15
-        sta str_col
-        lda #$0d                        ; light green, matches Front View
-        sta str_color
-        jsr draw_petscii_string
+        jmp draw_status_screen
 
-        ; In-viewport launch hint. Centred on row 7 inside the cockpit
-        ; viewport (which itself spans roughly rows 2..13). Disappears on
-        ; F1 launch because the flight render path clears the viewport
-        ; bitmap... but the screen-RAM characters persist, so we explicitly
-        ; clear them in launch (see below).
-        lda #<docked_hint_text
-        sta str_ptr
-        lda #>docked_hint_text
-        sta str_ptr+1
-        lda #7
-        sta str_row
-        lda #11
-        sta str_col
-        lda #$0d
-        sta str_color
-        jsr draw_petscii_string
+
+;---------------------------------------------------------------------------------------
+; draw_status_screen - first-pass Status Mode screen, laid out after the
+; original Commander page. Values are the default Jameson/Lave startup state
+; until the galaxy seed / commander-save work lands.
+;---------------------------------------------------------------------------------------
+STATUS_LEFT      = 18
+STATUS_RIGHT     = 301
+STATUS_TOP       = 11                  ; extra title padding; PETSCII rows are 8px
+STATUS_BOTTOM    = 188
+STATUS_HEADER_Y  = 33
+
+draw_status_screen:
+        lda #0
+        sta cb_visible_page
+        sta cb_draw_page
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+        jsr init_bitmap                 ; erase cockpit/status text cells
+        lda #0
+        jsr clear_bitmap
+
+        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_TOP, DASH_FRAME_COL
+        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_HEADER_Y, DASH_FRAME_COL
+        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_BOTTOM, DASH_FRAME_COL
+        DD_VLINE STATUS_LEFT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
+        DD_VLINE STATUS_RIGHT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
+
+        DRAWSTR status_title_text,      2, 12, $01
+        DRAWSTR status_present_label,   5,  4, $01
+        DRAWSTR status_lave_value,      5, 27, $01
+        DRAWSTR status_hyper_label,     6,  4, $01
+        DRAWSTR status_lave_value,      6, 27, $01
+        DRAWSTR status_condition_label, 7,  4, $01
+        DRAWSTR status_docked_value,    7, 27, $01
+        DRAWSTR status_fuel_text,       8,  4, $01
+        DRAWSTR status_cash_text,       9,  4, $01
+        DRAWSTR status_legal_text,     10,  4, $01
+        DRAWSTR status_rating_text,    11,  4, $01
+        DRAWSTR status_equipment_text, 13,  4, $01
+        DRAWSTR status_front_laser,    14, 11, $01
         rts
 
-
-docked_header_text:  .text "Status    ", $00       ; 10 chars to overwrite "Front View"
-docked_hint_text:    .text "Press F1 to launch", $00
+status_title_text:      .text "COMMANDER JAMESON", $00
+status_present_label:   .text "Present System", $00
+status_hyper_label:     .text "Hyperspace System", $00
+status_condition_label: .text "Condition", $00
+status_lave_value:      .text ":Lave", $00
+status_docked_value:    .text ":Docked", $00
+status_fuel_text:       .text "Fuel:7.0 Light Years", $00
+status_cash_text:       .text "Cash:     100.0 Cr", $00
+status_legal_text:      .text "Legal Status: Clean", $00
+status_rating_text:     .text "Rating: Harmless", $00
+status_equipment_text:  .text "EQUIPMENT:", $00
+status_front_laser:     .text "Front Pulse Laser", $00
 
 ; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
 ; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
@@ -950,24 +975,12 @@ launch:
         lda #VIEW_SPACE
         sta qq11
 
-        ; Replace docked header + hint with the flight header. set_view_label
-        ; overwrites the row-1 cells with the new label (cells stay as text
-        ; codes, which is fine -- the label is supposed to be visible).
+        ; Docked screens are full-screen static pages, not cockpit overlays.
+        ; Rebuild the cockpit bitmap/screen map when launching so the status
+        ; page border and text cannot leak into flight.
+        jsr setup_cockpit_chrome
         lda #0                          ; front view
         jsr set_view_label
-
-        ; Restore the row-7 hint cells back to their bitmap-pointing screen
-        ; codes. Writing spaces here would leave a black character-cell hole
-        ; that obscures the bitmap underneath; restore_bitmap_cells puts the
-        ; cells back to "show this position's bitmap tile" so stars and
-        ; ships render through cleanly.
-        lda #7
-        sta rbc_row
-        lda #11
-        sta rbc_col
-        lda #18                         ; "Press F1 to launch" was 18 chars
-        sta rbc_count
-        jsr restore_bitmap_cells
 
         ; Park controls + per-frame tick counters at zero.
         lda #0
