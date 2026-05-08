@@ -201,7 +201,61 @@ PITCH_RATE_DEADZONE  = 128
 ; from 0 to SPEED_MAX=40 takes about 3.2 sec while holding A.
 SPEED_TICK_DIV  = 4
 
+;---------------------------------------------------------------------------------------
+; QQ11 / QQ12: upstream Elite's "current view" + "docked flag". Together they
+; replace any per-state-machine dispatch.
+;
+; QQ12 = $FF when docked, $00 when in flight. Bit 7 is what upstream tests --
+; `bit qq12; bmi <docked>` -- so any nonzero high-bit value means docked.
+;
+; QQ11 selects which screen the main loop is currently presenting. Upstream
+; values (elite-source.asm:886), reused verbatim so future ports of TT102 /
+; STATUS / TT22 / TT23 / EQSHP / TT219 / TT208 / etc. drop in by name:
+;
+;   0   Space view (in flight; combine with cb_current_view 0..3 for which
+;       view direction)
+;   1   Data on System screen
+;   2   Buy Cargo screen
+;   3   Witch-space mis-jump arrival
+;   4   Sell Cargo screen
+;   6   Death screen
+;   8   Status Mode / Inventory
+;   13  Title (rotating-ship attract)
+;   16  Market Price screen
+;   32  Equip Ship screen
+;   64  Long-range (galactic) chart
+;   128 Short-range (local) chart
+;   255 Launch transition (just-pressed-f1, before flight begins)
+VIEW_SPACE        = 0
+VIEW_DATA         = 1
+VIEW_BUY          = 2
+VIEW_WITCHSPACE   = 3
+VIEW_SELL         = 4
+VIEW_DEATH        = 6
+VIEW_STATUS       = 8
+VIEW_TITLE        = 13
+VIEW_MARKET       = 16
+VIEW_EQUIP        = 32
+VIEW_GAL_CHART    = 64
+VIEW_LOCAL_CHART  = 128
+VIEW_LAUNCH       = 255
+
 animate_cobra:
+        ; TEMPORARY init of qq12/qq11. Force in-flight + space view because
+        ; the docked screens don't exist yet, so booting through bay_init
+        ; would land on a blank viewport.
+        ;
+        ; MUST MOVE before bay_init is wired into main_entry. If main_entry
+        ; ever does `jsr bay_init; jsr animate_cobra`, this prologue will
+        ; clobber bay_init's qq12=$FF and we'll silently never stay docked.
+        ; The right home is in launch (or wherever per-bubble setup goes
+        ; once the dispatcher carve-out lands); animate_cobra should become
+        ; a pure main loop that doesn't touch game-flow flags.
+        lda #0
+        sta qq12
+        lda #VIEW_SPACE
+        sta qq11
+
         ; Park the ship in a level orientation at the mid-distance, speed 0,
         ; rotation rates 0.
         lda #0
@@ -811,6 +865,49 @@ _ac_done:
 
 
 ;---------------------------------------------------------------------------------------
+; bay_init - upstream Elite's BAY (elite-source.asm:31579). Called when the
+; player has just docked (or after death / save / sell-all error / first
+; entry to the docked half). Sets the docked flag and routes the next main-
+; loop iteration to the Status Mode screen, which is the docked default.
+;
+; Upstream "fakes a key press" of f8 (Status) by jumping into FRCE; we just
+; set qq11 directly because our dispatcher (when it lands) will read qq11
+; rather than re-injecting a key.
+;
+; Not yet wired into main_entry -- the docked screens don't exist yet, so
+; calling this would land the player on a blank viewport. Once the status
+; placeholder ships, main_entry calls bay_init between the title and the
+; main loop. See TODO.md "Path To A Minimum Playable Elite" steps 1..3.
+;---------------------------------------------------------------------------------------
+bay_init:
+        lda #$FF
+        sta qq12
+        lda #VIEW_STATUS
+        sta qq11
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; launch - upstream Elite's TT110 (elite-source.asm:21768). Called when the
+; player presses f1 from the docked half. Clears the docked flag, switches
+; to the front view of the in-flight cockpit, and (eventually) seeds a new
+; bubble of encounters.
+;
+; For now, the per-bubble setup (FRIN clear, demo-ship spawn, drain key
+; buffer) still lives in animate_cobra's prologue. When the dispatcher
+; lands, that block moves here and animate_cobra becomes a pure main loop
+; that calls launch on first entry.
+;---------------------------------------------------------------------------------------
+launch:
+        lda #0
+        sta qq12
+        sta cb_current_view             ; front view
+        lda #VIEW_SPACE
+        sta qq11
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; load_commander_screen - attract loop. Caller has already drawn the cockpit
 ; chrome + ELITE banner + "Load New Commander (Y/N)?" prompt. This routine
 ; centres a tumbling Cobra in the viewport and waits for Y. Returns when Y
@@ -1065,6 +1162,13 @@ _lcs_done:
 ac_key:              .byte 0
 ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
 lcs_tick:            .byte 0           ; title-loop frame counter for staggered TIDY
+
+; Upstream Elite's docked flag and current-view byte. See VIEW_* constants
+; near animate_cobra. Game-flow transitions are JSRs to bay_init / launch /
+; etc. that flip these; the dispatcher (when it lands) reads qq12 to gate
+; flight controls vs. docked-screen keys.
+qq12:                .byte 0           ; $FF = docked, $00 = in flight
+qq11:                .byte 0           ; current view (VIEW_*)
 cb_roll_rate:        .byte 0
 ; cb_pitch_rate is 16-bit signed (cb_pitch_rate = low byte, cb_pitch_rate_hi =
 ; high/sign-extension byte). Wider than 8-bit so the ramp can keep climbing
