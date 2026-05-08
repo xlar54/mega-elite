@@ -649,9 +649,134 @@ _mdt_have_digits:
 draw_inventory_screen:
         jsr draw_docked_frame
         DRAWSTR inventory_title, 2, 14, $01
-        DRAWSTR inv_fuel,        5,  3, $01
-        DRAWSTR inv_cash,        6,  3, $01
+        DRAWSTR inv_fuel_label,  5,  3, $01
+        jsr draw_inventory_fuel
+        DRAWSTR inv_cash_label,  6,  3, $01
+        jsr draw_inventory_cash
+        jsr draw_inventory_cargo
         rts
+
+draw_inventory_fuel:
+        lda commander_fuel_tenths
+        ldx #0
+_dif_tens_loop:
+        cmp #10
+        bcc _dif_have_digits
+        sec
+        sbc #10
+        inx
+        jmp _dif_tens_loop
+_dif_have_digits:
+        sta inventory_fuel_remainder
+        txa
+        clc
+        adc #'0'
+        ldx #5
+        ldy #8
+        ldz #$01
+        jsr draw_petscii
+
+        lda #'.'
+        ldx #5
+        ldy #9
+        ldz #$01
+        jsr draw_petscii
+
+        lda inventory_fuel_remainder
+        clc
+        adc #'0'
+        ldx #5
+        ldy #10
+        ldz #$01
+        jsr draw_petscii
+
+        DRAWSTR status_light_years_suffix, 5, 11, $01
+        rts
+
+draw_inventory_cash:
+        lda commander_cash_tenths
+        sta market_tenths_lo
+        lda commander_cash_tenths+1
+        sta market_tenths_hi
+        lda #6
+        sta market_price_row
+        lda #13
+        sta market_price_col
+        jsr market_draw_tenths
+
+        lda #<data_cr_suffix
+        sta str_ptr
+        lda #>data_cr_suffix
+        sta str_ptr+1
+        lda #6
+        sta str_row
+        lda data_u16_col
+        clc
+        adc #1
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+draw_inventory_cargo:
+        lda #0
+        sta inventory_cargo_index
+        lda #8
+        sta inventory_cargo_row
+_dic_loop:
+        ldx inventory_cargo_index
+        lda commander_cargo,x
+        beq _dic_next
+        jsr draw_inventory_cargo_row
+        inc inventory_cargo_row
+        lda inventory_cargo_row
+        cmp #23
+        bcs _dic_done
+_dic_next:
+        inc inventory_cargo_index
+        lda inventory_cargo_index
+        cmp #MARKET_ITEM_COUNT
+        bcc _dic_loop
+_dic_done:
+        rts
+
+draw_inventory_cargo_row:
+        ldx inventory_cargo_index
+        lda market_name_lo,x
+        sta str_ptr
+        lda market_name_hi,x
+        sta str_ptr+1
+        lda inventory_cargo_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        ldx inventory_cargo_index
+        lda commander_cargo,x
+        sta data_u16_value_lo
+        lda #0
+        sta data_u16_value_hi
+        lda inventory_cargo_row
+        sta data_u16_row
+        lda #25
+        sta data_u16_col
+        jsr data_draw_u16_decimal
+
+        ldx inventory_cargo_index
+        txa
+        asl a
+        asl a
+        tax
+        lda market_table+1,x
+        sta market_factor_unit
+        lda inventory_cargo_row
+        sta market_unit_row
+        lda data_u16_col
+        sta market_unit_col
+        jmp market_draw_unit_at_col
 
 ;---------------------------------------------------------------------------------------
 ; Key 1: Buy Cargo
@@ -709,6 +834,7 @@ data_productivity_label: .text "Gross Productivity: ", $00
 data_radius_label:       .text "Average Radius: ", $00
 data_billion_suffix:     .text "Billion", $00
 data_m_cr_suffix:        .text " M CR", $00
+data_cr_suffix:          .text " Cr", $00
 data_km_suffix:          .text " km", $00
 data_species_human:      .text "(Human Colonials)", $00
 data_species_alien:      .text "(Alien Species)", $00
@@ -801,8 +927,8 @@ market_table:
         .byte 53,   15, 192, %00000111  ; Alien Items
 
 inventory_title:     .text "INVENTORY", $00
-inv_fuel:            .text "Fuel:7.0 Light Years", $00
-inv_cash:            .text "Cash:     100.0 Cr", $00
+inv_fuel_label:      .text "Fuel:", $00
+inv_cash_label:      .text "Cash:", $00
 
 buy_row_food:        .text "Food          t     3.6     16t", $00
 buy_prompt_food:     .text "Quantity Of Food/t ?", $00
@@ -857,3 +983,6 @@ market_integer_lo:   .byte 0
 market_integer_hi:   .byte 0
 market_price_row:    .byte 0
 market_price_col:    .byte 0
+inventory_fuel_remainder:.byte 0
+inventory_cargo_index:.byte 0
+inventory_cargo_row: .byte 0

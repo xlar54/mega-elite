@@ -217,9 +217,11 @@ changes. Manual references in parentheses.
 ### Inventory (key 9) -- p.40
 
 - [x] First-pass page with Fuel and Cash.
-- [ ] Fuel and cash generated through shared formatter/state routines.
-- [ ] Current cargo with quantities.
-- [ ] Show only non-zero rows.
+- [x] Fuel and cash draw from `commander_fuel_tenths` /
+      `commander_cash_tenths`.
+- [x] Commander cargo array and default 20t capacity are in state; Inventory
+      lists non-zero cargo rows with quantities and units.
+- [x] Show only non-zero rows.
 
 ### Buy Mode (key 1) -- p.41
 

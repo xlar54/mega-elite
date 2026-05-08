@@ -23,6 +23,7 @@ RATING_HARMLESS    = 0
 EQUIP_FRONT_PULSE  = %00000001
 
 SYSTEM_NAME_BYTES = 12
+COMMANDER_CARGO_SLOTS = 17
 
 commander_name:            .text "JAMESON", $00
 
@@ -65,7 +66,9 @@ hyperspace_radius_hi:      .byte 0
 
 commander_condition:       .byte COND_DOCKED
 commander_fuel_tenths:     .byte 70      ; QQ14: 70 = 7.0 light years
-commander_cash_tenths:     .word 1000    ; 100.0 Cr; full formatter lands with market
+commander_cash_tenths:     .word 1000    ; 100.0 Cr; stored as credits * 10
+commander_cargo_capacity:   .byte 20      ; Cobra Mk III default hold capacity in tonnes
+commander_cargo:            .fill COMMANDER_CARGO_SLOTS, 0
 commander_legal_status:    .byte LEGAL_CLEAN
 commander_rating:          .byte RATING_HARMLESS
 commander_equipment_flags: .byte EQUIP_FRONT_PULSE
