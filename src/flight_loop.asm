@@ -241,83 +241,15 @@ VIEW_LOCAL_CHART  = 128
 VIEW_LAUNCH       = 255
 
 animate_cobra:
-        ; TEMPORARY init of qq12/qq11. Force in-flight + space view because
-        ; the docked screens don't exist yet, so booting through bay_init
-        ; would land on a blank viewport.
-        ;
-        ; MUST MOVE before bay_init is wired into main_entry. If main_entry
-        ; ever does `jsr bay_init; jsr animate_cobra`, this prologue will
-        ; clobber bay_init's qq12=$FF and we'll silently never stay docked.
-        ; The right home is in launch (or wherever per-bubble setup goes
-        ; once the dispatcher carve-out lands); animate_cobra should become
-        ; a pure main loop that doesn't touch game-flow flags.
-        lda #0
-        sta qq12
-        lda #VIEW_SPACE
-        sta qq11
-
-        ; Park the ship in a level orientation at the mid-distance, speed 0,
-        ; rotation rates 0.
-        lda #0
-        sta player_speed
-        sta cb_roll_rate
-        sta cb_pitch_rate
-        sta cb_pitch_rate_hi
-        sta ac_speed_tick
-        sta ac_kbd_row7
-        sta ac_kbd_row2
-        sta ac_kbd_row5
-        sta cb_visible_page
-        sta ac_roll_tick
-        sta ac_pitch_tick
-        sta cb_fire_cd
-        sta cb_fire_flash
-        sta cb_death_flash
-
-        lda #COBRA_HP_MAX
-        sta cb_hp
-        lda #COBRA_COLOR
-        sta cb_color
-
-        lda #`CHAR_DATA_ALT
-        sta bitmap_draw_bank
-
-        ; Reset the supported active-slot range, then spawn the current demo
-        ; encounter through the shared lifecycle path. FRIN[N] = 0 terminates
-        ; the active list for the per-frame walkers.
-        ldx #0
-        jsr despawn_ship
-        ldx #1
-        jsr despawn_ship
-        lda #0
-        sta FRIN+2                      ; null terminator
-
-        ldx #0
-        lda #SHIP_TYPE_COBRA
-        jsr spawn_ship                  ; cobra A
-        ldx #1
-        lda #SHIP_TYPE_SIDEWINDER
-        jsr spawn_ship                  ; sidewinder B
-
-        ; Demo setup only: pull B in from the normal edge-of-radar spawn
-        ; distance so there is something visible immediately after launch.
-        ; Later encounter spawning should choose entry points from system
-        ; context instead of doing this manual nudge.
-        lda #<COBRA_B_INIT_Z
-        sta cb_b_zdist
-        lda #>COBRA_B_INIT_Z
-        sta cb_b_zdist+1
-
-        ; Always start in the front view (F1) regardless of where the
-        ; previous run left things.
-        lda #0
-        sta cb_current_view
-
-        ; Drain any stale keys queued from the previous screens.
-        lda #0
-        sta $D610
-        sta $D610
-        sta $D610
+        ; TEMPORARY: launch immediately so first-entry behaviour matches
+        ; the pre-docked-flow boot (title -> straight into flight). This
+        ; call goes away in the next cut: main_entry will route through
+        ; bay_init -> animate_cobra, and the docked F1 handler in
+        ; dispatch_buffered_key will be the only thing that calls launch.
+        ; If you remove this jsr launch without wiring bay_init / F1
+        ; launch at the same time, animate_cobra will enter with no
+        ; populated flight bubble.
+        jsr launch
 
 _ac_loop:
         jsr wait_vblank                 ; frame-lock to ~50 Hz
@@ -850,21 +782,99 @@ bay_init:
 
 ;---------------------------------------------------------------------------------------
 ; launch - upstream Elite's TT110 (elite-source.asm:21768). Called when the
-; player presses f1 from the docked half. Clears the docked flag, switches
-; to the front view of the in-flight cockpit, and (eventually) seeds a new
-; bubble of encounters.
+; player presses F1 from the docked half (or, temporarily, from
+; animate_cobra's first iteration before main_entry routes through
+; bay_init). Drops every flight-relevant variable into a fresh state and
+; populates the demo encounter bubble.
 ;
-; For now, the per-bubble setup (FRIN clear, demo-ship spawn, drain key
-; buffer) still lives in animate_cobra's prologue. When the dispatcher
-; lands, that block moves here and animate_cobra becomes a pure main loop
-; that calls launch on first entry.
+; Sets:
+;   qq12 = 0          (in flight)
+;   qq11 = VIEW_SPACE (cockpit / 3D scene)
+;   cb_current_view = 0 (front)
+;
+; Resets:
+;   player_speed, cb_roll_rate, cb_pitch_rate, *_tick counters,
+;   cb_fire_cd / cb_fire_flash / cb_death_flash, ac_kbd_row{2,5,7}.
+;   cb_hp = COBRA_HP_MAX, cb_color = COBRA_COLOR.
+;   bitmap_draw_bank = CHAR_DATA_ALT (back-page).
+;   cb_visible_page = 0.
+;
+; Spawns:
+;   Slot 0 = cobra (chase target), slot 1 = sidewinder (wingman).
+;   FRIN+2 = 0 terminator. Slot 1 nudged in from COBRA_Z_MAX to
+;   COBRA_B_INIT_Z so it's visible at launch (demo-only; real bubble
+;   spawning later will pick entry points from system context).
+;
+; Drains the MEGA65 ASCII queue at $D610 three times to discard any
+; stale keys queued by the title or save/load screens.
 ;---------------------------------------------------------------------------------------
 launch:
         lda #0
-        sta qq12
-        sta cb_current_view             ; front view
+        sta qq12                        ; in flight
         lda #VIEW_SPACE
         sta qq11
+
+        ; Park controls + per-frame tick counters at zero.
+        lda #0
+        sta player_speed
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta ac_speed_tick
+        sta ac_kbd_row7
+        sta ac_kbd_row2
+        sta ac_kbd_row5
+        sta cb_visible_page
+        sta ac_roll_tick
+        sta ac_pitch_tick
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta cb_death_flash
+
+        lda #COBRA_HP_MAX
+        sta cb_hp
+        lda #COBRA_COLOR
+        sta cb_color
+
+        lda #`CHAR_DATA_ALT
+        sta bitmap_draw_bank
+
+        ; Reset the supported active-slot range, then spawn the current
+        ; demo encounter through the shared lifecycle path. FRIN[N] = 0
+        ; terminates the active list for the per-frame walkers.
+        ldx #0
+        jsr despawn_ship
+        ldx #1
+        jsr despawn_ship
+        lda #0
+        sta FRIN+2                      ; null terminator
+
+        ldx #0
+        lda #SHIP_TYPE_COBRA
+        jsr spawn_ship                  ; cobra A
+        ldx #1
+        lda #SHIP_TYPE_SIDEWINDER
+        jsr spawn_ship                  ; sidewinder B
+
+        ; Demo setup only: pull B in from the normal edge-of-radar spawn
+        ; distance so there is something visible immediately after launch.
+        ; Later encounter spawning should choose entry points from system
+        ; context instead of doing this manual nudge.
+        lda #<COBRA_B_INIT_Z
+        sta cb_b_zdist
+        lda #>COBRA_B_INIT_Z
+        sta cb_b_zdist+1
+
+        ; Always start in the front view (F1) regardless of where the
+        ; previous run left things.
+        lda #0
+        sta cb_current_view
+
+        ; Drain any stale keys queued from the previous screens.
+        lda #0
+        sta $D610
+        sta $D610
+        sta $D610
         rts
 
 
