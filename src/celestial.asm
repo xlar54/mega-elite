@@ -14,7 +14,7 @@ PLANET_INIT_Y       = 300
 PLANET_INIT_Z       = 6400
 PLANET_WORLD_RADIUS = 512
 PLANET_MIN_RADIUS   = 3
-PLANET_MAX_RADIUS   = 40
+PLANET_MAX_RADIUS   = 128
 PLANET_COLOR        = $0d
 
 
@@ -50,7 +50,24 @@ planet_init:
 
 ;---------------------------------------------------------------------------------------
 ; planet_update - mutate the planet's camera-frame position by the player's
-; current roll/pitch/throttle, mirroring MVEIT's position-only steps.
+; current roll/pitch/throttle.
+;
+; This mirrors upstream Elite's planet/sun path in MVEIT (MV40 -> MV45),
+; rather than the ship path:
+;
+;   K2 = y - alpha * x
+;   z  = z + beta  * K2
+;   y  = K2 - beta * z
+;   x  = x + alpha * y
+;   z  = z - player_speed
+;
+; rotate_pos_pair_inplace implements:
+;   a = a - b * theta
+;   b = b + a_new * theta
+;
+; so MV40 maps to:
+;   rotate (y, x) by +alpha
+;   rotate (z, y) by -beta
 ;
 ; Uses:
 ;   mveit_alpha_mag/sgn, mveit_beta_mag/sgn  (prepared by mveit_advance)
@@ -61,36 +78,39 @@ planet_update:
         bne _pu_active
         rts
 _pu_active:
-        ; Player roll rotates camera-frame (x,y).
+        ; MV40 roll: K2 = y - alpha*x; x = x + alpha*K2.
+        ; That is rotate_pos_pair_inplace(a=y, b=x, theta=alpha).
         lda mveit_alpha_mag
         beq _pu_skip_alpha
         sta rot_theta_mag
         lda mveit_alpha_sgn
         sta rot_theta_sgn
-        lda #<planet_x_lo
-        sta pos_a_ptr
-        lda #>planet_x_lo
-        sta pos_a_ptr+1
         lda #<planet_y_lo
-        sta pos_b_ptr
+        sta pos_a_ptr
         lda #>planet_y_lo
+        sta pos_a_ptr+1
+        lda #<planet_x_lo
+        sta pos_b_ptr
+        lda #>planet_x_lo
         sta pos_b_ptr+1
         jsr rotate_pos_pair_inplace
 _pu_skip_alpha:
 
-        ; Player pitch rotates camera-frame (y,z).
+        ; MV40 pitch: z = z + beta*y; y = y - beta*z_new.
+        ; That is rotate_pos_pair_inplace(a=z, b=y, theta=-beta).
         lda mveit_beta_mag
         beq _pu_skip_beta
         sta rot_theta_mag
         lda mveit_beta_sgn
+        eor #$80
         sta rot_theta_sgn
-        lda #<planet_y_lo
-        sta pos_a_ptr
-        lda #>planet_y_lo
-        sta pos_a_ptr+1
         lda #<planet_z_lo
-        sta pos_b_ptr
+        sta pos_a_ptr
         lda #>planet_z_lo
+        sta pos_a_ptr+1
+        lda #<planet_y_lo
+        sta pos_b_ptr
+        lda #>planet_y_lo
         sta pos_b_ptr+1
         jsr rotate_pos_pair_inplace
 _pu_skip_beta:
@@ -113,19 +133,6 @@ _pu_skip_beta:
         sta planet_z_hi
         lda ca_out_sgn
         sta planet_z_sgn
-
-        ; Demo lifecycle: once the planet has passed through/behind us,
-        ; reseed it far ahead. Real system bodies will later be spawned from
-        ; system context rather than this simple loop.
-        bmi _pu_reset
-        lda planet_z_hi
-        bne _pu_done
-        lda planet_z_lo
-        cmp #COBRA_NEAR_Z
-        bcs _pu_done
-_pu_reset:
-        jmp planet_init
-_pu_done:
         rts
 
 
