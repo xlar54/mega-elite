@@ -11,6 +11,7 @@ DOCK_RIGHT     = 301
 DOCK_TOP       = 11
 DOCK_BOTTOM    = 188
 DOCK_HEADER_Y  = 31
+MARKET_ITEM_COUNT = 17
 
 draw_docked_frame:
         lda #0
@@ -380,30 +381,267 @@ _ddup_skip:
 ; Key 7: Market Prices
 ;---------------------------------------------------------------------------------------
 draw_market_screen:
+        jsr market_generate_cache
         jsr draw_docked_frame
         DRAWSTR market_title_prefix, 2, 7, $01
         DRAWSTR current_system_name, 2, 7, $01
         DRAWSTR market_title_suffix, 2, 12, $01
         DRAWSTR market_header_1,     4, 3, $01
         DRAWSTR market_header_2,     5, 3, $01
-        DRAWSTR market_row_food,     7, 3, $01
-        DRAWSTR market_row_textiles, 8, 3, $01
-        DRAWSTR market_row_radio,    9, 3, $01
-        DRAWSTR market_row_slaves,  10, 3, $01
-        DRAWSTR market_row_liquor,  11, 3, $01
-        DRAWSTR market_row_lux,     12, 3, $01
-        DRAWSTR market_row_narc,    13, 3, $01
-        DRAWSTR market_row_comp,    14, 3, $01
-        DRAWSTR market_row_mach,    15, 3, $01
-        DRAWSTR market_row_alloys,  16, 3, $01
-        DRAWSTR market_row_fire,    17, 3, $01
-        DRAWSTR market_row_furs,    18, 3, $01
-        DRAWSTR market_row_mineral, 19, 3, $01
-        DRAWSTR market_row_gold,    20, 3, $01
-        DRAWSTR market_row_plat,    21, 3, $01
-        DRAWSTR market_row_gems,    22, 3, $01
-        DRAWSTR market_row_alien,   23, 3, $01
+
+        lda #0
+        sta market_draw_index
+        lda #7
+        sta market_draw_row
+_dms_loop:
+        jsr market_draw_one_row
+        inc market_draw_index
+        inc market_draw_row
+        lda market_draw_index
+        cmp #MARKET_ITEM_COUNT
+        bcc _dms_loop
         rts
+
+market_generate_cache:
+        lda current_system_index
+        cmp market_cached_system
+        bne _mgc_regen
+        rts
+
+_mgc_regen:
+        sta market_cached_system
+
+        lda current_system_seed+1
+        eor current_system_seed+3
+        eor current_system_seed+5
+        sta market_random
+
+        lda #0
+        sta market_gen_index
+        sta market_gen_offset
+
+_mgc_loop:
+        ldx market_gen_offset
+        lda market_table+1,x
+        sta market_factor_unit
+        and #$1f
+        sta em_Q
+        lda current_economy
+        sta em_P
+        jsr elite_multu
+        lda em_P
+        sta market_econ_factor
+
+        ldx market_gen_offset
+        lda market_random
+        and market_table+3,x
+        sta market_rand_masked
+        clc
+        adc market_table,x
+        sta market_base_plus_rand
+
+        lda market_factor_unit
+        bmi _mgc_price_negative
+        lda market_base_plus_rand
+        clc
+        adc market_econ_factor
+        jmp _mgc_store_price
+_mgc_price_negative:
+        lda market_base_plus_rand
+        sec
+        sbc market_econ_factor
+
+_mgc_store_price:
+        sta market_price_raw
+        lda #0
+        sta market_price_hi_tmp
+        lda market_price_raw
+        asl a
+        rol market_price_hi_tmp
+        asl a
+        rol market_price_hi_tmp
+        ldy market_gen_index
+        sta market_price_lo,y
+        lda market_price_hi_tmp
+        sta market_price_hi,y
+
+        ldx market_gen_offset
+        lda market_rand_masked
+        clc
+        adc market_table+2,x
+        sta market_avail_raw
+
+        lda market_factor_unit
+        bmi _mgc_avail_negative
+        lda market_avail_raw
+        sec
+        sbc market_econ_factor
+        jmp _mgc_clip_avail
+_mgc_avail_negative:
+        lda market_avail_raw
+        clc
+        adc market_econ_factor
+
+_mgc_clip_avail:
+        bpl +
+        lda #0
++
+        and #$3f
+        ldy market_gen_index
+        sta market_availability,y
+
+        inc market_gen_index
+        lda market_gen_offset
+        clc
+        adc #4
+        sta market_gen_offset
+        cmp #(MARKET_ITEM_COUNT * 4)
+        bcc _mgc_loop
+        rts
+
+market_draw_one_row:
+        ldx market_draw_index
+        lda market_name_lo,x
+        sta str_ptr
+        lda market_name_hi,x
+        sta str_ptr+1
+        lda market_draw_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        ldx market_draw_index
+        txa
+        asl a
+        asl a
+        tax
+        lda market_table+1,x
+        sta market_factor_unit
+
+        lda market_draw_row
+        sta market_unit_row
+        lda #16
+        sta market_unit_col
+        jsr market_draw_unit_at_col
+
+        ldx market_draw_index
+        lda market_price_lo,x
+        sta market_tenths_lo
+        lda market_price_hi,x
+        sta market_tenths_hi
+        lda market_draw_row
+        sta market_price_row
+        lda #18
+        sta market_price_col
+        jsr market_draw_tenths
+
+        ldx market_draw_index
+        lda market_availability,x
+        bne _mdor_quantity
+        lda #'-'
+        ldx market_draw_row
+        ldy #27
+        ldz #$01
+        jmp draw_petscii
+
+_mdor_quantity:
+        sta data_u16_value_lo
+        lda #0
+        sta data_u16_value_hi
+        lda market_draw_row
+        sta data_u16_row
+        lda #26
+        sta data_u16_col
+        jsr data_draw_u16_decimal
+
+        lda market_draw_row
+        sta market_unit_row
+        lda data_u16_col
+        sta market_unit_col
+        jmp market_draw_unit_at_col
+
+market_draw_unit_at_col:
+        lda market_factor_unit
+        and #$60
+        beq _mduc_tonnes
+        cmp #$20
+        beq _mduc_kilos
+
+        lda #'g'
+        ldx market_unit_row
+        ldy market_unit_col
+        ldz #$01
+        jmp draw_petscii
+
+_mduc_kilos:
+        lda #'k'
+        ldx market_unit_row
+        ldy market_unit_col
+        ldz #$01
+        jsr draw_petscii
+        lda #'g'
+        ldx market_unit_row
+        ldy market_unit_col
+        iny
+        ldz #$01
+        jmp draw_petscii
+
+_mduc_tonnes:
+        lda #'t'
+        ldx market_unit_row
+        ldy market_unit_col
+        ldz #$01
+        jmp draw_petscii
+
+market_draw_tenths:
+        lda #0
+        sta market_integer_lo
+        sta market_integer_hi
+
+_mdt_div_loop:
+        lda market_tenths_lo
+        sec
+        sbc #10
+        sta market_tenths_tmp_lo
+        lda market_tenths_hi
+        sbc #0
+        bcc _mdt_have_digits
+        sta market_tenths_hi
+        lda market_tenths_tmp_lo
+        sta market_tenths_lo
+        inc market_integer_lo
+        bne _mdt_div_loop
+        inc market_integer_hi
+        jmp _mdt_div_loop
+
+_mdt_have_digits:
+        lda market_integer_lo
+        sta data_u16_value_lo
+        lda market_integer_hi
+        sta data_u16_value_hi
+        lda market_price_row
+        sta data_u16_row
+        lda market_price_col
+        sta data_u16_col
+        jsr data_draw_u16_decimal
+
+        lda #'.'
+        ldx market_price_row
+        ldy data_u16_col
+        ldz #$01
+        jsr draw_petscii
+        inc data_u16_col
+
+        lda market_tenths_lo
+        clc
+        adc #'0'
+        ldx market_price_row
+        ldy data_u16_col
+        ldz #$01
+        jmp draw_petscii
 
 ;---------------------------------------------------------------------------------------
 ; Key 9: Inventory
@@ -509,23 +747,58 @@ market_title_prefix: .text "Lave", $00
 market_title_suffix: .text " MARKET PRICES", $00
 market_header_1:     .text "PRODUCT      UNIT  UNIT   QUANTITY", $00
 market_header_2:     .text "                  PRICE  FOR SALE", $00
-market_row_food:     .text "Food          t     3.6     16t", $00
-market_row_textiles: .text "Textiles      t     6.0     15t", $00
-market_row_radio:    .text "Radioactives  t    20.0     17t", $00
-market_row_slaves:   .text "Slaves        t     6.0      -", $00
-market_row_liquor:   .text "Liquor/Wines  t    23.2      3t", $00
-market_row_lux:      .text "Luxuries      t    94.4     28t", $00
-market_row_narc:     .text "Narcotics     t    49.6     14t", $00
-market_row_comp:     .text "Computers     t    89.6      -", $00
-market_row_mach:     .text "Machinery     t    58.8      -", $00
-market_row_alloys:   .text "Alloys        t    33.2     10t", $00
-market_row_fire:     .text "Firearms      t    75.6      -", $00
-market_row_furs:     .text "Furs          t    52.4     17t", $00
-market_row_mineral:  .text "Minerals      t    10.8     58t", $00
-market_row_gold:     .text "Gold         kg    36.8      7kg", $00
-market_row_plat:     .text "Platinum     kg    64.4      9kg", $00
-market_row_gems:     .text "Gem-Stones    g    16.0      8g", $00
-market_row_alien:    .text "Alien Items   t    51.2      -", $00
+
+market_name_lo: .byte <market_name_food, <market_name_textiles, <market_name_radio
+                .byte <market_name_slaves, <market_name_liquor, <market_name_lux
+                .byte <market_name_narc, <market_name_comp, <market_name_mach
+                .byte <market_name_alloys, <market_name_fire, <market_name_furs
+                .byte <market_name_mineral, <market_name_gold, <market_name_plat
+                .byte <market_name_gems, <market_name_alien
+market_name_hi: .byte >market_name_food, >market_name_textiles, >market_name_radio
+                .byte >market_name_slaves, >market_name_liquor, >market_name_lux
+                .byte >market_name_narc, >market_name_comp, >market_name_mach
+                .byte >market_name_alloys, >market_name_fire, >market_name_furs
+                .byte >market_name_mineral, >market_name_gold, >market_name_plat
+                .byte >market_name_gems, >market_name_alien
+
+market_name_food:     .text "Food", $00
+market_name_textiles: .text "Textiles", $00
+market_name_radio:    .text "Radioactives", $00
+market_name_slaves:   .text "Slaves", $00
+market_name_liquor:   .text "Liquor/Wines", $00
+market_name_lux:      .text "Luxuries", $00
+market_name_narc:     .text "Narcotics", $00
+market_name_comp:     .text "Computers", $00
+market_name_mach:     .text "Machinery", $00
+market_name_alloys:   .text "Alloys", $00
+market_name_fire:     .text "Firearms", $00
+market_name_furs:     .text "Furs", $00
+market_name_mineral:  .text "Minerals", $00
+market_name_gold:     .text "Gold", $00
+market_name_plat:     .text "Platinum", $00
+market_name_gems:     .text "Gem-Stones", $00
+market_name_alien:    .text "Alien Items", $00
+
+; QQ23-shaped market table: base price, signed factor/unit, base quantity, mask.
+; Unit bits match upstream: %00=t, %01=kg, %10=g; bit 7 signs the factor.
+market_table:
+        .byte 19,  130,   6, %00000001  ; Food
+        .byte 20,  129,  10, %00000011  ; Textiles
+        .byte 65,  131,   2, %00000111  ; Radioactives
+        .byte 40,  133, 226, %00011111  ; Slaves
+        .byte 83,  133, 251, %00001111  ; Liquor/Wines
+        .byte 196,   8,  54, %00000011  ; Luxuries
+        .byte 235,  29,   8, %01111000  ; Narcotics
+        .byte 154,  14,  56, %00000011  ; Computers
+        .byte 117,   6,  40, %00000111  ; Machinery
+        .byte 78,    1,  17, %00011111  ; Alloys
+        .byte 124,  13,  29, %00000111  ; Firearms
+        .byte 176, 137, 220, %00111111  ; Furs
+        .byte 32,  129,  53, %00000011  ; Minerals
+        .byte 97,  161,  66, %00000111  ; Gold
+        .byte 171, 162,  55, %00011111  ; Platinum
+        .byte 45,  193, 250, %00001111  ; Gem-Stones
+        .byte 53,   15, 192, %00000111  ; Alien Items
 
 inventory_title:     .text "INVENTORY", $00
 inv_fuel:            .text "Fuel:7.0 Light Years", $00
@@ -558,3 +831,29 @@ data_u16_started:    .byte 0
 data_u16_last_place: .byte 0
 data_u16_digit:      .byte 0
 data_pop_remainder:  .byte 0
+
+market_cached_system:.byte $ff
+market_random:       .byte 0
+market_price_lo:     .fill MARKET_ITEM_COUNT, 0
+market_price_hi:     .fill MARKET_ITEM_COUNT, 0
+market_availability: .fill MARKET_ITEM_COUNT, 0
+market_gen_index:    .byte 0
+market_gen_offset:   .byte 0
+market_draw_index:   .byte 0
+market_draw_row:     .byte 0
+market_factor_unit:  .byte 0
+market_econ_factor:  .byte 0
+market_rand_masked:  .byte 0
+market_base_plus_rand:.byte 0
+market_price_raw:    .byte 0
+market_price_hi_tmp: .byte 0
+market_avail_raw:    .byte 0
+market_unit_row:     .byte 0
+market_unit_col:     .byte 0
+market_tenths_lo:    .byte 0
+market_tenths_hi:    .byte 0
+market_tenths_tmp_lo:.byte 0
+market_integer_lo:   .byte 0
+market_integer_hi:   .byte 0
+market_price_row:    .byte 0
+market_price_col:    .byte 0

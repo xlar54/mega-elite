@@ -208,9 +208,10 @@ changes. Manual references in parentheses.
 ### Market Prices (key 7) -- p.39
 
 - [x] First-pass Lave market page with all 17 rows in the manual order.
-- [ ] Table values generated from system economy/government seed and cached
-      on screen entry.
-- [ ] Prices guaranteed while on the screen (cache when entering).
+- [x] Table values generated from the upstream `QQ23` commodity table and
+      current-system economy using a cached station-visit random byte.
+- [x] Prices and quantities are cached per current system, so redraws of key
+      `7` do not reshuffle the station market.
 - [ ] Highlight illegal items (Slaves, Narcotics, Firearms).
 
 ### Inventory (key 9) -- p.40
