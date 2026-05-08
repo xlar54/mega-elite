@@ -161,7 +161,17 @@ SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop
 ; on-screen because the renderer clips off-viewport edges anyway.
 COBRA_Z_MIN     = 250                   ; close-pass distance: ship fills viewport
 COBRA_Z_MAX     = 5000                  ; spawn far enough to start as a tiny dot
-SHIP_REAR_RESPAWN_HI = $40              ; matches scanner range cutoff (|z_hi| >= 64)
+
+; Scanner range tuning. The C64 scanner rejects ships when any high-byte
+; magnitude has bit 6/7 set (|axis_hi| >= $40). SCANNER_RANGE_SHIFT = 0
+; preserves that original range; 1 doubles scanner range by compressing the
+; displayed x/y/z by one bit and rejecting at |axis_hi| >= $80. Keep this at
+; 0 or 1; larger values would exceed the 8-bit high-byte scanner input.
+SCANNER_RANGE_SHIFT = 1
+SCANNER_RANGE_CUTOFF_HI = $40 << SCANNER_RANGE_SHIFT
+SCANNER_RANGE_REJECT_MASK = $ff - (SCANNER_RANGE_CUTOFF_HI - 1)
+SHIP_REAR_RESPAWN_HI = SCANNER_RANGE_CUTOFF_HI
+
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
 COBRA_VP_RIGHT_HI = 1                   ; x < 320 = (hi=1 AND lo<64) OR hi=0

@@ -1837,11 +1837,15 @@ dd_idx: .byte 0
 ;   stick_h = -signed_y_hi / 2               (above player -> stick goes up)
 ;   dot_y   = clamp(base_y + stick_h, SCAN_TOP, SCAN_BOTTOM)
 ;
-; A ship is rejected from the scanner if any of |x_hi|, |y_hi|, |z_hi| >= 64
-; (matches Elite's bit-6/7-set test). To keep the dashboard from accumulating
-; stale dots, we remember each ship's last drawn position and erase it before
-; drawing this frame's. After undraws, the crosshair is re-stroked because
-; undrawing might have nicked it where last frame's stick crossed.
+; SCANNER_RANGE_SHIFT (declared with the flight tunables) controls range:
+; 0 = original Elite range (reject at |axis_hi| >= $40), 1 = double range.
+; With the doubled range, plotting at exactly half scale bunches nearby ships
+; too tightly around scanner centre, so x/y/z have separate display scaling:
+; lateral contacts spread wider, and front/back distance uses more of the
+; oval's vertical radius. To keep the dashboard from accumulating stale dots,
+; we remember each ship's last drawn position and erase it before drawing this
+; frame's. After undraws, the crosshair is re-stroked because undrawing might
+; have nicked it where last frame's stick crossed.
 ;
 ; The scanner draws on CHAR_DATA bank (the dashboard is shared between both
 ; double-buffer pages -- see cockpit_retarget_view, which only flips rows
@@ -1852,6 +1856,8 @@ SCAN_X_CENTER   = 160
 SCAN_Y_CENTER   = 170
 SCAN_TOP        = 148
 SCAN_BOTTOM     = 192
+SCAN_X_RADIUS   = 62
+SCAN_Z_RADIUS   = 21
 SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
 
 
@@ -1936,9 +1942,14 @@ _su_uo_done:
 
 ;---------------------------------------------------------------------------------------
 ; _su_redraw_one - recompute slot X's radar dot from this frame's
-; cb_*_cam_* snapshot, draw the stick, and update the scan cache. Uses the
-; signed-z scanner_compute_dot_pos so behind-camera ships position to the
-; lower half of the radar instead of vanishing.
+; cb_*_cam_* snapshot, draw the stick, and update the scan cache.
+;
+; The render snapshot is in the current view's camera frame. The scanner is
+; an all-around ship instrument, so changing F1/F3/F5/F7 views must not move
+; the radar markers. scanner_unrotate_view maps the current-view x/z axes back
+; to the front-view frame before scanner_compute_dot_pos consumes them.
+; Uses signed z so ships behind the player position to the lower half of the
+; radar instead of vanishing.
 ;---------------------------------------------------------------------------------------
 _su_redraw_one:
         stx su_slot
@@ -1968,6 +1979,7 @@ _su_redraw_one:
         lda (cur_self_ptr),y
         sta sc_z_sgn
 
+        jsr scanner_unrotate_view
         jsr scanner_compute_dot_pos
 
         ; Re-aim cur_self_ptr at the scan cache for the writeback.
@@ -2011,7 +2023,77 @@ su_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; scanner_compute_dot_pos - given a ship's high-byte camera-frame position
+; scanner_unrotate_view - convert sc_x/sc_z from the current camera view back
+; to the scanner's view-neutral front frame.
+;
+; switch_view mutates every live ship into the selected camera frame:
+;   right view step: (x, y, z) -> (-z, y, x)
+;
+; That is correct for rendering, but the scanner dish should not swing around
+; just because the pilot pressed F3/F5/F7. Undo the accumulated 90-degree view
+; transform on the high-byte/sign pair used by the radar. Y is unchanged.
+;
+; cb_current_view:
+;   0 front: no-op
+;   1 right: front x =  z, front z = -x
+;   2 rear:  front x = -x, front z = -z
+;   3 left:  front x = -z, front z =  x
+;---------------------------------------------------------------------------------------
+scanner_unrotate_view:
+        lda cb_current_view
+        beq _suv_done
+        cmp #1
+        beq _suv_right
+        cmp #2
+        beq _suv_rear
+
+        ; Left view: front x = -current z, front z = current x.
+        lda sc_x_hi
+        sta sc_tmp_hi
+        lda sc_x_sgn
+        sta sc_tmp_sgn
+        lda sc_z_hi
+        sta sc_x_hi
+        lda sc_z_sgn
+        eor #$80
+        sta sc_x_sgn
+        lda sc_tmp_hi
+        sta sc_z_hi
+        lda sc_tmp_sgn
+        sta sc_z_sgn
+        rts
+
+_suv_right:
+        ; Right view: front x = current z, front z = -current x.
+        lda sc_x_hi
+        sta sc_tmp_hi
+        lda sc_x_sgn
+        sta sc_tmp_sgn
+        lda sc_z_hi
+        sta sc_x_hi
+        lda sc_z_sgn
+        sta sc_x_sgn
+        lda sc_tmp_hi
+        sta sc_z_hi
+        lda sc_tmp_sgn
+        eor #$80
+        sta sc_z_sgn
+        rts
+
+_suv_rear:
+        ; Rear view: front x = -current x, front z = -current z.
+        lda sc_x_sgn
+        eor #$80
+        sta sc_x_sgn
+        lda sc_z_sgn
+        eor #$80
+        sta sc_z_sgn
+_suv_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_compute_dot_pos - given a ship's high-byte scanner-frame position
 ; (sc_x_hi/sgn, sc_y_hi/sgn, sc_z_hi/sgn), produce screen coordinates for
 ; the radar dot and stick base. Sets sc_visible = 1 if the ship fits in
 ; the scanner's range, else 0.
@@ -2024,37 +2106,41 @@ su_slot: .byte 0
 ; of wrapping around to behind.
 ;---------------------------------------------------------------------------------------
 scanner_compute_dot_pos:
-        ; Reject if any |hi| has bit 6 or 7 set (>= 64).
+        ; Reject if any |hi| is outside the configured scanner range.
         lda sc_x_hi
         ora sc_y_hi
         ora sc_z_hi
-        and #$C0
+        and #SCANNER_RANGE_REJECT_MASK
         beq _scdp_in_range
+_scdp_invisible:
         lda #0
         sta sc_visible
         rts
 _scdp_in_range:
 
-        ; x_dot = SCAN_X_CENTER +/- |x_hi|
+        ; x_dot = SCAN_X_CENTER +/- scaled(|x_hi|)
+        lda sc_x_hi
+        jsr scanner_scale_x_hi
+        sta cb_tmp
+        sta sc_x_plot
         bit sc_x_sgn
         bmi _scdp_x_neg
         clc
         lda #SCAN_X_CENTER
-        adc sc_x_hi
+        adc cb_tmp
         bra _scdp_x_set
 _scdp_x_neg:
         sec
         lda #SCAN_X_CENTER
-        sbc sc_x_hi
+        sbc cb_tmp
 _scdp_x_set:
         sta sc_dot_x
 
-        ; base_y = SCAN_Y_CENTER -/+ z_hi/4 depending on z_sgn.
+        ; base_y = SCAN_Y_CENTER -/+ scaled_z depending on z_sgn.
         ;   positive z (in front of camera) -> dot toward top of radar
         ;   negative z (behind camera)      -> dot toward bottom of radar
         lda sc_z_hi
-        lsr
-        lsr
+        jsr scanner_scale_z_hi
         sta cb_tmp
         bit sc_z_sgn
         bmi _scdp_z_behind
@@ -2069,10 +2155,11 @@ _scdp_z_behind:
 _scdp_z_set:
         sta sc_base_y
 
-        ; stick_h_mag = |y_hi|/2; sign is FLIPPED from sc_y_sgn (so positive
-        ; world y gives a negative stick that drives the dot upward on screen).
+        ; stick_h_mag = scaled(|y_hi|)/2; sign is FLIPPED from sc_y_sgn (so
+        ; positive world y gives a negative stick that drives the dot upward
+        ; on screen).
         lda sc_y_hi
-        lsr
+        jsr scanner_scale_y_hi
         sta cb_tmp                      ; |stick_h|
 
         bit sc_y_sgn
@@ -2100,20 +2187,138 @@ _scdp_check_max:
         lda #SCAN_BOTTOM
 _scdp_dot_set:
         sta sc_dot_y
+        jsr scanner_reject_dot_outside_oval
+        bcs _scdp_invisible
         lda #1
         sta sc_visible
         rts
 
 
 ;---------------------------------------------------------------------------------------
-; scanner_draw_stick - draw a vertical line from sc_base_y to sc_dot_y at
-; column sc_dot_x, plus a 2x2 "double-height" dot at the (sc_dot_x, sc_dot_y)
-; endpoint, all in sc_color. The dot extends up-right from the endpoint so
-; both extension pixels stay inside the scanner box.
+; scanner_scale_x_hi - display spread for scanner x. Original range uses the
+; upstream-style high byte directly; doubled range uses raw*2 plus a small
+; raw/4 boost, clamped to the scanner oval's horizontal radius, so side
+; contacts don't sit on top of the centre indicator without hugging the rim.
+;---------------------------------------------------------------------------------------
+scanner_scale_x_hi:
+        .if SCANNER_RANGE_SHIFT = 0
+            cmp #SCAN_X_RADIUS+1
+            bcc _ssx_done
+            lda #SCAN_X_RADIUS
+            rts
+        .endif
+
+        sta sc_scale_src
+        asl                             ; raw * 2
+        sta sc_scale_out
+        lda sc_scale_src
+        lsr
+        lsr                             ; raw / 4
+        clc
+        adc sc_scale_out                ; raw * 2.25
+        bcs _ssx_clamp
+        cmp #SCAN_X_RADIUS+1
+        bcc _ssx_done
+_ssx_clamp:
+        lda #SCAN_X_RADIUS
+_ssx_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_scale_z_hi - display spread for scanner front/back distance. Original
+; range uses z_hi/4 like upstream Elite. Doubled range uses the raw high byte,
+; clamped to the scanner oval's vertical radius, so distant visible ships move
+; away from the centre indicator instead of looking parked on top of the player.
+;---------------------------------------------------------------------------------------
+scanner_scale_z_hi:
+        .if SCANNER_RANGE_SHIFT = 0
+            lsr
+            lsr
+            rts
+        .endif
+
+        cmp #SCAN_Z_RADIUS+1
+        bcc _ssz_done
+        lda #SCAN_Z_RADIUS
+_ssz_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_scale_y_hi - display height for the scanner stick. Keep this less
+; aggressive than x/z so the contact sticks don't immediately clamp to the
+; top/bottom of the scanner.
+;---------------------------------------------------------------------------------------
+scanner_scale_y_hi:
+        lsr
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_reject_dot_outside_oval - final visible-dish test for the contact
+; marker. The range test above is a cube like upstream Elite, but our drawn
+; scanner is an oval. The 4x2 marker must fit inside that oval-ish display
+; area; otherwise a far corner contact gets drawn outside the instrument.
+;
+; Returns: C clear = marker fits, C set = hide contact.
+;---------------------------------------------------------------------------------------
+scanner_reject_dot_outside_oval:
+        ; sc_y_from_center = abs(sc_dot_y - SCAN_Y_CENTER)
+        lda sc_dot_y
+        cmp #SCAN_Y_CENTER
+        bcs _srdo_y_below
+        sec
+        lda #SCAN_Y_CENTER
+        sbc sc_dot_y
+        bra _srdo_y_done
+_srdo_y_below:
+        sec
+        sbc #SCAN_Y_CENTER
+_srdo_y_done:
+        sta sc_y_from_center
+
+        ; Approximate the oval side wall with a simple taper:
+        ; allowed_x = SCAN_X_RADIUS - 2*abs(y-centre).
+        asl
+        sta cb_tmp
+        sec
+        lda #SCAN_X_RADIUS
+        sbc cb_tmp
+        bcc _srdo_reject
+        sta sc_x_limit
+
+        ; The 4x2 marker extends right from sc_dot_x. On the right half,
+        ; include those extra 3 pixels in the away-from-centre check. On the
+        ; left half the extra width extends back toward centre, so sc_x_plot
+        ; already measures the outside edge.
+        lda sc_x_plot
+        bit sc_x_sgn
+        bmi _srdo_compare
+        clc
+        adc #3
+        bcs _srdo_reject
+_srdo_compare:
+        cmp sc_x_limit
+        beq _srdo_accept
+        bcc _srdo_accept
+_srdo_reject:
+        sec
+        rts
+_srdo_accept:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_draw_stick - draw a 2px-wide vertical line from sc_base_y to
+; sc_dot_y at column sc_dot_x, plus a 4x2 endpoint marker, all in sc_color.
+; The marker extends right/up from the endpoint so it stays inside the
+; scanner box.
 ; Pass sc_color = 0 to erase.
 ;---------------------------------------------------------------------------------------
 scanner_draw_stick:
-        ; --- vertical stick (line from base_y to dot_y) ---
+        ; --- vertical stick (2 columns from base_y to dot_y) ---
         lda sc_dot_x
         sta line_x0
         sta line_x1
@@ -2128,47 +2333,56 @@ scanner_draw_stick:
         sta line_col
         jsr draw_line
 
-        ; --- 2x2 dot extension (3 extra pixels around (sc_dot_x, sc_dot_y)) ---
-        ; Pixel: (sc_dot_x + 1, sc_dot_y)
         lda sc_dot_x
         clc
         adc #1
-        sta plot_x
+        sta line_x0
+        sta line_x1
         lda #0
-        sta plot_x+1
+        sta line_x0+1
+        sta line_x1+1
         lda sc_dot_y
-        sta plot_y
+        sta line_y0
+        lda sc_base_y
+        sta line_y1
         lda sc_color
-        sta plot_col
-        jsr plot_pixel
+        sta line_col
+        jsr draw_line
 
-        ; Pixel: (sc_dot_x, sc_dot_y - 1)
+        ; --- 4x2 endpoint marker, extending right/up from (sc_dot_x, sc_dot_y) ---
+        ; Bottom row: sc_dot_x .. sc_dot_x+3 at sc_dot_y.
         lda sc_dot_x
-        sta plot_x
-        lda #0
-        sta plot_x+1
-        lda sc_dot_y
-        sec
-        sbc #1
-        sta plot_y
-        lda sc_color
-        sta plot_col
-        jsr plot_pixel
-
-        ; Pixel: (sc_dot_x + 1, sc_dot_y - 1)
-        lda sc_dot_x
+        sta line_x0
         clc
-        adc #1
-        sta plot_x
+        adc #3
+        sta line_x1
         lda #0
-        sta plot_x+1
+        sta line_x0+1
+        sta line_x1+1
+        lda sc_dot_y
+        sta line_y0
+        sta line_y1
+        lda sc_color
+        sta line_col
+        jsr draw_line
+
+        ; Top row: sc_dot_x .. sc_dot_x+3 at sc_dot_y-1.
+        lda sc_dot_x
+        sta line_x0
+        clc
+        adc #3
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
         lda sc_dot_y
         sec
         sbc #1
-        sta plot_y
+        sta line_y0
+        sta line_y1
         lda sc_color
-        sta plot_col
-        jmp plot_pixel
+        sta line_col
+        jmp draw_line
 
 
 sc_x_hi:    .byte 0
@@ -2182,6 +2396,13 @@ sc_dot_y:   .byte 0
 sc_base_y:  .byte 0
 sc_visible: .byte 0
 sc_color:   .byte 0
+sc_tmp_hi:  .byte 0
+sc_tmp_sgn: .byte 0
+sc_scale_src: .byte 0
+sc_scale_out: .byte 0
+sc_x_plot:  .byte 0
+sc_y_from_center: .byte 0
+sc_x_limit: .byte 0
 
 
 

@@ -23,10 +23,17 @@ Last updated: 2026-05-08
       / `find_free_ship_slot` with `ship_type_*` defaults instead of hand-poking
       `FRIN+0/1`. `tactics_update`, `mveit_advance`, scanner, and renderer all
       walk FRIN.
+- [x] F1/F3/F5/F7 view switching rotates all active FRIN slots rather than only
+      the first two demo ships; ship positions and orientation blocks use the
+      same 90-degree axis transform.
 - [x] Starfield, cockpit chrome, scanner background, roll/dive-climb bars,
       crosshair, lasers, slot-aware laser hit selection, per-slot energy/HP
       damage, per-slot expanding-particle death flash, scanner-range respawn
       (ships pass through `z=0` to the rear half before respawning).
+- [x] Scanner markers are view-neutral: changing front/rear/left/right view
+      does not move radar contacts. Scanner range is tunable via
+      `SCANNER_RANGE_SHIFT`; plotting uses widened sticks/markers and an
+      oval-fit rejection so contacts do not draw outside the scanner dish.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
       RUN/STOP exit. Matrix scan in `_ac_loop`.
 - [x] Upstream-shape game flow: `qq12` (docked flag) + `qq11` (current view)
@@ -345,7 +352,8 @@ Thargon, Transporter, Viper, Worm.
 - [x] Forward velocity bar (FS).
 - [x] Roll bar.
 - [x] Dive/climb bar.
-- [x] 3D scanner (FS).
+- [x] 3D scanner (FS), with source-level range tuning via
+      `SCANNER_RANGE_SHIFT`.
 - [x] Compass circle.
 - [ ] Compass dot colour and S-letter logic.
 - [ ] Altitude meter (AL) -- flying too close to the planet is fatal.

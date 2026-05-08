@@ -375,8 +375,9 @@ cb_b_blueprint_ptr:  .word 0
 ;---------------------------------------------------------------------------------------
 ; Per-ship camera-space position (high byte + sign per axis), snapshotted
 ; right after each compute_target_camera_position call in _ac_render. The
-; radar reads these so dots rotate with the player's view, matching Elite's
-; SCAN which consumes camera-frame INWK rather than world-frame coordinates.
+; compass reads these directly. The scanner first maps them back out of the
+; selected F1/F3/F5/F7 camera view, so radar markers do not move just because
+; the pilot changes view.
 ;---------------------------------------------------------------------------------------
 cb_a_cam_x_hi:       .byte 0
 cb_a_cam_x_sgn:      .byte 0

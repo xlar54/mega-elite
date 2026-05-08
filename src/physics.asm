@@ -2348,61 +2348,74 @@ sv_steps:        .byte 0
 ; vectors rotate the same way. Y component is unchanged throughout.
 ;---------------------------------------------------------------------------------------
 rotate_all_ships_90cw_step:
-        ; --- Cobra A position ---
-        ;   tmp_x = wx; wx_lo = zdist_lo; wx_hi = zdist_hi; wx_sgn = z_sgn ^ $80
-        ;   zdist_lo = tmp_x_lo; zdist_hi = tmp_x_hi; z_sgn = tmp_x_sgn
-        ldx cb_a_wx_lo
-        ldy cb_a_wx_hi
-        lda cb_a_wx_sgn
+        ldx #0
+_sv_ship_loop:
+        lda FRIN,x
+        beq _sv_ship_done
+        stx sv_xsav
+
+        ; Stage this slot's position block through the shared LUT. The block
+        ; layout is wx at +0..2, wy at +3..5, zdist/z_sgn at +6..8.
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ; tmp_x = old wx
+        ldy #0
+        lda (cur_pos_ptr),y
+        sta sv_tmp_lo
+        iny
+        lda (cur_pos_ptr),y
+        sta sv_tmp_hi
+        iny
+        lda (cur_pos_ptr),y
         sta sv_tmp_sgn
 
-        lda cb_a_zdist
-        sta cb_a_wx_lo
-        lda cb_a_zdist+1
-        sta cb_a_wx_hi
-        lda cb_a_z_sgn
+        ; new wx = -old z
+        ldy #6
+        lda (cur_pos_ptr),y
+        ldy #0
+        sta (cur_pos_ptr),y
+        ldy #7
+        lda (cur_pos_ptr),y
+        ldy #1
+        sta (cur_pos_ptr),y
+        ldy #8
+        lda (cur_pos_ptr),y
         eor #$80
-        sta cb_a_wx_sgn
+        ldy #2
+        sta (cur_pos_ptr),y
 
-        stx cb_a_zdist
-        sty cb_a_zdist+1
+        ; new z = old wx
+        ldy #6
+        lda sv_tmp_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_tmp_hi
+        sta (cur_pos_ptr),y
+        iny
         lda sv_tmp_sgn
-        sta cb_a_z_sgn
+        sta (cur_pos_ptr),y
 
-        ; --- Cobra B position ---
-        ldx cb_b_wx_lo
-        ldy cb_b_wx_hi
-        lda cb_b_wx_sgn
-        sta sv_tmp_sgn
-
-        lda cb_b_zdist
-        sta cb_b_wx_lo
-        lda cb_b_zdist+1
-        sta cb_b_wx_hi
-        lda cb_b_z_sgn
-        eor #$80
-        sta cb_b_wx_sgn
-
-        stx cb_b_zdist
-        sty cb_b_zdist+1
-        lda sv_tmp_sgn
-        sta cb_b_z_sgn
-
-        ; --- Cobra A orientation ---
-        lda #<cb_a_nosev
+        ; Rotate this slot's orientation vectors through the same right-view
+        ; axis transform so face culling and projected edges stay coherent.
+        ldx sv_xsav
+        lda ship_orient_lo,x
         sta orient_vec_ptr
-        lda #>cb_a_nosev
+        lda ship_orient_hi,x
         sta orient_vec_ptr+1
         jsr rotate_orient_block_90cw_step
 
-        ; --- Cobra B orientation ---
-        lda #<cb_b_nosev
-        sta orient_vec_ptr
-        lda #>cb_b_nosev
-        sta orient_vec_ptr+1
-        jsr rotate_orient_block_90cw_step
+        ldx sv_xsav
+        inx
+        bra _sv_ship_loop
+_sv_ship_done:
         rts
 
+sv_xsav:         .byte 0
+sv_tmp_lo:       .byte 0
+sv_tmp_hi:       .byte 0
 sv_tmp_sgn:      .byte 0
 
 
@@ -2412,12 +2425,13 @@ sv_tmp_sgn:      .byte 0
 ;
 ; In 16-bit orient terms (per 6-byte vector with x_lo/hi, y_lo/hi, z_lo/hi
 ; at offsets 0/1, 2/3, 4/5):
-;   new x = old z          (swap (lo, hi) at offsets 0/1 with 4/5)
+;   new x = -old z         (swap (lo, hi) at offsets 0/1 with 4/5)
 ;   new y = old y          (unchanged)
-;   new z = -old x         (after swap, flip sign bit of new z_hi at offset 5)
+;   new z = old x
 ;
-; Equivalently: copy old z into new x, then negate the sign of new z (which
-; now holds old x). One swap + one EOR per vector.
+; Equivalently: swap x and z, then negate the sign of new x (which now holds
+; old z). This matches rotate_all_ships_90cw_step's position transform:
+; (x, y, z) -> (-z, y, x).
 ;---------------------------------------------------------------------------------------
 rotate_orient_block_90cw_step:
         jsr _rob_rotate_one_vector      ; nosev
@@ -2457,12 +2471,11 @@ _rob_rotate_one_vector:
         pha
         ldy #5
         lda (orient_vec_ptr),y
+        eor #$80                        ; new x_hi = -old z_hi
         ldy #1
         sta (orient_vec_ptr),y
         pla
         ldy #5
-        ; new z_hi = old x_hi with sign flipped (since new z = -old x).
-        eor #$80
         sta (orient_vec_ptr),y
         rts
 
