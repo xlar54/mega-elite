@@ -636,69 +636,6 @@ _ac_drain:
         jsr dispatch_buffered_key
         jmp _ac_render
 
-_ac_yaw_left:                           ; (now: roll left -- decrements roll rate)
-        lda cb_roll_rate
-        cmp #RATE_MIN
-        beq _ac_render
-        sec
-        sbc #1
-        sta cb_roll_rate
-        jmp _ac_render
-_ac_yaw_right:                          ; roll right
-        lda cb_roll_rate
-        cmp #RATE_MAX
-        beq _ac_render
-        clc
-        adc #1
-        sta cb_roll_rate
-        jmp _ac_render
-_ac_pitch_up:
-        ; rate -= INC (16-bit signed). First tap uses the same step as the rest
-        ; of the ramp so pitch starts as gradually as it stops.
-        sec
-        lda cb_pitch_rate
-        sbc #<PITCH_RATE_INC
-        sta cb_pitch_rate
-        lda cb_pitch_rate_hi
-        sbc #>PITCH_RATE_INC
-        sta cb_pitch_rate_hi
-        ; Clamp to MIN: if (rate - MIN) < 0, rate < MIN -> reset to MIN.
-        sec
-        lda cb_pitch_rate
-        sbc #<PITCH_RATE_MIN
-        lda cb_pitch_rate_hi
-        sbc #>PITCH_RATE_MIN
-        bpl _ac_pitch_up_done
-        lda #<PITCH_RATE_MIN
-        sta cb_pitch_rate
-        lda #>PITCH_RATE_MIN
-        sta cb_pitch_rate_hi
-_ac_pitch_up_done:
-        jmp _ac_render
-_ac_pitch_dn:
-        ; rate += INC (16-bit signed). First tap uses the same step as the rest
-        ; of the ramp so pitch starts as gradually as it stops.
-        clc
-        lda cb_pitch_rate
-        adc #<PITCH_RATE_INC
-        sta cb_pitch_rate
-        lda cb_pitch_rate_hi
-        adc #>PITCH_RATE_INC
-        sta cb_pitch_rate_hi
-        ; Clamp to MAX: if (MAX - rate) < 0, rate > MAX -> reset to MAX.
-        sec
-        lda #<PITCH_RATE_MAX
-        sbc cb_pitch_rate
-        lda #>PITCH_RATE_MAX
-        sbc cb_pitch_rate_hi
-        bpl _ac_pitch_dn_done
-        lda #<PITCH_RATE_MAX
-        sta cb_pitch_rate
-        lda #>PITCH_RATE_MAX
-        sta cb_pitch_rate_hi
-_ac_pitch_dn_done:
-        jmp _ac_render
-
 _ac_render:
         ; Pitch deadzone: if |cb_pitch_rate| < PITCH_RATE_DEADZONE, snap to 0.
         ; Stops the cobra drifting from a tiny residual rate that the stars'
