@@ -848,6 +848,8 @@ _dbk_view_left:
 bay_init:
         lda #$FF
         sta qq12
+        lda #COND_DOCKED
+        sta commander_condition
         lda #VIEW_STATUS
         sta qq11
 
@@ -855,9 +857,10 @@ bay_init:
 
 
 ;---------------------------------------------------------------------------------------
-; draw_status_screen - first-pass Status Mode screen, laid out after the
-; original Commander page. Values are the default Jameson/Lave startup state
-; until the galaxy seed / commander-save work lands.
+; draw_status_screen - Status Mode screen, laid out after the original
+; Commander page. Field values come from commander.asm so later market,
+; equipment, hyperspace, save/load, and legal-status code update state rather
+; than patching screen literals.
 ;---------------------------------------------------------------------------------------
 STATUS_LEFT      = 18
 STATUS_RIGHT     = 301
@@ -881,33 +884,127 @@ draw_status_screen:
         DD_VLINE STATUS_LEFT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
         DD_VLINE STATUS_RIGHT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
 
-        DRAWSTR status_title_text,      2, 12, $01
+        DRAWSTR status_title_prefix,    2, 12, $01
+        DRAWSTR commander_name,         2, 22, $01
         DRAWSTR status_present_label,   5,  4, $01
-        DRAWSTR status_lave_value,      5, 27, $01
+        DRAWSTR status_colon_text,      5, 27, $01
+        DRAWSTR current_system_name,    5, 28, $01
         DRAWSTR status_hyper_label,     6,  4, $01
-        DRAWSTR status_lave_value,      6, 27, $01
+        DRAWSTR status_colon_text,      6, 27, $01
+        DRAWSTR hyperspace_system_name, 6, 28, $01
         DRAWSTR status_condition_label, 7,  4, $01
-        DRAWSTR status_docked_value,    7, 27, $01
-        DRAWSTR status_fuel_text,       8,  4, $01
-        DRAWSTR status_cash_text,       9,  4, $01
-        DRAWSTR status_legal_text,     10,  4, $01
-        DRAWSTR status_rating_text,    11,  4, $01
+        DRAWSTR status_colon_text,      7, 27, $01
+        jsr draw_status_condition
+        DRAWSTR status_fuel_label,      8,  4, $01
+        jsr draw_status_fuel
+        DRAWSTR status_cash_label,      9,  4, $01
+        DRAWSTR status_cash_display,    9, 13, $01
+        DRAWSTR status_legal_label,    10,  4, $01
+        jsr draw_status_legal
+        DRAWSTR status_rating_label,   11,  4, $01
+        jsr draw_status_rating
         DRAWSTR status_equipment_text, 13,  4, $01
-        DRAWSTR status_front_laser,    14, 11, $01
+        jsr draw_status_equipment
         rts
 
-status_title_text:      .text "COMMANDER JAMESON", $00
-status_present_label:   .text "Present System", $00
-status_hyper_label:     .text "Hyperspace System", $00
-status_condition_label: .text "Condition", $00
-status_lave_value:      .text ":Lave", $00
-status_docked_value:    .text ":Docked", $00
-status_fuel_text:       .text "Fuel:7.0 Light Years", $00
-status_cash_text:       .text "Cash:     100.0 Cr", $00
-status_legal_text:      .text "Legal Status: Clean", $00
-status_rating_text:     .text "Rating: Harmless", $00
-status_equipment_text:  .text "EQUIPMENT:", $00
-status_front_laser:     .text "Front Pulse Laser", $00
+draw_status_condition:
+        ldx commander_condition
+        cpx #4
+        bcc +
+        ldx #COND_DOCKED
++
+        lda condition_text_lo,x
+        sta str_ptr
+        lda condition_text_hi,x
+        sta str_ptr+1
+        lda #7
+        sta str_row
+        lda #28
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+draw_status_fuel:
+        lda commander_fuel_tenths
+        ldx #0
+_dsf_tens_loop:
+        cmp #10
+        bcc _dsf_have_digits
+        sec
+        sbc #10
+        inx
+        jmp _dsf_tens_loop
+_dsf_have_digits:
+        sta status_fuel_remainder
+        txa
+        clc
+        adc #$30
+        ldx #8
+        ldy #9
+        ldz #$01
+        jsr draw_petscii
+
+        lda #$2e                        ; '.'
+        ldx #8
+        ldy #10
+        ldz #$01
+        jsr draw_petscii
+
+        lda status_fuel_remainder
+        clc
+        adc #$30
+        ldx #8
+        ldy #11
+        ldz #$01
+        jsr draw_petscii
+
+        DRAWSTR status_light_years_suffix, 8, 12, $01
+        rts
+
+draw_status_legal:
+        ldx commander_legal_status
+        cpx #3
+        bcc +
+        ldx #LEGAL_CLEAN
++
+        lda legal_text_lo,x
+        sta str_ptr
+        lda legal_text_hi,x
+        sta str_ptr+1
+        lda #10
+        sta str_row
+        lda #18
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+draw_status_rating:
+        ldx commander_rating
+        cpx #1
+        bcc +
+        ldx #RATING_HARMLESS
++
+        lda rating_text_lo,x
+        sta str_ptr
+        lda rating_text_hi,x
+        sta str_ptr+1
+        lda #11
+        sta str_row
+        lda #12
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+draw_status_equipment:
+        lda commander_equipment_flags
+        and #EQUIP_FRONT_PULSE
+        beq _dse_done
+        DRAWSTR equip_front_pulse_text, 14, 11, $01
+_dse_done:
+        rts
 
 ; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
 ; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
@@ -972,6 +1069,8 @@ set_view_label:
 launch:
         lda #0
         sta qq12                        ; in flight
+        lda #COND_GREEN
+        sta commander_condition
         lda #VIEW_SPACE
         sta qq11
 

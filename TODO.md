@@ -92,10 +92,11 @@ Suggested order:
    `engine_update` all skip when docked. Cockpit chrome, dashboard
    bars, and scanner background still draw every frame.
 
-3. [~] **Status page (key 8)** -- first-pass static Jameson/Lave full-screen
-   page shipped, matching the original Commander layout.
-   Dynamic commander name / system names / cash / fuel / legal status /
-   equipment ownership still TODO. See checklist below.
+3. [~] **Status page (key 8)** -- Jameson/Lave full-screen page shipped,
+   matching the original Commander layout. It now reads commander name,
+   system names, condition, fuel, legal status, rating, and equipment
+   ownership from `commander.asm`; cash still uses a display cache until
+   market/save-load code brings in the full credit formatter.
 
 4. **Galaxy seed + system table** -- port upstream `TT114` LFSR seed walk
    so chart code can plot ~256 stars per galaxy, with government / economy
@@ -153,12 +154,17 @@ changes. Manual references in parentheses.
 
 - [x] Static first-pass screen: `COMMANDER JAMESON`, Lave/Lave, Docked,
       7.0 LY, 100.0 CR, Clean, Harmless, Front Pulse Laser.
-- [ ] Back fields with commander/game-state variables instead of static text.
-- [ ] Present System, Hyperspace System, Condition (DOCKED / GREEN /
-      YELLOW / RED) from live state.
-- [ ] Fuel (Light Years), Cash (CR), Legal Status (CLEAN / OFFENDER /
-      FUGITIVE), Rating (HARMLESS .. ELITE) from live state.
-- [ ] Equipment list -- only items the commander owns.
+- [x] Add `commander.asm` state block and have the screen read commander
+      name, current/hyperspace names, condition, fuel, legal status, rating,
+      and equipment flags from that state.
+- [~] Fuel (Light Years), Legal Status (CLEAN / OFFENDER / FUGITIVE),
+      Rating (HARMLESS .. ELITE), and Equipment list draw from live state.
+      Cash is still a display string next to `commander_cash_tenths` until
+      buy/sell/save-load work needs the full formatter.
+- [ ] Present System / Hyperspace System should be backed by generated
+      galaxy seeds rather than the default Lave strings.
+- [ ] Equipment list -- expand past Front Pulse Laser as equipment ownership
+      bits are added.
 - [ ] Combat condition while flying must update the status header.
 
 ### Galactic Chart (key 4) -- p.14
