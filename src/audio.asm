@@ -267,6 +267,7 @@ audio_voice:    .byte 0
 audio_base:     .byte 0
 PULSEW:         .byte 2                 ; flips between 2 and 6 each frame
 engine_active:  .byte 0                 ; 1 once the engine voice is gated on
+engine_pitch_hi:.byte 0                 ; scratch hi byte for engine_update freq calc
 
 
 ;---------------------------------------------------------------------------------------
@@ -282,22 +283,18 @@ engine_active:  .byte 0                 ; 1 once the engine voice is gated on
 ; voice on, subsequent calls do nothing. engine_stop drops the gate when
 ; the cockpit exits so the rumble doesn't bleed into BASIC.
 ;---------------------------------------------------------------------------------------
-; Engine drone frequency (16-bit). Below freq_hi=1 we have to use the lo
-; byte to push the noise clock further down -- $00E0 (224) is a small step
-; lower than $0100 (256), grainier but not radically.
-ENGINE_FREQ_LO  = $E0
-ENGINE_FREQ_HI  = $00
+; Engine drone frequency. Idle freq word = $00E0. Each pair of throttle
+; clicks adds ENGINE_PITCH_STEP to the 16-bit freq, so max speed (40) tops
+; out at $00E0 + 20 * $40 = $05E0 -- a clearly audible spool-up over idle
+; without crossing into the screechy upper noise range.
+ENGINE_FREQ_LO    = $E0
+ENGINE_PITCH_STEP = $40
 
 engine_update:
-        ; Already running -> nothing to do.
+        ; First call: program voice 2 ADSR + gate.
         lda engine_active
-        bne _eu_done
+        bne _eu_set_pitch
 
-        ; First call: program voice 2 then gate it on.
-        lda #ENGINE_FREQ_LO
-        sta SID+$0E                     ; voice 2 freq lo
-        lda #ENGINE_FREQ_HI
-        sta SID+$0F                     ; voice 2 freq hi
         lda #$00
         sta SID+$13                     ; attack 0, decay 0
         lda #$40                        ; sustain 4 (~half of 7), release 0
@@ -306,7 +303,33 @@ engine_update:
         sta SID+$12
         lda #1
         sta engine_active
-_eu_done:
+
+_eu_set_pitch:
+        ; freq_word = $00E0 + step * $40 where step = player_speed >> 1.
+        ; step * 64 = step << 6, computed as 6 asl/rol pairs into a 16-bit
+        ; accumulator.
+        lda #0
+        sta engine_pitch_hi
+        lda player_speed
+        lsr a                           ; step = 0..20
+        asl a
+        rol engine_pitch_hi             ; *2
+        asl a
+        rol engine_pitch_hi             ; *4
+        asl a
+        rol engine_pitch_hi             ; *8
+        asl a
+        rol engine_pitch_hi             ; *16
+        asl a
+        rol engine_pitch_hi             ; *32
+        asl a
+        rol engine_pitch_hi             ; *64
+        clc
+        adc #ENGINE_FREQ_LO
+        sta SID+$0E                     ; voice 2 freq lo
+        lda engine_pitch_hi
+        adc #0
+        sta SID+$0F                     ; voice 2 freq hi
         rts
 
 
