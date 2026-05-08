@@ -195,8 +195,13 @@ changes. Manual references in parentheses.
 ### System Data (key 6) -- p.14
 
 - [x] First-pass Lave data page layout.
-- [ ] Distance, Economy, Government, Tech Level, Population (count + species),
-      Gross Productivity, Average Radius.
+- [x] Economy, Government, Tech Level, Population count, Gross Productivity,
+      and Average Radius draw from generated `galaxy.asm` current-system
+      fields.
+- [~] Species draws from the system seed for Human/Alien; full upstream alien
+      adjective/species phrase generation still needs porting.
+- [ ] Distance to selected chart cursor target once chart cursor movement and
+      key-6 chart shortcut are wired.
 - [ ] Description string built from system seed (manual mentions the
       "Black Fat Felines" style flavour text).
 
