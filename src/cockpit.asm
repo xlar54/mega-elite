@@ -1858,6 +1858,7 @@ SCAN_TOP        = 148
 SCAN_BOTTOM     = 192
 SCAN_X_RADIUS   = 62
 SCAN_Z_RADIUS   = 21
+SCAN_MARKER_MIN_Y = DASH_TOP + 2        ; 4x2 marker top row stays below top bar
 SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
 
 
@@ -2175,12 +2176,13 @@ _scdp_dot_up:
         sbc cb_tmp
 
 _scdp_dot_clamp:
-        ; Clamp to [SCAN_TOP+1, SCAN_BOTTOM] so the 2x2 dot's upward extension
-        ; (sc_dot_y - 1) stays at SCAN_TOP or below -- never bleeds onto the
-        ; dashboard frame above the scanner.
-        cmp #SCAN_TOP+1
+        ; Clamp to the scanner panel rather than the oval. The base-point
+        ; rejection below decides whether the contact is in the dish; the
+        ; endpoint marker may rise above the oval, but its top row
+        ; (sc_dot_y - 1) must stay below the yellow dashboard separator.
+        cmp #SCAN_MARKER_MIN_Y
         bcs _scdp_check_max
-        lda #SCAN_TOP+1
+        lda #SCAN_MARKER_MIN_Y
 _scdp_check_max:
         cmp #SCAN_BOTTOM+1
         bcc _scdp_dot_set
@@ -2257,20 +2259,23 @@ scanner_scale_y_hi:
 
 ;---------------------------------------------------------------------------------------
 ; scanner_reject_dot_outside_oval - final visible-dish test for the contact
-; marker. The range test above is a cube like upstream Elite, but our drawn
-; scanner is an oval. The 4x2 marker must fit inside that oval-ish display
-; area; otherwise a far corner contact gets drawn outside the instrument.
+; base. The range test above is a cube like upstream Elite, but our drawn
+; scanner is an oval. The endpoint marker and vertical stick are allowed to
+; extend above the oval inside the scanner panel; the ship is hidden only when
+; the base of the stick falls outside the oval-ish display area.
 ;
-; Returns: C clear = marker fits, C set = hide contact.
+; Returns: C clear = base fits, C set = hide contact.
 ;---------------------------------------------------------------------------------------
 scanner_reject_dot_outside_oval:
-        ; sc_y_from_center = abs(sc_dot_y - SCAN_Y_CENTER)
-        lda sc_dot_y
+        ; sc_y_from_center = abs(sc_base_y - SCAN_Y_CENTER). Test the
+        ; contact's ground point on the scanner plane, not the raised/lowered
+        ; endpoint, so tall contacts can rise to the panel's yellow top bar.
+        lda sc_base_y
         cmp #SCAN_Y_CENTER
         bcs _srdo_y_below
         sec
         lda #SCAN_Y_CENTER
-        sbc sc_dot_y
+        sbc sc_base_y
         bra _srdo_y_done
 _srdo_y_below:
         sec
@@ -2288,15 +2293,15 @@ _srdo_y_done:
         bcc _srdo_reject
         sta sc_x_limit
 
-        ; The 4x2 marker extends right from sc_dot_x. On the right half,
-        ; include those extra 3 pixels in the away-from-centre check. On the
-        ; left half the extra width extends back toward centre, so sc_x_plot
-        ; already measures the outside edge.
+        ; The endpoint marker may overhang the oval, but the contact base
+        ; should still fit. On the right half, include the stick's second
+        ; pixel in the away-from-centre check. On the left half, sc_x_plot
+        ; already measures the outside edge of the 2px stick.
         lda sc_x_plot
         bit sc_x_sgn
         bmi _srdo_compare
         clc
-        adc #3
+        adc #1
         bcs _srdo_reject
 _srdo_compare:
         cmp sc_x_limit

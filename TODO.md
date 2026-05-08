@@ -33,7 +33,9 @@ Last updated: 2026-05-08
 - [x] Scanner markers are view-neutral: changing front/rear/left/right view
       does not move radar contacts. Scanner range is tunable via
       `SCANNER_RANGE_SHIFT`; plotting uses widened sticks/markers and an
-      oval-fit rejection so contacts do not draw outside the scanner dish.
+      oval-fit rejection based on the contact's base point, so heads and
+      drop/rise sticks may overhang the oval inside the scanner panel up to
+      the yellow panel border.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
       RUN/STOP exit. Matrix scan in `_ac_loop`.
 - [x] Upstream-shape game flow: `qq12` (docked flag) + `qq11` (current view)
