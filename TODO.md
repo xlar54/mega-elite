@@ -107,9 +107,11 @@ Suggested order:
    over all 256 systems, cursor movement, generated descriptions/species, and
    hyperspace jump execution.
 
-5. **Galactic chart (key 4) and local chart (key 5)** -- cursor (`<`,
-   `>`, joystick), `O` recalls cursor, `D` shows distance to cursor,
-   range circle.
+5. [~] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
+   Chart screen is wired on docked key `4`: full-screen frame, title band,
+   256 generated systems plotted from galaxy seed, current-system crosshair,
+   fuel-range circle, and selected-system crosshair. Still TODO: cursor
+   movement, `O` recall, `D` distance, labels, and local-chart zoom.
 
 6. **System data (key 6)** -- distance, economy, government, tech level,
    population species + count, gross productivity, average radius.
@@ -173,8 +175,9 @@ changes. Manual references in parentheses.
 
 ### Galactic Chart (key 4) -- p.14
 
-- [ ] Plot ~256 stars per galaxy at `(x, y)` from system seed.
-- [ ] Render player position (large cross) and reachable circle (fuel range).
+- [x] Plot 256 stars per galaxy at `(x, y)` from system seed.
+- [x] Render player position (large cross) and reachable circle (fuel range).
+- [x] Draw selected-system cursor crosshair from TT111-style nearest lookup.
 - [ ] Cursor (small cross) movable with arrow keys / joystick.
 - [ ] `6` shows planet data card for cursor's nearest system.
 - [ ] `O` recalls cursor to player position.

@@ -784,6 +784,8 @@ dispatch_buffered_key:
         beq _dbk_view_left
         cmp #$F7                        ; F7 = right
         beq _dbk_view_right
+        cmp #'4'                        ; Galactic Chart while docked
+        beq _dbk_gal_chart
         cmp #'8'                        ; Status mode while docked
         beq _dbk_status
 
@@ -817,6 +819,13 @@ _dbk_status:
         lda #VIEW_STATUS
         sta qq11
         jmp draw_status_screen          ; tail call
+
+_dbk_gal_chart:
+        bit qq12
+        bpl _dbk_done                   ; key 4 is docked-only for now
+        lda #VIEW_GAL_CHART
+        sta qq11
+        jmp draw_galactic_chart         ; tail call
 
 _dbk_view_right:
         lda #1

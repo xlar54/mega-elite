@@ -282,6 +282,7 @@ act_table:
         .include "commander.asm"
         .include "galaxy.asm"
         .include "cockpit.asm"
+        .include "galactic_chart.asm"
         .include "flight_loop.asm"
         .include "tactics.asm"
         .include "stars.asm"
