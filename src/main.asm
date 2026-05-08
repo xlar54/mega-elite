@@ -145,11 +145,13 @@ main_entry:
         sei                                     ; cockpit owns KERNAL/BASIC scratch
         jsr load_commander_screen
 
-        ; --- Game cockpit. Re-init from scratch so the attract-screen view
-        ;     text is gone before the game's "Front View" / control-prompt
-        ;     labels go down.
+        ; --- Game cockpit. Re-init chrome from scratch so the attract-
+        ;     screen view text is cleared, then route through bay_init
+        ;     so animate_cobra opens on the docked status placeholder.
+        ;     bay_init draws the docked header; launch (called via F1)
+        ;     replaces it with "Front View" when the player undocks.
         jsr setup_cockpit_chrome
-        DRAWSTR cobra_header,    1, 15, $0d     ; "Front View"
+        jsr bay_init
         jsr animate_cobra
         cli
 

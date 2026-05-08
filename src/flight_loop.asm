@@ -241,15 +241,11 @@ VIEW_LOCAL_CHART  = 128
 VIEW_LAUNCH       = 255
 
 animate_cobra:
-        ; TEMPORARY: launch immediately so first-entry behaviour matches
-        ; the pre-docked-flow boot (title -> straight into flight). This
-        ; call goes away in the next cut: main_entry will route through
-        ; bay_init -> animate_cobra, and the docked F1 handler in
-        ; dispatch_buffered_key will be the only thing that calls launch.
-        ; If you remove this jsr launch without wiring bay_init / F1
-        ; launch at the same time, animate_cobra will enter with no
-        ; populated flight bubble.
-        jsr launch
+        ; main_entry now routes through bay_init before this main loop, so
+        ; we open in docked mode (qq12 = $FF, qq11 = VIEW_STATUS). The
+        ; docked F1 handler in dispatch_buffered_key calls launch when the
+        ; player undocks. animate_cobra itself is a pure main loop -- no
+        ; flag or bubble setup lives here anymore.
 
 _ac_loop:
         jsr wait_vblank                 ; frame-lock to ~50 Hz
@@ -283,6 +279,12 @@ _ac_loop:
         sta $DC00
         lda $DC01
         sta ac_kbd_row5
+
+        ; Skip held flight inputs (throttle / roll / pitch) while docked.
+        ; Cooldown / death timers below run regardless -- they're idempotent
+        ; on cleared state and harmless when FRIN is empty.
+        bit qq12
+        bmi _ac_after_held_input
 
         inc ac_speed_tick
         lda ac_speed_tick
@@ -470,6 +472,7 @@ _ac_pitch_neutral_neg:
         sta cb_pitch_rate_hi
 
 _ac_after_pitch_input:
+_ac_after_held_input:
 
         ; -------- Pulse-laser cooldowns + death flash bookkeeping --------
         lda cb_fire_cd
@@ -506,6 +509,9 @@ _ac_death_next:
         bra _ac_death_loop
 
 _ac_check_fire:
+        ; Skip the fire path entirely when docked.
+        bit qq12
+        bmi _ac_drain
         ; SPACE held + cooldown ready -> fire one shot.
         lda ac_kbd_row7
         and #$10                        ; col 4 = SPACE
@@ -594,6 +600,13 @@ _ac_render:
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
 
+        ; --- Branch on docked flag: docked path skips AI / physics / star
+        ;     scroll / ship render / crosshair / lasers; both paths share
+        ;     the back-buffer-select + viewport-clear and the dashboard
+        ;     chrome at the bottom of the frame.
+        bit qq12
+        bmi _ac_render_docked
+
         ; --- AI: every active ship chases the player. Each invocation
         ;     sets its own cb_*_self_alpha/beta from dot products of its
         ;     orientation with the vector from itself to the player, so
@@ -648,13 +661,33 @@ _ac_render_ship_done:
 
         jsr draw_crosshair              ; yellow + at cockpit centre
         jsr draw_lasers                 ; pulse-laser overlay (no-op unless flashing)
+        bra _ac_render_chrome
+
+_ac_render_docked:
+        ; Docked: no flight bubble, no stars, no ships, no crosshair.
+        ; Just clear the viewport and let the screen-RAM placeholder text
+        ; (drawn by bay_init when we entered the docked half) show through.
+        jsr cockpit_select_back_buffer
+.if COBRA_DEBUG_NO_VIEW_CLEAR = 0
+        lda #$00
+        jsr clear_bitmap_viewport
+.endif
+
+_ac_render_chrome:
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr redraw_sp_bar               ; live throttle gauge
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
-        jsr scanner_update              ; radar dots+sticks for both cobras
+        jsr scanner_update              ; radar dots+sticks for both cobras (no-op when FRIN empty)
         jsr audio_update_frame          ; tick SID voices: counter, freq drift
+        ; Engine drone: only run while in flight. engine_update is a one-shot
+        ; that gates the noise voice on the first call; we don't want it
+        ; firing while docked, otherwise the cockpit hum starts before the
+        ; player has launched.
+        bit qq12
+        bmi _ac_render_no_engine
         jsr engine_update               ; drive engine drone from player_speed
+_ac_render_no_engine:
         jsr wait_vblank
         jsr cockpit_flip_buffers
         jmp _ac_loop
@@ -722,16 +755,23 @@ dispatch_buffered_key:
         cmp #'>'
         beq _dbk_done
 
-        ; Function keys -- swap view by rotating every ship's position +
-        ; orientation around world Y. Each handler tail-calls switch_view,
-        ; which is a no-op when the view is already current.
-        cmp #$85                        ; F1 = front
-        beq _dbk_view_front
-        cmp #$86                        ; F3 = rear
+        ; Function keys. F1's meaning depends on docked state: when docked,
+        ; F1 launches; when flying, F1 is the front-view shortcut. F3/F5/F7
+        ; only switch flight views (no docked equivalent yet).
+        ;
+        ; MEGA65 native mode reports function keys at \$F1/\$F3/\$F5/\$F7 in
+        ; the \$D610 ASCII queue (confirmed against MEGA65 reference card).
+        ; The C64 PETSCII codes \$85/\$86/\$87/\$88 are NOT used here -- a
+        ; previous version of this dispatcher checked \$85 etc. and quietly
+        ; never matched, which is why F1 view-switch only "appeared to work"
+        ; (it never did).
+        cmp #$F1                        ; F1
+        beq _dbk_f1
+        cmp #$F3                        ; F3 = rear
         beq _dbk_view_rear
-        cmp #$87                        ; F5 = left
+        cmp #$F5                        ; F5 = left
         beq _dbk_view_left
-        cmp #$88                        ; F7 = right
+        cmp #$F7                        ; F7 = right
         beq _dbk_view_right
 
         and #$5F                        ; case-fold for letters
@@ -743,16 +783,34 @@ dispatch_buffered_key:
 _dbk_done:
         rts
 
-_dbk_view_front:
+; F1: launch when docked, switch to front view when flying.
+_dbk_f1:
+        bit qq12
+        bmi _dbk_f1_launch
+        ; In flight: F1 = front view. Update the row-1 label first, then
+        ; rotate the world model via switch_view.
+        lda #0
+        jsr set_view_label
         lda #0
         jmp switch_view                 ; tail call, switch_view rts -> caller
+_dbk_f1_launch:
+        ; Docked: F1 = launch. launch sets qq12=0, populates the bubble,
+        ; writes the "Front View" label, and drops us into front view.
+        jmp launch                      ; tail call
+
 _dbk_view_right:
+        lda #1
+        jsr set_view_label
         lda #1
         jmp switch_view
 _dbk_view_rear:
         lda #2
+        jsr set_view_label
+        lda #2
         jmp switch_view
 _dbk_view_left:
+        lda #3
+        jsr set_view_label
         lda #3
         jmp switch_view
 
@@ -777,7 +835,76 @@ bay_init:
         sta qq12
         lda #VIEW_STATUS
         sta qq11
+
+        ; Replace whatever was at row-1 col-15 (e.g. "Front View" from a
+        ; previous flight) with the docked header. The screen-RAM character
+        ; layer persists across viewport bitmap clears, so this only needs
+        ; writing on the docked-entry transition.
+        lda #<docked_header_text
+        sta str_ptr
+        lda #>docked_header_text
+        sta str_ptr+1
+        lda #1
+        sta str_row
+        lda #15
+        sta str_col
+        lda #$0d                        ; light green, matches Front View
+        sta str_color
+        jsr draw_petscii_string
+
+        ; In-viewport launch hint. Centred on row 7 inside the cockpit
+        ; viewport (which itself spans roughly rows 2..13). Disappears on
+        ; F1 launch because the flight render path clears the viewport
+        ; bitmap... but the screen-RAM characters persist, so we explicitly
+        ; clear them in launch (see below).
+        lda #<docked_hint_text
+        sta str_ptr
+        lda #>docked_hint_text
+        sta str_ptr+1
+        lda #7
+        sta str_row
+        lda #11
+        sta str_col
+        lda #$0d
+        sta str_color
+        jsr draw_petscii_string
         rts
+
+
+docked_header_text:  .text "Status    ", $00       ; 10 chars to overwrite "Front View"
+docked_hint_text:    .text "Press F1 to launch", $00
+hint_clear_text:     .text "                  ", $00
+
+; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
+; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
+; other cleanly at row 1 col 15.
+front_view_text:     .text "Front View", $00
+right_view_text:     .text "Right View", $00
+rear_view_text:      .text "Rear View ", $00
+left_view_text:      .text "Left View ", $00
+
+view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text
+view_name_hi:        .byte >front_view_text, >right_view_text, >rear_view_text, >left_view_text
+
+
+;---------------------------------------------------------------------------------------
+; set_view_label - write the view name string for view A (0=front, 1=right,
+; 2=rear, 3=left) into screen RAM at row 1 col 15.
+; A is clobbered.
+;---------------------------------------------------------------------------------------
+set_view_label:
+        tax
+        lda view_name_lo,x
+        sta str_ptr
+        lda view_name_hi,x
+        sta str_ptr+1
+        lda #1
+        sta str_row
+        lda #15
+        sta str_col
+        lda #$0d                        ; light green
+        sta str_color
+        jmp draw_petscii_string         ; tail call
 
 
 ;---------------------------------------------------------------------------------------
@@ -813,6 +940,24 @@ launch:
         sta qq12                        ; in flight
         lda #VIEW_SPACE
         sta qq11
+
+        ; Replace docked header + hint with the flight header. Both writes
+        ; overwrite screen-RAM characters in place.
+        lda #0                          ; front view
+        jsr set_view_label
+
+        ; Clear the docked hint row (18 spaces over "Press F1 to launch").
+        lda #<hint_clear_text
+        sta str_ptr
+        lda #>hint_clear_text
+        sta str_ptr+1
+        lda #7
+        sta str_row
+        lda #11
+        sta str_col
+        lda #0
+        sta str_color
+        jsr draw_petscii_string
 
         ; Park controls + per-frame tick counters at zero.
         lda #0
