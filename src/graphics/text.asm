@@ -442,6 +442,130 @@ _ds_index:      .byte 0
 _ds_char:       .byte 0
 _ds_save_color: .byte 0
 
+
+;=======================================================================================
+; restore_bitmap_cells - reset a horizontal run of screen RAM cells to their
+; original bitmap-pointing screen codes (CHAR_CODE_BASE + row*40 + col), so
+; the cells go back to displaying the bitmap pixels at that screen position.
+; Use this to "erase" text written by draw_petscii / draw_petscii_string
+; without leaving a black hole that obscures the bitmap underneath.
+;
+; Inputs:  rbc_row     = row    (0..24)
+;          rbc_col     = column (0..39, 40-col mode only)
+;          rbc_count   = number of cells to restore
+; Destroys: A, X, Y, Z, PTR; clobbers _rbc_* scratch.
+;=======================================================================================
+rbc_row:    .byte 0
+rbc_col:    .byte 0
+rbc_count:  .byte 0
+
+restore_bitmap_cells:
+        ; Compute cell_index = row * 40 + col into (_rbc_idx_hi, _rbc_idx_lo).
+        lda rbc_row
+        sta _rbc_idx_lo
+        lda #0
+        sta _rbc_idx_hi
+
+        ; * 8
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+
+        ; Save * 8
+        lda _rbc_idx_lo
+        sta _rbc_tmp
+        lda _rbc_idx_hi
+        sta _rbc_tmp+1
+
+        ; * 32 (two more shifts)
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+
+        ; row*32 + row*8 = row*40
+        clc
+        lda _rbc_idx_lo
+        adc _rbc_tmp
+        sta _rbc_idx_lo
+        lda _rbc_idx_hi
+        adc _rbc_tmp+1
+        sta _rbc_idx_hi
+
+        ; + col
+        clc
+        lda _rbc_idx_lo
+        adc rbc_col
+        sta _rbc_idx_lo
+        bcc _rbc_no_carry
+        inc _rbc_idx_hi
+_rbc_no_carry:
+
+        ; screen code for first cell = cell_index + CHAR_CODE_BASE
+        clc
+        lda _rbc_idx_lo
+        adc #<CHAR_CODE_BASE
+        sta _rbc_code_lo
+        lda _rbc_idx_hi
+        adc #>CHAR_CODE_BASE
+        sta _rbc_code_hi
+
+        ; PTR = SCREEN_RAM + cell_index * 2  (each cell = 2 bytes)
+        asl _rbc_idx_lo
+        rol _rbc_idx_hi
+        clc
+        lda _rbc_idx_lo
+        adc #<SCREEN_RAM
+        sta PTR
+        lda _rbc_idx_hi
+        adc #>SCREEN_RAM
+        sta PTR+1
+        lda #`SCREEN_RAM
+        adc #0
+        sta PTR+2
+        lda #0
+        sta PTR+3
+
+        ; Loop: write 16-bit screen code, advance PTR by 2, increment code.
+        ldx rbc_count
+        beq _rbc_done
+_rbc_loop:
+        ldz #0
+        lda _rbc_code_lo
+        sta [PTR],z
+        inz
+        lda _rbc_code_hi
+        sta [PTR],z
+
+        ; Next cell's code (16-bit increment)
+        inc _rbc_code_lo
+        bne _rbc_no_code_carry
+        inc _rbc_code_hi
+_rbc_no_code_carry:
+
+        ; Advance PTR by 2 bytes
+        clc
+        lda PTR
+        adc #2
+        sta PTR
+        bcc _rbc_no_ptr_carry
+        inc PTR+1
+_rbc_no_ptr_carry:
+
+        dex
+        bne _rbc_loop
+_rbc_done:
+        rts
+
+_rbc_idx_lo:  .byte 0
+_rbc_idx_hi:  .byte 0
+_rbc_tmp:     .word 0
+_rbc_code_lo: .byte 0
+_rbc_code_hi: .byte 0
+
 ;=======================================================================================
 ; load chars - copies chars to CHAR_DATA memory
 ;;=======================================================================================

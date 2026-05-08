@@ -873,7 +873,6 @@ bay_init:
 
 docked_header_text:  .text "Status    ", $00       ; 10 chars to overwrite "Front View"
 docked_hint_text:    .text "Press F1 to launch", $00
-hint_clear_text:     .text "                  ", $00
 
 ; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
 ; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
@@ -941,23 +940,24 @@ launch:
         lda #VIEW_SPACE
         sta qq11
 
-        ; Replace docked header + hint with the flight header. Both writes
-        ; overwrite screen-RAM characters in place.
+        ; Replace docked header + hint with the flight header. set_view_label
+        ; overwrites the row-1 cells with the new label (cells stay as text
+        ; codes, which is fine -- the label is supposed to be visible).
         lda #0                          ; front view
         jsr set_view_label
 
-        ; Clear the docked hint row (18 spaces over "Press F1 to launch").
-        lda #<hint_clear_text
-        sta str_ptr
-        lda #>hint_clear_text
-        sta str_ptr+1
+        ; Restore the row-7 hint cells back to their bitmap-pointing screen
+        ; codes. Writing spaces here would leave a black character-cell hole
+        ; that obscures the bitmap underneath; restore_bitmap_cells puts the
+        ; cells back to "show this position's bitmap tile" so stars and
+        ; ships render through cleanly.
         lda #7
-        sta str_row
+        sta rbc_row
         lda #11
-        sta str_col
-        lda #0
-        sta str_color
-        jsr draw_petscii_string
+        sta rbc_col
+        lda #18                         ; "Press F1 to launch" was 18 chars
+        sta rbc_count
+        jsr restore_bitmap_cells
 
         ; Park controls + per-frame tick counters at zero.
         lda #0
