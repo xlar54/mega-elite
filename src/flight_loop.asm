@@ -1165,6 +1165,7 @@ load_commander_screen:
         sta $D610
         sta $D610
         sta $D610
+        jsr title_music_start
 
 _lcs_loop:
         ; -------- STOP key (row 7 col 7) -> bail out --------
@@ -1200,6 +1201,8 @@ _lcs_loop:
         ; ignore everything else -- fall through to render this frame
 
 _lcs_render:
+        jsr title_music_update
+
         ; Re-anchor A at the centre every frame. The full mveit pipeline is
         ; bypassed below, but this keeps cb_a_w* clean in case anything else
         ; touches them between frames. Mirrors Elite TITLE's TLL2 loop, which
@@ -1293,6 +1296,7 @@ _lcs_skip_tidy:
         jmp _lcs_loop
 
 _lcs_done:
+        jsr title_music_stop
         rts
 
 

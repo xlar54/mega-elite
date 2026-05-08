@@ -12,7 +12,8 @@ Last updated: 2026-05-08
       Commander Status screen -> F1 launches into cockpit flight. Boot flow:
       `main_entry -> setup_cockpit_chrome -> bay_init -> animate_cobra`.
       RUN/STOP from flight still drops to BASIC for now.
-- [x] Title Cobra renders and tumbles smoothly.
+- [x] Title Cobra renders and tumbles smoothly, with a compact SID title
+      sequencer playing during `load_commander_screen`.
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
@@ -381,7 +382,8 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Hyperspace transition.
 - [ ] Docking music (Strauss "Blue Danube" -- manual credits David Dunn /
       Strauss / Aidan Bell).
-- [ ] Title music.
+- [~] Title music -- compact title-only SID sequencer is wired. Exact
+      upstream `C.THEME.bin` + Dave Dunn music-player port still TODO.
 - [ ] In-system jump bleep / "blocked" warning.
 - [ ] UI bleeps for buy / sell / equip.
 - [ ] Compass / status condition transitions.

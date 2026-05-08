@@ -320,6 +320,172 @@ engine_stop:
 _es_done:
         rts
 
+
+;---------------------------------------------------------------------------------------
+; Title-screen music. This is a compact title-only SID sequencer: it owns all
+; three voices during load_commander_screen and is explicitly stopped before
+; the docked/full-game side starts, so it never competes with the flight SFX
+; or engine drone.
+;
+; The original C64 Elite title tune is stored in C.THEME.bin and played by
+; Dave Dunn's nibble-command music engine. Porting that full player is a
+; larger job; this gives us the correct title-screen behaviour hook now and
+; keeps the call sites shaped so the exact upstream player can replace it.
+;---------------------------------------------------------------------------------------
+title_music_start:
+        jsr audio_init                  ; clear SFX/engine voices first
+
+        ; Voice 1: triangle melody.
+        lda #$08
+        sta SID+$05
+        lda #$A6
+        sta SID+$06
+
+        ; Voice 2: pulse bass.
+        lda #$00
+        sta SID+$09
+        lda #$08
+        sta SID+$0A                     ; 50% pulse width
+        lda #$08
+        sta SID+$0C
+        lda #$84
+        sta SID+$0D
+
+        ; Voice 3: quiet saw harmony.
+        lda #$08
+        sta SID+$13
+        lda #$43
+        sta SID+$14
+
+        lda #0
+        sta title_music_idx
+        sta title_music_timer
+        lda #1
+        sta title_music_active
+        jmp title_music_next
+
+
+title_music_stop:
+        lda #0
+        sta title_music_active
+        sta title_music_timer
+        sta SID+$04                     ; voice 1 off
+        sta SID+$0B                     ; voice 2 off
+        sta SID+$12                     ; voice 3 off
+        sta engine_active               ; title used voice 3, so engine must re-arm
+        rts
+
+
+title_music_update:
+        lda title_music_active
+        beq _tmu_done
+        lda title_music_timer
+        beq title_music_next
+        dec title_music_timer
+        bne _tmu_done
+        jmp title_music_next
+_tmu_done:
+        rts
+
+
+title_music_next:
+        ldx title_music_idx
+        lda title_music_dur,x
+        cmp #$ff
+        bne _tmn_have_step
+        lda #0
+        sta title_music_idx
+        tax
+        lda title_music_dur,x
+
+_tmn_have_step:
+        sta title_music_timer
+
+        ; Voice 1 melody.
+        lda #%00010000                  ; triangle, gate off before retrigger
+        sta SID+$04
+        lda title_music_v1_lo,x
+        sta SID+$00
+        lda title_music_v1_hi,x
+        beq _tmn_v1_rest
+        sta SID+$01
+        lda #%00010001                  ; triangle + gate
+        sta SID+$04
+        bra _tmn_voice2
+_tmn_v1_rest:
+        lda #0
+        sta SID+$04
+
+_tmn_voice2:
+        ; Voice 2 bass.
+        lda #%01000000                  ; pulse, gate off before retrigger
+        sta SID+$0B
+        lda title_music_v2_lo,x
+        sta SID+$07
+        lda title_music_v2_hi,x
+        beq _tmn_v2_rest
+        sta SID+$08
+        lda #%01000001                  ; pulse + gate
+        sta SID+$0B
+        bra _tmn_voice3
+_tmn_v2_rest:
+        lda #0
+        sta SID+$0B
+
+_tmn_voice3:
+        ; Voice 3 harmony.
+        lda #%00100000                  ; saw, gate off before retrigger
+        sta SID+$12
+        lda title_music_v3_lo,x
+        sta SID+$0E
+        lda title_music_v3_hi,x
+        beq _tmn_v3_rest
+        sta SID+$0F
+        lda #%00100001                  ; saw + gate
+        sta SID+$12
+        bra _tmn_advance
+_tmn_v3_rest:
+        lda #0
+        sta SID+$12
+
+_tmn_advance:
+        inc title_music_idx
+        rts
+
+
+; SID frequency words are PAL-C64 values (985248 Hz clock), low byte first.
+; A short looped title motif; replace with C.THEME.bin + upstream player when
+; we port the full music engine.
+title_music_dur:
+        .byte 12, 12, 12, 18, 6, 12, 12, 12
+        .byte 12, 18, 6, 12, 12, 12, 24, 12
+        .byte $ff
+
+title_music_v1_lo:
+        .byte $ED, $13, $CE, $DA, $11, $CE, $13, $ED
+        .byte $3B, $45, $11, $76, $DA, $11, $CE, $13
+title_music_v1_hi:
+        .byte $15, $1A, $22, $2B, $27, $22, $1A, $15
+        .byte $17, $1D, $27, $2E, $2B, $27, $22, $1A
+
+title_music_v2_lo:
+        .byte $B4, $B4, $B4, $B4, $85, $85, $85, $85
+        .byte $CF, $CF, $CF, $CF, $85, $85, $85, $85
+title_music_v2_hi:
+        .byte $08, $08, $08, $08, $06, $06, $06, $06
+        .byte $05, $05, $05, $05, $06, $06, $06, $06
+
+title_music_v3_lo:
+        .byte $67, $67, $67, $67, $0A, $0A, $0A, $0A
+        .byte $9D, $9D, $9D, $9D, $0A, $0A, $0A, $0A
+title_music_v3_hi:
+        .byte $11, $11, $11, $11, $0D, $0D, $0D, $0D
+        .byte $0B, $0B, $0B, $0B, $0D, $0D, $0D, $0D
+
+title_music_active: .byte 0
+title_music_timer:  .byte 0
+title_music_idx:    .byte 0
+
 ; X * 7 lookup: byte offset of voice X's register block.
 audio_voice_base: .byte 0, 7, 14
 
