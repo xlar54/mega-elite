@@ -110,8 +110,9 @@ Suggested order:
 5. [~] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
    Chart screen is wired on docked key `4`: full-screen frame, title band,
    256 generated systems plotted from galaxy seed, current-system crosshair,
-   fuel-range circle, and selected-system crosshair. Still TODO: cursor
-   movement, `O` recall, `D` distance, labels, and local-chart zoom.
+   fuel-range circle, and selected-system crosshair. Key `5` now lands on a
+   first-pass Short Range Chart page. Still TODO: cursor movement, `O` recall,
+   `D` distance, generated local labels, and local-chart zoom math.
 
 6. **System data (key 6)** -- distance, economy, government, tech level,
    population species + count, gross productivity, average radius.
@@ -185,11 +186,15 @@ changes. Manual references in parentheses.
 
 ### Local Chart (key 5) -- p.15
 
-- [ ] High-power view of systems within current fuel range.
+- [x] First-pass high-power Lave neighbourhood page matching the reference
+      layout.
+- [ ] Generate nearby systems and labels from seed data instead of static Lave
+      neighbourhood labels.
 - [ ] Same cursor model + `D` distance + `6` data shortcut.
 
 ### System Data (key 6) -- p.14
 
+- [x] First-pass Lave data page layout.
 - [ ] Distance, Economy, Government, Tech Level, Population (count + species),
       Gross Productivity, Average Radius.
 - [ ] Description string built from system seed (manual mentions the
@@ -197,18 +202,22 @@ changes. Manual references in parentheses.
 
 ### Market Prices (key 7) -- p.39
 
-- [ ] Table: Product / Unit / Unit Price / Quantity For Sale.
-- [ ] 17 rows in the manual order (Food .. Alien Items).
+- [x] First-pass Lave market page with all 17 rows in the manual order.
+- [ ] Table values generated from system economy/government seed and cached
+      on screen entry.
 - [ ] Prices guaranteed while on the screen (cache when entering).
 - [ ] Highlight illegal items (Slaves, Narcotics, Firearms).
 
 ### Inventory (key 9) -- p.40
 
-- [ ] Fuel, Cash, current cargo with quantities.
+- [x] First-pass page with Fuel and Cash.
+- [ ] Fuel and cash generated through shared formatter/state routines.
+- [ ] Current cargo with quantities.
 - [ ] Show only non-zero rows.
 
 ### Buy Mode (key 1) -- p.41
 
+- [x] First-pass Food prompt screen.
 - [ ] Walk the 17 items; for each, prompt "Quantity Of <name>/t".
 - [ ] RETURN = skip; numeric = buy that many tonnes.
 - [ ] Enforce 20 TC (35 with cargo bay extension), per-item availability,
@@ -218,12 +227,14 @@ changes. Manual references in parentheses.
 
 ### Sell Mode (key 2) -- p.40
 
+- [x] First-pass empty Sell Cargo page.
 - [ ] Walk owned cargo as Y/N prompts (manual says simple Y/N; "advanced
       selling systems permit precise amounts").
 - [ ] Add credits at current price; clear cargo slot on sell-all.
 
 ### Equipment Shop (key 3) -- p.32
 
+- [x] First-pass Equip Ship list through Fuel Scoops.
 - [ ] Price list filtered by current system tech level (manual lists
       threshold per item).
 - [ ] Refund pulse laser when buying a beam laser (manual rule, p.31).

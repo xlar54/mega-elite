@@ -784,10 +784,24 @@ dispatch_buffered_key:
         beq _dbk_view_left
         cmp #$F7                        ; F7 = right
         beq _dbk_view_right
+        cmp #'1'                        ; Buy cargo while docked
+        beq _dbk_buy
+        cmp #'2'                        ; Sell cargo while docked
+        beq _dbk_sell
+        cmp #'3'                        ; Equip ship while docked
+        beq _dbk_equip
         cmp #'4'                        ; Galactic Chart while docked
         beq _dbk_gal_chart
+        cmp #'5'                        ; Short Range Chart while docked
+        beq _dbk_local_chart
+        cmp #'6'                        ; System Data while docked
+        beq _dbk_data
+        cmp #'7'                        ; Market Prices while docked
+        beq _dbk_market
         cmp #'8'                        ; Status mode while docked
         beq _dbk_status
+        cmp #'9'                        ; Inventory while docked
+        beq _dbk_inventory
 
         and #$5F                        ; case-fold for letters
         cmp #$53                        ; 'S'
@@ -826,6 +840,55 @@ _dbk_gal_chart:
         lda #VIEW_GAL_CHART
         sta qq11
         jmp draw_galactic_chart         ; tail call
+
+_dbk_local_chart:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_LOCAL_CHART
+        sta qq11
+        jmp draw_local_chart
+
+_dbk_data:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_DATA
+        sta qq11
+        jmp draw_system_data_screen
+
+_dbk_market:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_MARKET
+        sta qq11
+        jmp draw_market_screen
+
+_dbk_inventory:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_STATUS
+        sta qq11
+        jmp draw_inventory_screen
+
+_dbk_buy:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_BUY
+        sta qq11
+        jmp draw_buy_screen
+
+_dbk_sell:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_SELL
+        sta qq11
+        jmp draw_sell_screen
+
+_dbk_equip:
+        bit qq12
+        bpl _dbk_done
+        lda #VIEW_EQUIP
+        sta qq11
+        jmp draw_equip_screen
 
 _dbk_view_right:
         lda #1
