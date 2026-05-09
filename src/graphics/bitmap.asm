@@ -211,6 +211,8 @@ plot_y:     .byte 0
 plot_col:   .byte 0
 bitmap_draw_bank: .byte `CHAR_DATA
 plot_clip_enabled: .byte 0
+plot_clip_left_hi: .byte 0
+plot_clip_left_lo: .byte 0
 plot_clip_top:     .byte 0
 plot_clip_bot:     .byte 255
 plot_clip_right_hi: .byte 1
@@ -226,6 +228,14 @@ plot_pixel:
         bcs _pp_skip
         lda plot_x+1
         bmi _pp_skip                    ; signed-negative x
+        cmp plot_clip_left_hi
+        bcc _pp_skip
+        bne _pp_check_right
+        lda plot_x
+        cmp plot_clip_left_lo
+        bcc _pp_skip
+_pp_check_right:
+        lda plot_x+1
         cmp plot_clip_right_hi
         bcc _pp_no_clip
         bne _pp_skip
@@ -354,110 +364,6 @@ _pp_row80_mid:
 _pp_row80_bank:
         .byte $04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04
         .byte $05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05
-
-
-;=======================================================================================
-; get_pixel - Read pixel color at x,y
-; Input:  plot_x (16-bit), plot_y (8-bit)
-; Output: A = color
-;
-; Uses hardware multiplier for fast address calculation.
-;=======================================================================================
-get_pixel:
-        lda plot_x
-        sta _gp_char_col
-        lda plot_x+1
-        sta _gp_char_col+1
-        
-        lsr _gp_char_col+1
-        ror _gp_char_col
-        lsr _gp_char_col+1
-        ror _gp_char_col
-        lsr _gp_char_col+1
-        ror _gp_char_col
-        
-        lda plot_y
-        lsr
-        lsr
-        lsr
-        sta _gp_char_row
-        
-        lda plot_x
-        and #$07
-        sta _gp_pixel_x
-        
-        lda plot_y
-        and #$07
-        sta _gp_pixel_y
-
-        ; Hardware multiply: char_row * columns
-        lda _gp_char_row
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
-        lda screen_mode
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-
-        clc
-        lda MULTOUT
-        adc _gp_char_col
-        sta _gp_char_idx
-        lda MULTOUT+1
-        adc _gp_char_col+1
-        sta _gp_char_idx+1
-
-        ; Hardware multiply: char_index * 64
-        lda _gp_char_idx
-        sta MULTINA
-        lda _gp_char_idx+1
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda #64
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-
-        clc
-        lda MULTOUT
-        adc #<CHAR_DATA
-        sta PTR
-        lda MULTOUT+1
-        adc #>CHAR_DATA
-        sta PTR+1
-        lda MULTOUT+2
-        adc #`CHAR_DATA
-        sta PTR+2
-        lda #0
-        sta PTR+3
-        
-        lda _gp_pixel_y
-        asl
-        asl
-        asl
-        clc
-        adc _gp_pixel_x
-        taz
-        
-        lda [PTR],z
-        rts
-
-_gp_char_col:   .word 0
-_gp_char_row:   .byte 0
-_gp_pixel_x:    .byte 0
-_gp_pixel_y:    .byte 0
-_gp_char_idx:   .word 0
-_gp_tmp:        .byte 0, 0, 0
-_gp_tmp2:       .word 0
 
 
 ;=======================================================================================

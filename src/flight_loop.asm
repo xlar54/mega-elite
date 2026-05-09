@@ -253,6 +253,7 @@ GAME_EXIT_BASIC   = 0
 GAME_EXIT_TITLE   = 1
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
+LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
 
 animate_cobra:
         ; main_entry now routes through bay_init before this main loop, so
@@ -650,6 +651,11 @@ _ac_tac_done:
         ; vs camera-frame split, no more accumulated cb_pangle/cb_angle, no
         ; more pre-frame trig snapshot needed at the player level.
         jsr mveit_advance
+        jsr station_check_dock
+        bcc _ac_check_planet_impact
+        jsr player_dock_sequence
+        jmp _ac_loop
+_ac_check_planet_impact:
         jsr planet_check_impact
         bcc _ac_after_speed
         jsr player_death_sequence
@@ -1180,8 +1186,6 @@ launch:
         ; Rebuild the cockpit bitmap/screen map when launching so the status
         ; page border and text cannot leak into flight.
         jsr setup_cockpit_chrome
-        lda #0                          ; front view
-        jsr set_view_label
 
         ; Park controls + per-frame tick counters at zero.
         lda #0
@@ -1211,6 +1215,18 @@ launch:
         ; station. Keep that so the station behind immediately recedes.
         lda #12
         sta player_speed
+
+        ; The launch tunnel is a front-view cockpit transition.
+        lda #0
+        sta cb_current_view
+
+        ; First-pass LAUN: show the cockpit during a slow station-slot exit
+        ; before exposing stars/planet/crosshair. The main flight loop starts
+        ; only after this blocking transition returns.
+        jsr launch_tunnel_animation
+
+        lda #0                          ; front view
+        jsr set_view_label
 
         ; Reset the supported active ship range, then spawn the current
         ; demo encounter through the shared lifecycle path. Celestial slots
@@ -1247,9 +1263,8 @@ launch:
         sta cb_b_zdist+1
 
         ; Always start in the front view (F1) regardless of where the
-        ; previous run left things.
-        lda #0
-        sta cb_current_view
+        ; previous run left things. cb_current_view is set before the
+        ; launch tunnel so its static stars use front-view coordinates too.
 
         ; Drain any stale keys queued from the previous screens.
         lda #0
@@ -1257,6 +1272,501 @@ launch:
         sta $D610
         sta $D610
         rts
+
+
+;---------------------------------------------------------------------------------------
+; launch_tunnel_animation - cockpit launch-slot transition.
+;
+; This is a lightweight first pass at upstream LAUN's "leaving the station"
+; feeling: keep the normal cockpit/dashboard visible, draw nested Coriolis-slot
+; rectangles into the flight viewport, and expand them slowly until the opening
+; fills the view. The full flight renderer is still blocked here, so planets,
+; ships, and the "Front View" label only appear after we are clear of the
+; station mouth. Static stars are revealed through the growing aperture; the
+; front reticle and engine drone stay live during launch.
+;---------------------------------------------------------------------------------------
+launch_tunnel_animation:
+        lda #0
+        sta launch_tunnel_frame
+_lta_loop:
+        jsr cockpit_select_back_buffer
+
+        lda #0
+        jsr clear_bitmap_viewport
+
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_left_hi
+        sta plot_clip_left_lo
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        jsr launch_tunnel_draw_frame
+        jsr launch_tunnel_plot_static_stars
+        jsr launch_tunnel_set_viewport_clip
+        jsr launch_tunnel_draw_frame     ; restroke the bay frame above stars
+        jsr draw_crosshair
+
+        lda #0
+        sta plot_clip_enabled
+        jsr draw_cockpit_border
+        jsr redraw_sp_bar
+        jsr audio_update_frame
+        jsr engine_update
+        jsr wait_vblank
+        jsr cockpit_flip_buffers
+
+        jsr lt_advance_progress
+        lda launch_tunnel_frame
+        cmp #LAUNCH_TUNNEL_FRAMES
+        bcc _lta_loop
+        rts
+
+
+launch_tunnel_set_viewport_clip:
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_left_hi
+        sta plot_clip_left_lo
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+        rts
+
+
+launch_tunnel_set_inner_clip:
+        lda #1
+        sta plot_clip_enabled
+        lda lt_left_hi
+        sta plot_clip_left_hi
+        lda lt_left_lo
+        sta plot_clip_left_lo
+        lda lt_top
+        sta plot_clip_top
+        lda lt_bottom
+        cmp #COBRA_VP_BOT-1
+        bcc _ltsic_inc_bot
+        lda #COBRA_VP_BOT
+        bra _ltsic_store_bot
+_ltsic_inc_bot:
+        clc
+        adc #1
+_ltsic_store_bot:
+        sta plot_clip_bot
+        lda lt_right_hi
+        sta plot_clip_right_hi
+        lda lt_right_lo
+        cmp #COBRA_VP_RIGHT_LO-1
+        bcc _ltsic_inc_right
+        lda #COBRA_VP_RIGHT_LO
+        bra _ltsic_store_right
+_ltsic_inc_right:
+        clc
+        adc #1
+_ltsic_store_right:
+        sta plot_clip_right_lo
+        rts
+
+
+launch_tunnel_plot_static_stars:
+        jsr launch_tunnel_set_inner_clip
+
+        ; update_and_plot_stars already has the plotting, colour, viewport
+        ; bounds, and optional planet-occlusion path we want. Hold all motion
+        ; at zero for this transition so the stars act like a fixed backdrop
+        ; seen through the expanding station mouth.
+        lda player_speed
+        sta lt_saved_speed
+        lda #0
+        sta player_speed
+        sta planet_occludes_stars
+
+        jsr update_and_plot_stars
+
+        lda lt_saved_speed
+        sta player_speed
+        rts
+
+
+lt_advance_progress:
+        ; Start briskly, then accelerate like the ship is
+        ; clearing the bay under power. launch_tunnel_frame is now a progress
+        ; accumulator, not a literal frame count.
+        lda launch_tunnel_frame
+        cmp #64
+        bcs _ltap_fast
+        cmp #32
+        bcs _ltap_medium
+        lda #3
+        bra _ltap_add
+_ltap_medium:
+        lda #5
+        bra _ltap_add
+_ltap_fast:
+        lda #7
+_ltap_add:
+        clc
+        adc launch_tunnel_frame
+        sta launch_tunnel_frame
+        rts
+
+
+launch_tunnel_draw_frame:
+        lda launch_tunnel_frame
+        asl
+        sta lt_xexp
+        lda launch_tunnel_frame
+        lsr
+        sta lt_yexp
+
+        lda #74
+        sta lt_base_left_lo
+        lda #0
+        sta lt_base_left_hi
+        lda #246
+        sta lt_base_right_lo
+        lda #0
+        sta lt_base_right_hi
+        lda #28
+        sta lt_base_top
+        lda #124
+        sta lt_base_bottom
+        jsr lt_compute_box
+        jsr lt_draw_rect
+        jsr lt_save_prev
+
+        lda #98
+        sta lt_base_left_lo
+        lda #0
+        sta lt_base_left_hi
+        lda #222
+        sta lt_base_right_lo
+        lda #0
+        sta lt_base_right_hi
+        lda #38
+        sta lt_base_top
+        lda #114
+        sta lt_base_bottom
+        jsr lt_compute_box
+        jsr lt_draw_rect
+        jsr lt_draw_connectors_to_prev
+        jsr lt_save_prev
+
+        lda #122
+        sta lt_base_left_lo
+        lda #0
+        sta lt_base_left_hi
+        lda #198
+        sta lt_base_right_lo
+        lda #0
+        sta lt_base_right_hi
+        lda #48
+        sta lt_base_top
+        lda #104
+        sta lt_base_bottom
+        jsr lt_compute_box
+        jsr lt_draw_rect
+        jsr lt_draw_connectors_to_prev
+        jsr lt_save_prev
+
+        lda #138
+        sta lt_base_left_lo
+        lda #0
+        sta lt_base_left_hi
+        lda #182
+        sta lt_base_right_lo
+        lda #0
+        sta lt_base_right_hi
+        lda #56
+        sta lt_base_top
+        lda #96
+        sta lt_base_bottom
+        jsr lt_compute_box
+        jsr lt_draw_rect
+        jsr lt_draw_connectors_to_prev
+        jsr lt_save_prev
+
+        lda #150
+        sta lt_base_left_lo
+        lda #0
+        sta lt_base_left_hi
+        lda #170
+        sta lt_base_right_lo
+        lda #0
+        sta lt_base_right_hi
+        lda #64
+        sta lt_base_top
+        lda #88
+        sta lt_base_bottom
+        jsr lt_compute_box
+        jsr lt_draw_rect
+        jmp lt_draw_connectors_to_prev
+
+
+lt_compute_box:
+        ; left = max(0, base_left - xexp)
+        sec
+        lda lt_base_left_lo
+        sbc lt_xexp
+        sta lt_left_lo
+        lda lt_base_left_hi
+        sbc #0
+        bpl _lt_left_ok
+        lda #0
+        sta lt_left_lo
+        sta lt_left_hi
+        bra _lt_right
+_lt_left_ok:
+        sta lt_left_hi
+
+_lt_right:
+        ; right = min(319, base_right + xexp)
+        clc
+        lda lt_base_right_lo
+        adc lt_xexp
+        sta lt_right_lo
+        lda lt_base_right_hi
+        adc #0
+        sta lt_right_hi
+        beq _lt_right_ok
+        cmp #COBRA_VP_RIGHT_HI
+        bne _lt_right_clamp
+        lda lt_right_lo
+        cmp #COBRA_VP_RIGHT_LO
+        bcc _lt_top
+_lt_right_clamp:
+        lda #COBRA_VP_RIGHT_LO-1
+        sta lt_right_lo
+        lda #COBRA_VP_RIGHT_HI
+        sta lt_right_hi
+        bra _lt_top
+_lt_right_ok:
+
+_lt_top:
+        ; top = max(viewport top, base_top - yexp)
+        sec
+        lda lt_base_top
+        sbc lt_yexp
+        bcc _lt_top_clamp
+        cmp #COBRA_VP_TOP
+        bcs _lt_top_ok
+_lt_top_clamp:
+        lda #COBRA_VP_TOP
+_lt_top_ok:
+        sta lt_top
+
+        ; bottom = min(viewport bottom - 1, base_bottom + yexp)
+        clc
+        lda lt_base_bottom
+        adc lt_yexp
+        bcs _lt_bottom_clamp
+        cmp #COBRA_VP_BOT
+        bcc _lt_bottom_ok
+_lt_bottom_clamp:
+        lda #COBRA_VP_BOT-1
+_lt_bottom_ok:
+        sta lt_bottom
+        rts
+
+
+lt_draw_rect:
+        ; top edge
+        lda lt_left_lo
+        sta line_x0
+        lda lt_left_hi
+        sta line_x0+1
+        lda lt_right_lo
+        sta line_x1
+        lda lt_right_hi
+        sta line_x1+1
+        lda lt_top
+        sta line_y0
+        sta line_y1
+        jsr lt_draw_line
+
+        ; bottom edge
+        lda lt_bottom
+        sta line_y0
+        sta line_y1
+        jsr lt_draw_line
+
+        ; left edge
+        lda lt_left_lo
+        sta line_x0
+        sta line_x1
+        lda lt_left_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda lt_top
+        sta line_y0
+        lda lt_bottom
+        sta line_y1
+        jsr lt_draw_line
+
+        ; right edge
+        lda lt_right_lo
+        sta line_x0
+        sta line_x1
+        lda lt_right_hi
+        sta line_x0+1
+        sta line_x1+1
+        lda lt_top
+        sta line_y0
+        lda lt_bottom
+        sta line_y1
+        jmp lt_draw_line
+
+
+lt_draw_connectors_to_prev:
+        ; upper-left connector
+        lda lt_left_lo
+        sta line_x0
+        lda lt_left_hi
+        sta line_x0+1
+        lda lt_top
+        sta line_y0
+        lda lt_prev_left_lo
+        sta line_x1
+        lda lt_prev_left_hi
+        sta line_x1+1
+        lda lt_prev_top
+        sta line_y1
+        jsr lt_draw_line
+
+        ; upper-right connector
+        lda lt_right_lo
+        sta line_x0
+        lda lt_right_hi
+        sta line_x0+1
+        lda lt_top
+        sta line_y0
+        lda lt_prev_right_lo
+        sta line_x1
+        lda lt_prev_right_hi
+        sta line_x1+1
+        lda lt_prev_top
+        sta line_y1
+        jsr lt_draw_line
+
+        ; lower-left connector
+        lda lt_left_lo
+        sta line_x0
+        lda lt_left_hi
+        sta line_x0+1
+        lda lt_bottom
+        sta line_y0
+        lda lt_prev_left_lo
+        sta line_x1
+        lda lt_prev_left_hi
+        sta line_x1+1
+        lda lt_prev_bottom
+        sta line_y1
+        jsr lt_draw_line
+
+        ; lower-right connector
+        lda lt_right_lo
+        sta line_x0
+        lda lt_right_hi
+        sta line_x0+1
+        lda lt_bottom
+        sta line_y0
+        lda lt_prev_right_lo
+        sta line_x1
+        lda lt_prev_right_hi
+        sta line_x1+1
+        lda lt_prev_bottom
+        sta line_y1
+        jmp lt_draw_line
+
+
+lt_save_prev:
+        lda lt_left_lo
+        sta lt_prev_left_lo
+        lda lt_left_hi
+        sta lt_prev_left_hi
+        lda lt_right_lo
+        sta lt_prev_right_lo
+        lda lt_right_hi
+        sta lt_prev_right_hi
+        lda lt_top
+        sta lt_prev_top
+        lda lt_bottom
+        sta lt_prev_bottom
+        rts
+
+
+lt_draw_line:
+        lda #STATION_COLOR
+        sta line_col
+        jmp draw_line
+
+
+launch_tunnel_frame: .byte 0
+lt_xexp:             .byte 0
+lt_yexp:             .byte 0
+lt_base_left_lo:     .byte 0
+lt_base_left_hi:     .byte 0
+lt_base_right_lo:    .byte 0
+lt_base_right_hi:    .byte 0
+lt_base_top:         .byte 0
+lt_base_bottom:      .byte 0
+lt_left_lo:          .byte 0
+lt_left_hi:          .byte 0
+lt_right_lo:         .byte 0
+lt_right_hi:         .byte 0
+lt_top:              .byte 0
+lt_bottom:           .byte 0
+lt_prev_left_lo:     .byte 0
+lt_prev_left_hi:     .byte 0
+lt_prev_right_lo:    .byte 0
+lt_prev_right_hi:    .byte 0
+lt_prev_top:         .byte 0
+lt_prev_bottom:      .byte 0
+lt_saved_speed:      .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; player_dock_sequence - first-pass DOENTRY/BAY transition after a valid dock.
+;
+; Upstream successful docking enters GOIN -> DOENTRY -> BAY: stop docking music,
+; reset flight state, show the docking tunnel animation, recharge, then fake an
+; F8 Status keypress. We do the non-animated gameplay transition here and leave
+; LAUN's tunnel/break-pattern for the next pass.
+;---------------------------------------------------------------------------------------
+player_dock_sequence:
+        jsr engine_stop
+
+        lda #0
+        sta player_speed
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta planet_active
+        sta station_active
+
+        ; Clear the active FRIN list; launch will rebuild the bubble.
+        sta FRIN
+        sta FRIN+1
+        sta FRIN+2
+        sta FRIN+3
+        sta FRIN+4
+
+        jmp bay_init
 
 
 ;---------------------------------------------------------------------------------------

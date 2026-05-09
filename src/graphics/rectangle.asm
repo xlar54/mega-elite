@@ -2,18 +2,17 @@
 ; draw_rect - Draw rectangle (outline or filled)
 ; Input: rect_x (16-bit), rect_y (8-bit), rect_w (16-bit), rect_h (8-bit)
 ;        rect_col (8-bit): color for flat fill or outline
-;        rect_grad (8-bit): 0 = flat color, nonzero = use gradient lookup
+;        rect_grad (8-bit): reserved; gradients are not linked in this game
 ;        Carry: clear=outline, set=filled
 ;
-; Gradient-aware: when rect_grad != 0, uses grad_get_color per scanline.
-; Set up gradient palette with grad_build_palette before calling.
+; Filled rectangles use flat horizontal draw_line spans via fill_hline.
 ;=======================================================================================
 rect_x:     .word 0
 rect_y:     .byte 0
 rect_w:     .word 0
 rect_h:     .byte 0
 rect_col:   .byte 0
-rect_grad:  .byte 0             ; 0=flat, nonzero=gradient
+rect_grad:  .byte 0             ; reserved compatibility byte
 
 draw_rect:
         lda #0
@@ -140,17 +139,11 @@ _rc_fill_last:
         rts
 
 ;---------------------------------------------------------------------------------------
-; _rc_set_line_col - Set line_col from gradient or flat color
+; _rc_set_line_col - Set flat fill color
 ; Input: line_y0 already set to the scanline Y
 ;---------------------------------------------------------------------------------------
 _rc_set_line_col:
-        lda rect_grad
-        beq +
-        lda line_y0
-        jsr grad_get_color
-        sta line_col
-        rts
-+       lda rect_col
+        lda rect_col
         sta line_col
         rts
 

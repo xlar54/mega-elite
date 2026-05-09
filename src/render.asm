@@ -740,14 +740,16 @@ _pr_cx_sgn: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; compute_face_visibility - for each of 13 faces, rotate the face normal into
-; camera space and test it against the active target centre vector. Store
+; compute_face_visibility - for each face, rotate the face normal into camera
+; space and test it against the active target centre vector. Store
 ; face_visible[i] = 1 (visible) or 0 (back-facing).
 ;
 ; Face layout (4 bytes): sign_byte, |nx|, |ny|, |nz|.
-; A face is visible if normal dot target_centre <= 0. For a centred ship this
-; collapses to the old rotated_nz <= 0 rule; for off-axis ships it also accounts
-; for the target's screen-side position.
+; Original Elite does not test the normal against the centre alone. It tests
+; n dot (target + n), with target reduced to the same rough scale as the face
+; normal (LL9 parts 5/6). That face-plane offset barely matters for small,
+; distant ships, but it is essential for the large close-up Coriolis; using the
+; centre alone leaks rear/internal edges through the hull.
 ;---------------------------------------------------------------------------------------
 compute_face_visibility:
         ; Reduce the target-centre vector to 7-bit-ish magnitudes. We can't
@@ -771,11 +773,15 @@ compute_face_visibility:
         sta _cf_czmag
         lda target_cz_world_hi
         sta _cf_czhi
+        ldy #18                         ; blueprint normal-scale factor
+        lda (cur_blueprint_ptr),y
+        sta _cf_shift_count
 _cf_scale_loop:
         lda _cf_cxhi
         ora _cf_cyhi
         ora _cf_czhi
         beq _cf_scale_done
+        inc _cf_shift_count
         lsr _cf_cxhi
         ror _cf_cxmag
         lsr _cf_cyhi
@@ -784,15 +790,6 @@ _cf_scale_loop:
         ror _cf_czmag
         bra _cf_scale_loop
 _cf_scale_done:
-        lda _cf_cxmag
-        ora _cf_cymag
-        ora _cf_czmag
-        and #$80
-        beq _cf_signs
-        lsr _cf_cxmag
-        lsr _cf_cymag
-        lsr _cf_czmag
-_cf_signs:
         lda target_cx_world_sgn
         sta _cf_cxsgn
         lda target_cy_world_sgn
@@ -831,80 +828,128 @@ _cf_loop:
         ; used for vertices.
         jsr rotate_loaded_vector_combined
 
-        ; dot = nx*cx + ny*cy + nz*cz. Use full 16-bit products here; the
-        ; target-centre reduction above keeps the signed 3-term sum in range.
+        ; Elite only adds the face-plane offset while the target is close
+        ; enough for that offset to matter. Once the coordinate reduction gets
+        ; large (XX17 >= 4 in LL9), it falls back to a centre-only normal dot
+        ; so the scaled normal does not collapse to zero for distant objects.
+        lda _cf_shift_count
+        cmp #4
+        bcs _cf_center_dot
+
+        ; Scale the rotated normal by the same power-of-two reduction applied
+        ; to the target centre. This mirrors LL92 and keeps the face-plane
+        ; offset in the same units as _cf_c*mag.
+        ldx _cf_shift_count
+        beq _cf_normal_scaled
+_cf_normal_shift:
+        lsr rx_mag
+        lsr ry_mag
+        lsr rz_mag
+        dex
+        bne _cf_normal_shift
+_cf_normal_scaled:
+
+        ; dot = n dot (target + n). Each term is:
+        ;   high_byte(abs(target_axis + normal_axis) * abs(normal_axis))
+        ; with sign taken from the two sign-magnitude inputs. Use saturating
+        ; signed adds for the three 8-bit terms so a close station cannot wrap
+        ; the magnitude and flip visibility.
         lda _cf_cxmag
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
+        sta _cf_tmag
+        lda _cf_cxsgn
+        sta _cf_tsgn
         lda rx_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT
-        sta sma_a_lo
-        lda MULTOUT+1
-        sta sma_a_hi
+        sta _cf_nmag
         lda rx_sgn
-        eor _cf_cxsgn
-        and #$80
-        sta sma_a_sgn
+        sta _cf_nsgn
+        jsr _cf_face_term
+        lda _cf_term_mag
+        sta sa_a_mag
+        lda _cf_term_sgn
+        sta sa_a_sgn
 
         lda _cf_cymag
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
+        sta _cf_tmag
+        lda _cf_cysgn
+        sta _cf_tsgn
         lda ry_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT
-        sta sma_b_lo
-        lda MULTOUT+1
-        sta sma_b_hi
+        sta _cf_nmag
         lda ry_sgn
-        eor _cf_cysgn
-        and #$80
-        sta sma_b_sgn
-
-        jsr sm16_add
-        lda sma_out_lo
-        sta sma_a_lo
-        lda sma_out_hi
-        sta sma_a_hi
-        lda sma_out_sgn
-        sta sma_a_sgn
+        sta _cf_nsgn
+        jsr _cf_face_term
+        lda _cf_term_mag
+        sta sa_b_mag
+        lda _cf_term_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+        sta sa_a_mag
+        stx sa_a_sgn
 
         lda _cf_czmag
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
+        sta _cf_tmag
+        lda _cf_czsgn
+        sta _cf_tsgn
         lda rz_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT
-        sta sma_b_lo
-        lda MULTOUT+1
-        sta sma_b_hi
+        sta _cf_nmag
         lda rz_sgn
-        eor _cf_czsgn
-        and #$80
-        sta sma_b_sgn
+        sta _cf_nsgn
+        jsr _cf_face_term
+        lda _cf_term_mag
+        sta sa_b_mag
+        lda _cf_term_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+        bra _cf_dot_ready
 
-        jsr sm16_add
+_cf_center_dot:
+        ; Far-object path: dot = n dot target, with no face-plane offset.
+        lda _cf_cxmag
+        sta _cf_tmag
+        lda _cf_cxsgn
+        sta _cf_tsgn
+        lda rx_mag
+        sta _cf_nmag
+        lda rx_sgn
+        sta _cf_nsgn
+        jsr _cf_center_term
+        lda _cf_term_mag
+        sta sa_a_mag
+        lda _cf_term_sgn
+        sta sa_a_sgn
+
+        lda _cf_cymag
+        sta _cf_tmag
+        lda _cf_cysgn
+        sta _cf_tsgn
+        lda ry_mag
+        sta _cf_nmag
+        lda ry_sgn
+        sta _cf_nsgn
+        jsr _cf_center_term
+        lda _cf_term_mag
+        sta sa_b_mag
+        lda _cf_term_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda _cf_czmag
+        sta _cf_tmag
+        lda _cf_czsgn
+        sta _cf_tsgn
+        lda rz_mag
+        sta _cf_nmag
+        lda rz_sgn
+        sta _cf_nsgn
+        jsr _cf_center_term
+        lda _cf_term_mag
+        sta sa_b_mag
+        lda _cf_term_sgn
+        sta sa_b_sgn
+        jsr signed_add_sat
+
+_cf_dot_ready:
         ; Strict dot < 0 = visible. The mag = 0 (perpendicular) case must
         ; be back-facing, NOT visible: a centred ship has cx = cy = 0, so
         ; whenever a face normal's rotated z-component crosses zero (engine
@@ -915,10 +960,9 @@ _cf_loop:
         ; transition frame, but it also bleeds back-facing faces (engines)
         ; through the body whenever they pass through perpendicular --
         ; which the user sees as "looking through the ship".
-        lda sma_out_lo
-        ora sma_out_hi
+        cmp #0
         beq _cf_back                    ; mag 0 = grazing = back-facing
-        lda sma_out_sgn
+        txa
         bmi _cf_visible                 ; dot < 0 -> normal toward camera
         bra _cf_back                    ; dot >= 0 -> back-facing
 _cf_visible:
@@ -935,6 +979,63 @@ _cf_store:
         bne _cf_loop
         rts
 
+_cf_face_term:
+        lda _cf_tmag
+        sta sma_a_lo
+        lda #0
+        sta sma_a_hi
+        lda _cf_tsgn
+        sta sma_a_sgn
+        lda _cf_nmag
+        sta sma_b_lo
+        lda #0
+        sta sma_b_hi
+        lda _cf_nsgn
+        sta sma_b_sgn
+        jsr sm16_add                    ; target_axis + normal_axis
+
+        lda sma_out_lo
+        sta MULTINA
+        lda sma_out_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _cf_nmag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1                   ; /256, matching Elite's FMLTU terms
+        sta _cf_term_mag
+        lda sma_out_sgn
+        eor _cf_nsgn
+        and #$80
+        sta _cf_term_sgn
+        rts
+
+_cf_center_term:
+        lda _cf_tmag
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda _cf_nmag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1                   ; /256, matching Elite's FMLTU terms
+        sta _cf_term_mag
+        lda _cf_tsgn
+        eor _cf_nsgn
+        and #$80
+        sta _cf_term_sgn
+        rts
+
 _cf_cxmag: .byte 0
 _cf_cymag: .byte 0
 _cf_czmag: .byte 0
@@ -944,6 +1045,13 @@ _cf_czhi:  .byte 0                      ; target centre to 8-bit magnitudes
 _cf_cxsgn: .byte 0
 _cf_cysgn: .byte 0
 _cf_czsgn: .byte 0
+_cf_shift_count: .byte 0
+_cf_tmag: .byte 0
+_cf_tsgn: .byte 0
+_cf_nmag: .byte 0
+_cf_nsgn: .byte 0
+_cf_term_mag: .byte 0
+_cf_term_sgn: .byte 0
 
 
 

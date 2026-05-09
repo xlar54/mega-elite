@@ -2,7 +2,7 @@
 ; draw_ellipse - Draw an ellipse (outline or filled)
 ; Input: elip_cx (16-bit), elip_cy (8-bit), elip_rx (8-bit), elip_ry (8-bit)
 ;        elip_col (8-bit)
-;        elip_grad (8-bit): 0 = flat color, nonzero = use gradient lookup
+;        elip_grad (8-bit): reserved; gradients are not linked in this game
 ;        Carry: clear=outline, set=filled
 ; Automatically doubles x offsets in 80-col mode for correct aspect ratio
 ; Outline: 128 parametric line segments via sine table
@@ -13,7 +13,7 @@ elip_cy:    .byte 0
 elip_rx:    .byte 0
 elip_ry:    .byte 0
 elip_col:   .byte 0
-elip_grad:  .byte 0             ; 0=flat, nonzero=gradient
+elip_grad:  .byte 0             ; reserved compatibility byte
 
 draw_ellipse:
         ; Save fill flag from carry FIRST
@@ -191,7 +191,7 @@ _el_cp_y_store:
 
 
 ;---------------------------------------------------------------------------------------
-; _el_draw_filled - Scanline fill with gradient support
+; _el_draw_filled - Scanline fill, flat colour only
 ;---------------------------------------------------------------------------------------
 _el_draw_filled:
         ; Precompute ry^2
@@ -321,17 +321,11 @@ _el_next_dy:
         rts
 
 ;---------------------------------------------------------------------------------------
-; _el_set_line_col - Set line_col from gradient or flat color
+; _el_set_line_col - Set flat fill color
 ; Input: line_y0 already set
 ;---------------------------------------------------------------------------------------
 _el_set_line_col:
-        lda elip_grad
-        beq +
-        lda line_y0
-        jsr grad_get_color
-        sta line_col
-        rts
-+       lda elip_col
+        lda elip_col
         sta line_col
         rts
 

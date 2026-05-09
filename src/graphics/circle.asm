@@ -1,21 +1,13 @@
 ;=======================================================================================
-; Gradient-aware fill support for circle, ellipse, and polygon
-;
-; To use gradient fill on any shape:
-;   1. Set grad_r1/g1/b1, grad_r2/g2/b2, grad_pal, grad_y_top, grad_y_bot
-;   2. Call grad_build_palette
-;   3. Set shape_grad to nonzero (circ_grad, elip_grad, or poly_grad)
-;   4. Call the shape's draw routine with SEC (filled)
-;
-; When shape_grad is 0 (default), shapes work exactly as before.
-; The gradient is always vertical (top-to-bottom).
+; Flat circle helper. Gradient fill support from the source graphics library is
+; intentionally not linked into the game build.
 ;=======================================================================================
 
 
 ;=======================================================================================
 ; draw_circle - Draw circle (outline or filled) using midpoint algorithm
 ; Input: circ_cx (16-bit), circ_cy (8-bit), circ_r (8-bit), circ_col (8-bit)
-;        circ_grad (8-bit): 0 = flat color, nonzero = use gradient lookup
+;        circ_grad (8-bit): reserved; gradients are not linked in this game
 ;        Carry: clear=outline, set=filled
 ; Automatically doubles x offsets in 80-col mode for correct aspect ratio
 ;=======================================================================================
@@ -23,7 +15,7 @@ circ_cx:    .word 0
 circ_cy:    .byte 0
 circ_r:     .byte 0
 circ_col:   .byte 0
-circ_grad:  .byte 0             ; 0=flat, nonzero=gradient
+circ_grad:  .byte 0             ; reserved compatibility byte
 
 draw_circle:
         lda #0
@@ -290,7 +282,7 @@ _cr_plot_8:
 
 ;---------------------------------------------------------------------------------------
 ; _cr_fill_lines - Draw 4 horizontal lines for filled circle
-; Gradient-aware: when circ_grad != 0, uses grad_get_color per scanline
+; Uses flat horizontal draw_line spans via fill_hline.
 ;---------------------------------------------------------------------------------------
 _cr_fill_lines:
         ; Line 1: cy+y from cx-xh to cx+xh
@@ -423,17 +415,11 @@ _cr_fl_skip4:
         rts
 
 ;---------------------------------------------------------------------------------------
-; _cr_set_line_col - Set line_col from gradient or flat color
+; _cr_set_line_col - Set flat fill color
 ; Input: line_y0 already set to the scanline Y
 ;---------------------------------------------------------------------------------------
 _cr_set_line_col:
-        lda circ_grad
-        beq +
-        lda line_y0
-        jsr grad_get_color
-        sta line_col
-        rts
-+       lda circ_col
+        lda circ_col
         sta line_col
         rts
 

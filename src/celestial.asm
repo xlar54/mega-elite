@@ -40,6 +40,11 @@ STATION_COLOR       = $0d
 STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
 STATION_ROLL_SIGN   = $80
+STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll untouched
+STATION_DOCK_X_MAX  = 72
+STATION_DOCK_Y_MAX  = 72
+STATION_DOCK_Z_MAX  = 96
+STATION_DOCK_ROOF_MIN = 80             ; original uses |roofv_x_hi| >= 80
 
 ; Reserve real K% slots for celestial bodies. FRIN carries negative type
 ; markers for these slots, while current ship-only walkers skip them and the
@@ -230,6 +235,7 @@ station_init:
         sta station_z_sgn
         lda #0
         sta station_scan_visible
+        sta station_spin_tick
 
         lda #<station_nosev
         sta cur_orient_ptr
@@ -322,6 +328,17 @@ _su_skip_tidy:
         ; position before we add the station's own spin.
         jsr mveit_rotate_orient_block
 
+        ; Upstream NWSPS gives the station a permanent maximum roll counter.
+        ; Our MVS5 wrapper applies a fixed self-rotation step whenever the
+        ; counter is non-zero, so divide just the station's self-spin cadence
+        ; for manual-docking playability without making player roll twitchier.
+        inc station_spin_tick
+        lda station_spin_tick
+        cmp #STATION_ROLL_TICK_DIV
+        bcc _su_done
+        lda #0
+        sta station_spin_tick
+
         ; NWSPS gives stations a permanent anti-clockwise roll counter
         ; (INWK+29 = $FF). Our MVS5 wrapper only gates on non-zero magnitude,
         ; but keep $7f here to document the upstream "no damping" shape.
@@ -333,6 +350,8 @@ _su_skip_tidy:
         sta mveit_beta_mag
         sta mveit_beta_sgn
         jmp mveit_rotate_self_block
+_su_done:
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -436,6 +455,66 @@ _pci_safe:
         rts
 _pci_hit:
         sec
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_check_dock - C=1 when the player has made a valid first-pass dock.
+;
+; Upstream ISDK only runs once the station is close (all high bytes clear and
+; low bytes under 128), then checks station hostility, the slot approach cone,
+; and |roofv_x_hi| >= 80 so the entrance is nearly horizontal. We do not yet
+; have hostile station state or the exact SPS1 normalised vector test, so this
+; first pass keeps the same practical shape:
+;
+;   * station active
+;   * station is in front of the current flight frame
+;   * x/y/z are all close and centred
+;   * Coriolis roll puts the slot close to horizontal
+;
+; Failed close approaches are ignored for now; later collision work should
+; route high-speed failed docking to DEATH and low-speed failures to shield
+; damage, matching MA62/MA67.
+;---------------------------------------------------------------------------------------
+station_check_dock:
+        lda station_active
+        beq _scd_no
+
+        ; Only dock with the station in front of the player.
+        lda station_z_sgn
+        bmi _scd_no
+
+        ; z must be within the close docking window.
+        lda station_z_hi
+        bne _scd_no
+        lda station_z_lo
+        cmp #STATION_DOCK_Z_MAX+1
+        bcs _scd_no
+
+        ; x/y must be close to the centreline.
+        lda station_x_hi
+        bne _scd_no
+        lda station_x_lo
+        cmp #STATION_DOCK_X_MAX+1
+        bcs _scd_no
+
+        lda station_y_hi
+        bne _scd_no
+        lda station_y_lo
+        cmp #STATION_DOCK_Y_MAX+1
+        bcs _scd_no
+
+        ; Slot roughly horizontal: use the station roof vector x component,
+        ; same orientation test as upstream check 5, on our $6000 basis.
+        lda STATION_SLOT + INWK_ROOFV_X_HI
+        and #$7f
+        cmp #STATION_DOCK_ROOF_MIN
+        bcc _scd_no
+
+        sec
+        rts
+_scd_no:
+        clc
         rts
 
 
@@ -1771,6 +1850,7 @@ planet_saved_beta_mag:  .byte 0
 planet_saved_beta_sgn:  .byte 0
 
 station_active:      .byte 0
+station_spin_tick:   .byte 0
 station_x_lo         = STATION_SLOT + INWK_X_LO
 station_x_hi         = STATION_SLOT + INWK_X_HI
 station_x_sgn        = STATION_SLOT + INWK_X_SGN

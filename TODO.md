@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-08
+Last updated: 2026-05-09
 
 ## Current Baseline
 
@@ -48,6 +48,13 @@ Last updated: 2026-05-08
       / engine drone all gated on `qq12 = 0`. Cockpit chrome + dashboard bars
       always draw. F1 split: docked -> `launch`, flying -> front view.
       `bay_init` and `launch` flip the flag and update the row-1 HUD label.
+- [x] First-pass launch tunnel: `launch` now reuses the normal cockpit and
+      plays a slow Coriolis-slot exit animation before normal space rendering
+      appears. Five nested station-mouth rectangles expand in the viewport with
+      an accelerating progress step, so the ship starts gently and then clears
+      the bay under power. The dashboard, engine drone, and reticle remain
+      live. Static stars are clipped into the growing aperture; planet, ships,
+      and `Front View` are revealed only after the ship clears the bay.
 - [x] Per-view star fields: front (STARS1), rear (STARS6 with sign-flipped
       perspective + alpha-flipped roll), left/right (STARS2 -- delta_x lateral
       motion, cross-coupled pitch `x += beta*y; y -= beta*x_new`, curved
@@ -72,10 +79,11 @@ Last updated: 2026-05-08
       carries negative type markers for those slots, and the current ship-only
       walkers skip them while their specialised update/render routines remain
       in `celestial.asm` until full planet/station dispatch is ported.
-- [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
-      cells to their original bitmap-pointing screen codes -- avoids leaving
-      black character-cell holes that obscure the bitmap underneath. Used by
-      `launch` to clear the docked hint row.
+- [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
+      NCM/text/80-column mode setup, custom character editing, and bitmap
+      `get_pixel` were removed from the linked build. The game keeps only
+      bitmap40 setup, PETSCII string drawing, plotting/lines, flat rectangles,
+      circles, and ellipses.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
 
@@ -149,10 +157,16 @@ Suggested order:
    first-pass station object into a real FRIN/K% station slot when docking and
    scanner-safe-zone logic are ported.
 
-9. **Docking** -- detect collision/proximity with the Coriolis station
-   entry plane, require correct roll alignment (tunnel horizontal), set
-   `qq12 = $FF`, run station break-pattern animation, route to status
-   screen via `bay_init`.
+9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
+   upstream ISDK shape: active station, in-front/close/centred approach, and
+   `|roofv_x_hi| >= 80` so the slot is roughly horizontal. Successful docking
+   stops the engine, clears flight state, empties FRIN, and routes through
+   `bay_init` to the full-screen Status page. First-pass LAUN-style launch
+   tunnel now reuses the cockpit and expands the station mouth before exposing
+   normal flight. Still TODO: exact SPS1
+   approach-cone vector check, hostile-station rejection, low-speed
+   collision/damage, high-speed crash-to-DEATH, and the original LAUN
+   break-pattern details.
 
 10. **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
     per manual at p.39 (Food..Alien Items). Use upstream's GVL / TT151 /

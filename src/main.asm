@@ -300,12 +300,10 @@ act_table:
 ; Graphics library (copied from m65-fcm; do not edit in place - re-sync from upstream).
 ;=======================================================================================
         .include "graphics/fcm.asm"
-        .include "graphics/ncm.asm"
 ;        .include "graphics/ncm_scroll.asm"
         .include "graphics/text.asm"
         .include "graphics/bitmap.asm"
-        .include "graphics/gradient.asm"
-        .include "graphics/gradfill.asm"
+fill_hline = draw_line
         .include "graphics/rectangle.asm"
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
