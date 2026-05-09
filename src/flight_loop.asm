@@ -32,17 +32,15 @@ cb_idx        = $AF                     ; loop counter
 ; It now lives in main RAM next to cb_a_wx/wy/z_sgn in ships.asm so cobras
 ; A and B share an identical position-block layout, which lets tactics and
 ; mveit address either ship through one pointer instead of two routines.
-cb_zangle     = $CF                     ; angle driving the Z sweep, 0..63
 
 ; ZP pointer to the active ship's orientation block (12 bytes, packed).
 ; Read by compute_effective_orientation and set_orientation_from_yaw, both
 ; via (cur_orient_ptr),y -- so it must live in zero page.
 cur_orient_ptr = $D0                    ; word
 
-; ZP pointers used by the small-angle rotation primitives. rotate_pos_pair_inplace
-; rotates two 16-bit signed-magnitude axes (3 bytes each) referenced via
-; (pos_a_ptr),y and (pos_b_ptr),y. orient_vec_ptr addresses a 4-byte packed
-; orientation vector for the orient-rotation helpers.
+; ZP pointers used by the small-angle rotation primitives. pos_a_ptr/pos_b_ptr
+; address 16-bit signed-magnitude position axes (3 bytes each); orient_vec_ptr
+; addresses a 16-bit orientation vector for the orient-rotation helpers.
 pos_a_ptr      = $D2                    ; word
 pos_b_ptr      = $D4                    ; word
 orient_vec_ptr = $D6                    ; word
@@ -261,6 +259,7 @@ CHART_JOY_TICK_DIV = 4                  ; repeat chart cursor at ~12.5 Hz while 
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
+HYPERSPACE_COUNTDOWN_DELAY = 15         ; vblanks per visible countdown number
 
 animate_cobra:
         ; main_entry now routes through bay_init before this main loop, so
@@ -1674,7 +1673,7 @@ _hca_store_label_row:
         sta hyp_countdown
 _hca_outer:
         jsr hyperspace_draw_countdown
-        lda #5
+        lda #HYPERSPACE_COUNTDOWN_DELAY
         sta hyp_delay
 _hca_delay:
         jsr audio_update_frame

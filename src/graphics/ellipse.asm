@@ -1,36 +1,17 @@
 ;=======================================================================================
-; draw_ellipse - Draw an ellipse (outline or filled)
+; draw_ellipse - Draw an ellipse outline
 ; Input: elip_cx (16-bit), elip_cy (8-bit), elip_rx (8-bit), elip_ry (8-bit)
 ;        elip_col (8-bit)
-;        elip_grad (8-bit): reserved; gradients are not linked in this game
-;        Carry: clear=outline, set=filled
-; Automatically doubles x offsets in 80-col mode for correct aspect ratio
 ; Outline: 128 parametric line segments via sine table
-; Filled:  scanline fill using integer square root
 ;=======================================================================================
 elip_cx:    .word 0
 elip_cy:    .byte 0
 elip_rx:    .byte 0
 elip_ry:    .byte 0
 elip_col:   .byte 0
-elip_grad:  .byte 0             ; reserved compatibility byte
 
 draw_ellipse:
-        ; Save fill flag from carry FIRST
-        lda #0
-        rol
-        sta _el_fill
-
-        lda _el_fill
-        bne _el_do_fill
         jsr _el_draw_outline
-        rts
-
-_el_do_fill:
-        lda elip_ry
-        beq _el_exit
-        jsr _el_draw_filled
-_el_exit:
         rts
 
 
@@ -126,13 +107,6 @@ _el_compute_point:
         sta _el_offset
         lda #0
         sta _el_offset+1
-
-        lda screen_mode
-        cmp #80
-        bne +
-        asl _el_offset
-        rol _el_offset+1
-+
         lda _el_sin_neg
         bne _el_cp_x_sub
 
@@ -191,146 +165,6 @@ _el_cp_y_store:
 
 
 ;---------------------------------------------------------------------------------------
-; _el_draw_filled - Scanline fill, flat colour only
-;---------------------------------------------------------------------------------------
-_el_draw_filled:
-        ; Precompute ry^2
-        lda elip_ry
-        ldx elip_ry
-        jsr _el_mul8x8_hw
-        lda _el_mul_result
-        sta _el_ry2
-        lda _el_mul_result+1
-        sta _el_ry2+1
-
-        lda #0
-        sta _el_dy
-
-_el_fill_loop:
-        ; Compute dy^2
-        lda _el_dy
-        ldx _el_dy
-        jsr _el_mul8x8_hw
-
-        ; remainder = ry^2 - dy^2
-        sec
-        lda _el_ry2
-        sbc _el_mul_result
-        sta _el_sqrt_in
-        lda _el_ry2+1
-        sbc _el_mul_result+1
-        sta _el_sqrt_in+1
-
-        jsr _el_isqrt
-
-        ldx elip_rx
-        jsr _el_mul8x8_hw
-
-        lda _el_mul_result
-        sta _el_div_num
-        lda _el_mul_result+1
-        sta _el_div_num+1
-        lda elip_ry
-        sta _el_divisor
-        jsr _el_div16x8
-
-        ; Apply 80-col aspect ratio doubling
-        lda screen_mode
-        cmp #80
-        bne +
-        asl _el_div_num
-        rol _el_div_num+1
-+
-        lda _el_div_num
-        sta _el_half_w
-        lda _el_div_num+1
-        sta _el_half_w+1
-
-        ; Precompute x0 = cx - half_w
-        sec
-        lda elip_cx
-        sbc _el_half_w
-        sta _el_x0
-        lda elip_cx+1
-        sbc _el_half_w+1
-        sta _el_x0+1
-        bpl +
-        lda #0
-        sta _el_x0
-        sta _el_x0+1
-+
-        ; Precompute x1 = cx + half_w
-        clc
-        lda elip_cx
-        adc _el_half_w
-        sta _el_x1
-        lda elip_cx+1
-        adc _el_half_w+1
-        sta _el_x1+1
-
-        ; --- Top half: hline at cy - dy ---
-        sec
-        lda elip_cy
-        sbc _el_dy
-        bcc _el_skip_top
-        cmp #200
-        bcs _el_skip_top
-        sta line_y0
-        sta line_y1
-        jsr _el_set_line_col
-        lda _el_x0
-        sta line_x0
-        lda _el_x0+1
-        sta line_x0+1
-        lda _el_x1
-        sta line_x1
-        lda _el_x1+1
-        sta line_x1+1
-        jsr fill_hline
-
-_el_skip_top:
-        ; --- Bottom half: hline at cy + dy (skip if dy=0) ---
-        lda _el_dy
-        beq _el_next_dy
-
-        clc
-        lda elip_cy
-        adc _el_dy
-        bcs _el_next_dy
-        cmp #200
-        bcs _el_next_dy
-        sta line_y0
-        sta line_y1
-        jsr _el_set_line_col
-        lda _el_x0
-        sta line_x0
-        lda _el_x0+1
-        sta line_x0+1
-        lda _el_x1
-        sta line_x1
-        lda _el_x1+1
-        sta line_x1+1
-        jsr fill_hline
-
-_el_next_dy:
-        inc _el_dy
-        lda _el_dy
-        cmp elip_ry
-        bcc _el_fill_loop
-        beq _el_fill_loop
-        rts
-
-;---------------------------------------------------------------------------------------
-; _el_set_line_col - Set flat fill color
-; Input: line_y0 already set
-;---------------------------------------------------------------------------------------
-_el_set_line_col:
-        lda elip_col
-        sta line_col
-        rts
-
-
-;---------------------------------------------------------------------------------------
 ; _el_get_sin (unchanged)
 ;---------------------------------------------------------------------------------------
 _el_get_sin:
@@ -366,97 +200,6 @@ _el_sin_q1:
         rts
 
 
-;---------------------------------------------------------------------------------------
-; _el_isqrt (unchanged)
-;---------------------------------------------------------------------------------------
-_el_isqrt:
-        lda #0
-        sta _el_sqrt_root
-        sta _el_sqrt_rem
-        sta _el_sqrt_rem+1
-        ldx #8
-
-_el_sq_loop:
-        asl _el_sqrt_in
-        rol _el_sqrt_in+1
-        rol _el_sqrt_rem
-        rol _el_sqrt_rem+1
-        asl _el_sqrt_in
-        rol _el_sqrt_in+1
-        rol _el_sqrt_rem
-        rol _el_sqrt_rem+1
-
-        asl _el_sqrt_root
-
-        lda _el_sqrt_root
-        asl
-        clc
-        adc #1
-        sta _el_sqrt_test
-        lda #0
-        adc #0
-        sta _el_sqrt_test+1
-
-        lda _el_sqrt_rem+1
-        cmp _el_sqrt_test+1
-        bcc _el_sq_skip
-        bne _el_sq_sub
-        lda _el_sqrt_rem
-        cmp _el_sqrt_test
-        bcc _el_sq_skip
-
-_el_sq_sub:
-        sec
-        lda _el_sqrt_rem
-        sbc _el_sqrt_test
-        sta _el_sqrt_rem
-        lda _el_sqrt_rem+1
-        sbc _el_sqrt_test+1
-        sta _el_sqrt_rem+1
-        inc _el_sqrt_root
-
-_el_sq_skip:
-        dex
-        bne _el_sq_loop
-
-        ; Round to nearest
-        lda _el_sqrt_rem+1
-        bne _el_sq_round
-        lda _el_sqrt_rem
-        cmp _el_sqrt_root
-        bcc _el_sq_done
-        beq _el_sq_done
-
-_el_sq_round:
-        inc _el_sqrt_root
-
-_el_sq_done:
-        lda _el_sqrt_root
-        rts
-
-
-;---------------------------------------------------------------------------------------
-; _el_mul8x8 (unchanged)
-;---------------------------------------------------------------------------------------
-_el_mul8x8:
-        sta _el_mul_a
-        stx _el_mul_b
-        lda #0
-        sta _el_mul_result
-        sta _el_mul_result+1
-        ldx #8
--       lsr _el_mul_b
-        bcc +
-        clc
-        lda _el_mul_result+1
-        adc _el_mul_a
-        sta _el_mul_result+1
-+       ror _el_mul_result+1
-        ror _el_mul_result
-        dex
-        bne -
-        rts
-
 ;---- hardware accelerated
 _el_mul8x8_hw:
         ; Input: A = multiplicand, X = multiplier
@@ -482,26 +225,6 @@ _el_mul8x8_hw:
         rts
 
 ;---------------------------------------------------------------------------------------
-; _el_div16x8 (unchanged)
-;---------------------------------------------------------------------------------------
-_el_div16x8:
-        lda #0
-        sta _el_div_rem
-        ldx #16
--       asl _el_div_num
-        rol _el_div_num+1
-        rol _el_div_rem
-        lda _el_div_rem
-        cmp _el_divisor
-        bcc +
-        sbc _el_divisor
-        sta _el_div_rem
-        inc _el_div_num
-+       dex
-        bne -
-        rts
-
-;---------------------------------------------------------------------------------------
 ; Sine table (unchanged)
 ;---------------------------------------------------------------------------------------
 _el_sin_table:
@@ -518,7 +241,6 @@ _el_sin_table:
 ;---------------------------------------------------------------------------------------
 ; Working variables
 ;---------------------------------------------------------------------------------------
-_el_fill:       .byte 0
 _el_angle:      .byte 0
 _el_sin_angle:  .byte 0
 _el_sin_neg:    .byte 0
@@ -529,18 +251,4 @@ _el_prev_x:     .word 0
 _el_prev_y:     .byte 0
 _el_first_x:    .word 0
 _el_first_y:    .byte 0
-_el_dy:         .byte 0
-_el_ry2:        .word 0
-_el_half_w:     .word 0
-_el_x0:         .word 0
-_el_x1:         .word 0
-_el_mul_a:      .byte 0
-_el_mul_b:      .byte 0
 _el_mul_result: .word 0
-_el_div_num:    .word 0
-_el_div_rem:    .byte 0
-_el_divisor:    .byte 0
-_el_sqrt_in:    .word 0
-_el_sqrt_root:  .byte 0
-_el_sqrt_rem:   .word 0
-_el_sqrt_test:  .word 0

@@ -194,8 +194,6 @@ local_chart_draw_body:
         sta circ_r
         lda #$01
         sta circ_col
-        lda #0
-        sta circ_grad
         sec
         jmp draw_circle
 

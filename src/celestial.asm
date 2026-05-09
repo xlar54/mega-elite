@@ -19,6 +19,7 @@ PLANET_HYPER_UNIT_HI = >8192
 PLANET_WORLD_RADIUS = 3072
 PLANET_MIN_RADIUS   = 3
 PLANET_MAX_RADIUS   = 248
+PLANET_DETAILS_ENABLED = 0
 PLANET_DETAIL_MIN_R = 6
 PLANET_DETAIL_MAX_R = 127
 PLANET_DETAIL_STEP  = 4
@@ -170,14 +171,6 @@ planet_seed_units_to_hi:
 ;   y  = K2 - beta * z
 ;   x  = x + alpha * y
 ;   z  = z - player_speed
-;
-; rotate_pos_pair_inplace implements:
-;   a = a - b * theta
-;   b = b + a_new * theta
-;
-; so MV40 maps to:
-;   rotate (y, x) by +alpha
-;   rotate (z, y) by -beta
 ;
 ; Uses:
 ;   mveit_alpha_mag/sgn, mveit_beta_mag/sgn  (prepared by mveit_advance)
@@ -582,40 +575,6 @@ _scd_no:
 
 
 ;---------------------------------------------------------------------------------------
-; rotate_planet_90cw_step - one F1/F3/F5/F7 right-view step:
-;   (x,y,z) -> (-z,y,x)
-; Same transform as rotate_all_ships_90cw_step.
-;---------------------------------------------------------------------------------------
-rotate_planet_90cw_step:
-        lda planet_active
-        bne _rp90_active
-        rts
-_rp90_active:
-        lda planet_x_lo
-        sta planet_tmp_lo
-        lda planet_x_hi
-        sta planet_tmp_hi
-        lda planet_x_sgn
-        sta planet_tmp_sgn
-
-        lda planet_z_lo
-        sta planet_x_lo
-        lda planet_z_hi
-        sta planet_x_hi
-        lda planet_z_sgn
-        eor #$80
-        sta planet_x_sgn
-
-        lda planet_tmp_lo
-        sta planet_z_lo
-        lda planet_tmp_hi
-        sta planet_z_hi
-        lda planet_tmp_sgn
-        sta planet_z_sgn
-        rts
-
-
-;---------------------------------------------------------------------------------------
 ; planet_prepare_star_occlusion - cache this frame's projected planet disc.
 ;
 ; Stars are drawn before the planet outline, so the starfield needs a cheap
@@ -756,7 +715,9 @@ _rpl_visible:
 
         jsr planet_draw_circle_outline
 
+.if PLANET_DETAILS_ENABLED != 0
         jsr planet_draw_details
+.endif
 
         lda #0
         sta plot_clip_enabled
@@ -802,17 +763,11 @@ _rpl_radius_store:
 
 
 planet_build_occlusion_bounds:
-        ; xrad = r, doubled in 80-column mode to match planet drawing.
+        ; xrad = r in fixed 40-column bitmap mode.
         lda planet_screen_r
         sta planet_occ_xrad_lo
         lda #0
         sta planet_occ_xrad_hi
-        lda screen_mode
-        cmp #80
-        bne _pbob_xrad_ready
-        asl planet_occ_xrad_lo
-        rol planet_occ_xrad_hi
-_pbob_xrad_ready:
         lda planet_screen_x_lo
         sta planet_occ_cx_lo
         lda planet_screen_x_hi
@@ -1036,14 +991,6 @@ _pco_loop:
         sta pco_yh
         lda #0
         sta pco_yh+1
-        lda screen_mode
-        cmp #80
-        bne _pco_no_scale
-        asl pco_xh
-        rol pco_xh+1
-        asl pco_yh
-        rol pco_yh+1
-_pco_no_scale:
         jsr _pco_plot_8
 
         lda pco_d+1
@@ -1260,6 +1207,7 @@ _pco_skip:
 ; For each segment, z = u_z*cos + v_z*sin decides whether that point is on the
 ; near half of the sphere; only near-half line segments are drawn.
 ;---------------------------------------------------------------------------------------
+.if PLANET_DETAILS_ENABLED != 0
 planet_draw_details:
         lda planet_screen_r
         cmp #PLANET_DETAIL_MIN_R
@@ -1286,16 +1234,12 @@ _pdd_visible:
 
 
 _pdd_load_nose_u:
-        lda #1
-        sta pde_scale_double
         lda eff_nosev_xmag
         ldx eff_nosev_xsgn
         jsr _pde_scale_axis
         sta pde_ux_mag
         stx pde_ux_sgn
 
-        lda #0
-        sta pde_scale_double
         lda eff_nosev_ymag
         ldx eff_nosev_ysgn
         jsr _pde_scale_axis
@@ -1310,16 +1254,12 @@ _pdd_load_nose_u:
 
 
 _pdd_load_roof_v:
-        lda #1
-        sta pde_scale_double
         lda eff_roofv_xmag
         ldx eff_roofv_xsgn
         jsr _pde_scale_axis
         sta pde_vx_mag
         stx pde_vx_sgn
 
-        lda #0
-        sta pde_scale_double
         lda eff_roofv_ymag
         ldx eff_roofv_ysgn
         jsr _pde_scale_axis
@@ -1334,16 +1274,12 @@ _pdd_load_roof_v:
 
 
 _pdd_load_side_v:
-        lda #1
-        sta pde_scale_double
         lda eff_sidev_xmag
         ldx eff_sidev_xsgn
         jsr _pde_scale_axis
         sta pde_vx_mag
         stx pde_vx_sgn
 
-        lda #0
-        sta pde_scale_double
         lda eff_sidev_ymag
         ldx eff_sidev_ysgn
         jsr _pde_scale_axis
@@ -1358,8 +1294,9 @@ _pdd_load_side_v:
 
 
 ; Scale one effective-orientation component by the current screen radius.
-; X components are doubled in 80-column mode to match draw_circle's aspect.
-; Inputs: A=0..255 magnitude, X=sign, pde_scale_double=1 for screen X.
+; The renderer now uses a single 320-pixel/40-column bitmap path, so screen X
+; and Y detail components match the same scale as the planet limb.
+; Inputs: A=0..255 magnitude, X=sign.
 ; Outputs: A=screen-pixel magnitude, X=sign.
 _pde_scale_axis:
         stx pde_tmp_sgn
@@ -1375,12 +1312,6 @@ _pde_scale_axis:
         sta MULTINB+2
         sta MULTINB+3
         lda MULTOUT+1                  ; radius * component / 256
-        ldy pde_scale_double
-        beq _pdesa_done
-        asl
-        bcc _pdesa_done
-        lda #255
-_pdesa_done:
         ldx pde_tmp_sgn
         rts
 
@@ -1615,6 +1546,7 @@ _pde_y_neg:
         sbc pde_comp_mag
         sta pde_curr_y
         rts
+.endif
 
 
 ;---------------------------------------------------------------------------------------
@@ -1669,8 +1601,6 @@ _rst_draw:
 ;---------------------------------------------------------------------------------------
 ; planet_circle_visible_in_viewport - C=1 if the projected planet circle should
 ; be drawn, C=0 if it is fully outside the flight viewport or too close/large.
-; draw_circle doubles horizontal offsets in 80-column mode, so use the same
-; aspect-corrected x radius for the left/right checks.
 ;---------------------------------------------------------------------------------------
 planet_circle_visible_in_viewport:
         ; Reject if bottom edge is above the viewport: y + r < top.
@@ -1703,17 +1633,11 @@ _pcfv_y_overlaps:
         bcs _pcfv_no
 _pcfv_y_ok:
 
-        ; xrad = r, doubled in 80-column mode to match draw_circle.
+        ; xrad = r in fixed 40-column bitmap mode.
         lda planet_screen_r
         sta planet_tmp_lo
         lda #0
         sta planet_tmp_hi
-        lda screen_mode
-        cmp #80
-        bne _pcfv_xrad_ready
-        asl planet_tmp_lo
-        rol planet_tmp_hi
-_pcfv_xrad_ready:
 
         ; Reject if right edge is left of the viewport: x + xrad < 0.
         clc
@@ -1751,6 +1675,7 @@ _pcfv_no:
 ; the flight viewport. Detail lines use draw_line, so keep them to the same
 ; safe case upstream uses after CIRCLE: no off-screen endpoints.
 ;---------------------------------------------------------------------------------------
+.if PLANET_DETAILS_ENABLED != 0
 planet_details_fit_in_viewport:
         ; y - r >= top
         sec
@@ -1778,17 +1703,11 @@ planet_details_fit_in_viewport:
         cmp #COBRA_VP_BOT
         bcs _pdfv_no
 
-        ; xrad = r, doubled in 80-column mode to match draw_circle.
+        ; xrad = r in fixed 40-column bitmap mode.
         lda planet_screen_r
         sta planet_tmp_lo
         lda #0
         sta planet_tmp_hi
-        lda screen_mode
-        cmp #80
-        bne _pdfv_xrad_ready
-        asl planet_tmp_lo
-        rol planet_tmp_hi
-_pdfv_xrad_ready:
 
         ; x - xrad >= 0
         sec
@@ -1818,6 +1737,7 @@ _pdfv_yes:
 _pdfv_no:
         clc
         rts
+.endif
 
 
 planet_active:       .byte 0
@@ -1871,7 +1791,7 @@ pco_px_hi:           .byte 0
 pco_py_lo:           .byte 0
 pco_py_hi:           .byte 0
 
-pde_scale_double:    .byte 0
+.if PLANET_DETAILS_ENABLED != 0
 pde_tmp_sgn:         .byte 0
 pde_angle:           .byte 0
 pde_first:           .byte 0
@@ -1907,6 +1827,7 @@ pde_prev_y:          .byte 0
 pde_prev_visible:    .byte 0
 pde_delta_lo:        .byte 0
 pde_delta_hi:        .byte 0
+.endif
 planet_saved_alpha_mag: .byte 0
 planet_saved_alpha_sgn: .byte 0
 planet_saved_beta_mag:  .byte 0

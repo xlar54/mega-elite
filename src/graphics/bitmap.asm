@@ -18,15 +18,9 @@ init_bitmap:
         lda #>CHAR_CODE_BASE
         sta _ib_code+1
         
-        ; Set count based on screen mode
-        ldx #0
-        lda screen_mode
-        cmp #80
-        bne +
-        ldx #2
-+       lda _ib_counts,x
+        lda #<1000
         sta _ib_cnt
-        lda _ib_counts+1,x
+        lda #>1000
         sta _ib_cnt+1
         
 _ib_loop:
@@ -62,7 +56,6 @@ _ib_loop:
 
 _ib_code:   .word 0
 _ib_cnt:    .word 0
-_ib_counts: .word 1000, 3000    ; 40-col, 80-col
 
 ;=======================================================================================
 ; clear_bitmap - Clear all pixel data to a single color
@@ -71,13 +64,9 @@ _ib_counts: .word 1000, 3000    ; 40-col, 80-col
 clear_bitmap:
         sta _cb_fill
 
-        lda screen_mode
-        cmp #80
-        beq _cb_80col
-
         ; 40-col: single DMA, 64000 bytes at $40000
         lda _cb_fill
-        sta _cb_40_val
+        sta _cb_val
         lda #$00
         sta $D707
         .byte $80, $00          ; source MB = $00
@@ -85,51 +74,13 @@ clear_bitmap:
         .byte $00               ; end options
         .byte $03               ; fill
         .word 64000             ; count
-_cb_40_val:
+_cb_val:
         .byte $00, $00          ; fill value (self-modified)
         .byte $00               ; src bank
         .word $0000             ; dest addr
         .byte $04               ; dest bank ($40000)
         .byte $00               ; cmd high
         .word $0000             ; modulo
-        rts
-
-_cb_80col:
-        ; 80-col: 128000 bytes = 65536 + 62464 (banks 4+5 only)
-
-        ; DMA 1: 65536 bytes at $40000
-        lda _cb_fill
-        sta _cb_80_val1
-        lda #$00
-        sta $D707
-        .byte $81, $00
-        .byte $00
-        .byte $03
-        .word $0000             ; count 0 = 65536
-_cb_80_val1:
-        .byte $00, $00
-        .byte $00
-        .word $0000
-        .byte $04               ; bank 4
-        .byte $00
-        .word $0000
-
-        ; DMA 2: 62464 bytes at $50000 (128000 - 65536)
-        lda _cb_fill
-        sta _cb_80_val2
-        lda #$00
-        sta $D707
-        .byte $81, $00
-        .byte $00
-        .byte $03
-        .word 62464
-_cb_80_val2:
-        .byte $00, $00
-        .byte $00
-        .word $0000
-        .byte $05               ; bank 5
-        .byte $00
-        .word $0000
         rts
 
 _cb_fill: .byte 0
@@ -140,29 +91,13 @@ _cb_fill: .byte 0
 ;=======================================================================================
 clear_color_ram:
 
-        ; Self-modify counts based on mode
-        ldx #0
-        lda screen_mode
-        cmp #80
-        bne +
-        ldx #2
-+       lda _ccr_byte_counts,x
-        sta _ccr_dma1_cnt
-        lda _ccr_byte_counts+1,x
-        sta _ccr_dma1_cnt+1
-        lda _ccr_pos_counts,x
-        sta _ccr_dma2_cnt
-        lda _ccr_pos_counts+1,x
-        sta _ccr_dma2_cnt+1
-
         ; DMA 1: Fill all bytes with $00 (clears NCM/GOTO bits)
         lda #$00
         sta $D707
         .byte $81, $FF          ; dest MB
         .byte $00               ; end options
         .byte $03               ; fill command
-_ccr_dma1_cnt:
-        .word 5500              ; count (self-modified)
+        .word 2000              ; 1000 positions x 2 bytes
         .byte $00, $00          ; fill value = $00
         .byte $00               ; src bank
         .word $0000             ; dest = $FF80000
@@ -178,8 +113,7 @@ _ccr_dma1_cnt:
         .byte $84, $00          ; dest step fraction = 0
         .byte $00               ; end options
         .byte $03               ; fill command
-_ccr_dma2_cnt:
-        .word 2750              ; count (self-modified)
+        .word 1000              ; 1000 odd color bytes
         .byte $01, $00          ; fill value = $01
         .byte $00               ; src bank
         .word $0001             ; dest = $FF80001 (odd bytes)
@@ -187,9 +121,6 @@ _ccr_dma2_cnt:
         .byte $00               ; cmd high
         .word $0000             ; modulo
         rts
-
-_ccr_byte_counts: .word 2000, 5500     ; total bytes: 40-col, 80-col
-_ccr_pos_counts:  .word 1000, 2750     ; positions: 40-col, 80-col
 
 
 ;=======================================================================================
@@ -200,7 +131,7 @@ _ccr_pos_counts:  .word 1000, 2750     ; positions: 40-col, 80-col
 ;
 ; Where: char_col = x / 8,  char_row = y / 8
 ;        pixel_x  = x & 7,  pixel_y  = y & 7
-;        columns  = 40 (or 80)
+;        columns  = 40
 ;
 ; Keep the pixel path off the shared MEGA65 math unit. Projection and star motion
 ; use the hardware divider/multiplier heavily, so this routine uses shifts and a
@@ -294,27 +225,13 @@ _pp_no_clip:
 
         ; Row base = CHAR_DATA + char_row * columns * 64.
         ldx _pp_char_row
-        lda screen_mode
-        cmp #80
-        beq _pp_80col
-
         lda #0
         sta PTR
         lda _pp_row40_mid,x
         sta PTR+1
         lda bitmap_draw_bank
         sta PTR+2
-        jmp _pp_add_col
 
-_pp_80col:
-        lda #0
-        sta PTR
-        lda _pp_row80_mid,x
-        sta PTR+1
-        lda _pp_row80_bank,x
-        sta PTR+2
-
-_pp_add_col:
         ; char_base = row_base + char_col * 64
         clc
         lda PTR
@@ -352,18 +269,10 @@ _pp_char_row:   .byte 0
 _pp_pixel_x:    .byte 0
 _pp_pixel_y:    .byte 0
 _pp_char_off:   .word 0
-_pp_tmp:        .byte 0, 0, 0
-_pp_tmp2:       .word 0
 
 _pp_row40_mid:
         .byte $00,$0a,$14,$1e,$28,$32,$3c,$46,$50,$5a,$64,$6e,$78
         .byte $82,$8c,$96,$a0,$aa,$b4,$be,$c8,$d2,$dc,$e6,$f0
-_pp_row80_mid:
-        .byte $00,$14,$28,$3c,$50,$64,$78,$8c,$a0,$b4,$c8,$dc,$f0
-        .byte $04,$18,$2c,$40,$54,$68,$7c,$90,$a4,$b8,$cc,$e0
-_pp_row80_bank:
-        .byte $04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04,$04
-        .byte $05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05,$05
 
 
 ;=======================================================================================

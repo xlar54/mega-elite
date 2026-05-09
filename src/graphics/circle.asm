@@ -5,23 +5,15 @@
 
 
 ;=======================================================================================
-; draw_circle - Draw circle (outline or filled) using midpoint algorithm
+; draw_circle - Draw circle outline using midpoint algorithm
 ; Input: circ_cx (16-bit), circ_cy (8-bit), circ_r (8-bit), circ_col (8-bit)
-;        circ_grad (8-bit): reserved; gradients are not linked in this game
-;        Carry: clear=outline, set=filled
-; Automatically doubles x offsets in 80-col mode for correct aspect ratio
 ;=======================================================================================
 circ_cx:    .word 0
 circ_cy:    .byte 0
 circ_r:     .byte 0
 circ_col:   .byte 0
-circ_grad:  .byte 0             ; reserved compatibility byte
 
 draw_circle:
-        lda #0
-        rol
-        sta _cr_fill
-
         lda #0
         sta _cr_x
         lda circ_r
@@ -41,7 +33,7 @@ _cr_loop:
         beq +
         bcs _cr_done
 +
-        ; Compute aspect-corrected horizontal offsets
+        ; Compute horizontal offsets
         lda _cr_x
         sta _cr_xh
         lda #0
@@ -51,22 +43,7 @@ _cr_loop:
         lda #0
         sta _cr_yh+1
 
-        lda screen_mode
-        cmp #80
-        bne _cr_no_scale
-        asl _cr_xh
-        rol _cr_xh+1
-        asl _cr_yh
-        rol _cr_yh+1
-_cr_no_scale:
-
-        lda _cr_fill
-        bne _cr_do_fill
         jsr _cr_plot_8
-        jmp _cr_update
-
-_cr_do_fill:
-        jsr _cr_fill_lines
 
 _cr_update:
         lda _cr_d+1
@@ -281,152 +258,8 @@ _cr_plot_8:
         rts
 
 ;---------------------------------------------------------------------------------------
-; _cr_fill_lines - Draw 4 horizontal lines for filled circle
-; Uses flat horizontal draw_line spans via fill_hline.
-;---------------------------------------------------------------------------------------
-_cr_fill_lines:
-        ; Line 1: cy+y from cx-xh to cx+xh
-        clc
-        lda circ_cy
-        adc _cr_y
-        bcs _cr_fl_skip1
-        cmp #200
-        bcs _cr_fl_skip1
-        sta line_y0
-        sta line_y1
-        jsr _cr_set_line_col    ; sets line_col based on line_y0
-        sec
-        lda circ_cx
-        sbc _cr_xh
-        sta line_x0
-        lda circ_cx+1
-        sbc _cr_xh+1
-        sta line_x0+1
-        bpl +
-        lda #0
-        sta line_x0
-        sta line_x0+1
-+       clc
-        lda circ_cx
-        adc _cr_xh
-        sta line_x1
-        lda circ_cx+1
-        adc _cr_xh+1
-        sta line_x1+1
-        bmi _cr_fl_skip1
-        jsr fill_hline
-_cr_fl_skip1:
-
-        ; Line 2: cy-y from cx-xh to cx+xh
-        sec
-        lda circ_cy
-        sbc _cr_y
-        bcc _cr_fl_skip2
-        cmp #200
-        bcs _cr_fl_skip2
-        sta line_y0
-        sta line_y1
-        jsr _cr_set_line_col
-        sec
-        lda circ_cx
-        sbc _cr_xh
-        sta line_x0
-        lda circ_cx+1
-        sbc _cr_xh+1
-        sta line_x0+1
-        bpl +
-        lda #0
-        sta line_x0
-        sta line_x0+1
-+       clc
-        lda circ_cx
-        adc _cr_xh
-        sta line_x1
-        lda circ_cx+1
-        adc _cr_xh+1
-        sta line_x1+1
-        bmi _cr_fl_skip2
-        jsr fill_hline
-_cr_fl_skip2:
-
-        ; Line 3: cy+x from cx-yh to cx+yh
-        clc
-        lda circ_cy
-        adc _cr_x
-        bcs _cr_fl_skip3
-        cmp #200
-        bcs _cr_fl_skip3
-        sta line_y0
-        sta line_y1
-        jsr _cr_set_line_col
-        sec
-        lda circ_cx
-        sbc _cr_yh
-        sta line_x0
-        lda circ_cx+1
-        sbc _cr_yh+1
-        sta line_x0+1
-        bpl +
-        lda #0
-        sta line_x0
-        sta line_x0+1
-+       clc
-        lda circ_cx
-        adc _cr_yh
-        sta line_x1
-        lda circ_cx+1
-        adc _cr_yh+1
-        sta line_x1+1
-        bmi _cr_fl_skip3
-        jsr fill_hline
-_cr_fl_skip3:
-
-        ; Line 4: cy-x from cx-yh to cx+yh
-        sec
-        lda circ_cy
-        sbc _cr_x
-        bcc _cr_fl_skip4
-        cmp #200
-        bcs _cr_fl_skip4
-        sta line_y0
-        sta line_y1
-        jsr _cr_set_line_col
-        sec
-        lda circ_cx
-        sbc _cr_yh
-        sta line_x0
-        lda circ_cx+1
-        sbc _cr_yh+1
-        sta line_x0+1
-        bpl +
-        lda #0
-        sta line_x0
-        sta line_x0+1
-+       clc
-        lda circ_cx
-        adc _cr_yh
-        sta line_x1
-        lda circ_cx+1
-        adc _cr_yh+1
-        sta line_x1+1
-        bmi _cr_fl_skip4
-        jsr fill_hline
-_cr_fl_skip4:
-        rts
-
-;---------------------------------------------------------------------------------------
-; _cr_set_line_col - Set flat fill color
-; Input: line_y0 already set to the scanline Y
-;---------------------------------------------------------------------------------------
-_cr_set_line_col:
-        lda circ_col
-        sta line_col
-        rts
-
-;---------------------------------------------------------------------------------------
 ; Circle working variables
 ;---------------------------------------------------------------------------------------
-_cr_fill:   .byte 0
 _cr_x:      .byte 0
 _cr_y:      .byte 0
 _cr_d:      .word 0

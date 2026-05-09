@@ -14,9 +14,6 @@
 ;     camera_axis_add      : 16-bit signed-mag base + 8-bit signed-mag delta
 ;
 ;   --- Rotation primitives ---
-;     rotate_pos_pair_inplace : Minsky-form 16-bit rotation of two position
-;       axes (lo, hi, sgn triples). Used by mveit_advance_one's player
-;       view-rotation step.
 ;     mvs5                   : upstream Elite MVS5 -- rotate one orient
 ;       component pair (e.g. roofv_x/nosev_x) by a fixed 1/16 rad with
 ;       (1-1/512) damping, 16-bit precision. Used for ship self-rotation.
@@ -368,146 +365,6 @@ _caa_same:
 
 
 ;---------------------------------------------------------------------------------------
-; rotate_pos_pair_inplace - small-angle rotation of two 16-bit signed-magnitude
-; axes by an 8-bit signed angle (theta), Minsky form:
-;
-;   step 1: new_a = a - b * theta / 256       (uses OLD b)
-;   step 2: new_b = b + new_a * theta / 256   (uses just-updated a)
-;
-; This matches Elite's MVEIT Part 5 sequence (elite-source.asm:41212), which
-; interleaves alpha and beta rotations using the latest value at each step.
-; The Minsky reordering -- apply delta_a before computing delta_b -- is
-; area-preserving to second order in theta, so position magnitudes don't
-; drift the way standard linearized rotation (compute both deltas from old
-; values, then apply) does. Reduces the cleanup work TIDY has to do later.
-;
-; Inputs:  pos_a_ptr -> 3 bytes (lo, hi, sgn) for axis a
-;          pos_b_ptr -> 3 bytes (lo, hi, sgn) for axis b
-;          rot_theta_mag, rot_theta_sgn (8-bit signed-magnitude)
-; Outputs: pos_a_ptr's and pos_b_ptr's bytes mutated in place.
-;---------------------------------------------------------------------------------------
-rotate_pos_pair_inplace:
-        ; --- delta_a = -b * theta / 256 (16-bit signed-mag, sign flipped, OLD b) ---
-        ldy #0
-        lda (pos_b_ptr),y
-        sta MULTINA
-        iny
-        lda (pos_b_ptr),y
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda rot_theta_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT+1
-        sta _rp_delta_a_lo
-        lda MULTOUT+2
-        sta _rp_delta_a_hi
-        ldy #2
-        lda (pos_b_ptr),y
-        eor rot_theta_sgn
-        eor #$80                        ; flip for the leading minus on delta_a
-        and #$80
-        sta _rp_delta_a_sgn
-
-        ; --- a = a + delta_a (sm16_add) -- apply NOW so step 2 sees new a ---
-        ldy #0
-        lda (pos_a_ptr),y
-        sta sma_a_lo
-        iny
-        lda (pos_a_ptr),y
-        sta sma_a_hi
-        ldy #2
-        lda (pos_a_ptr),y
-        sta sma_a_sgn
-        lda _rp_delta_a_lo
-        sta sma_b_lo
-        lda _rp_delta_a_hi
-        sta sma_b_hi
-        lda _rp_delta_a_sgn
-        sta sma_b_sgn
-        jsr sm16_add
-        ldy #0
-        lda sma_out_lo
-        sta (pos_a_ptr),y
-        iny
-        lda sma_out_hi
-        sta (pos_a_ptr),y
-        ldy #2
-        lda sma_out_sgn
-        sta (pos_a_ptr),y
-
-        ; --- delta_b = +a_NEW * theta / 256 (Minsky: uses just-updated a) ---
-        ldy #0
-        lda (pos_a_ptr),y
-        sta MULTINA
-        iny
-        lda (pos_a_ptr),y
-        sta MULTINA+1
-        lda #0
-        sta MULTINA+2
-        sta MULTINA+3
-        lda rot_theta_mag
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT+1
-        sta _rp_delta_b_lo
-        lda MULTOUT+2
-        sta _rp_delta_b_hi
-        ldy #2
-        lda (pos_a_ptr),y
-        eor rot_theta_sgn
-        and #$80
-        sta _rp_delta_b_sgn
-
-        ; --- b = b + delta_b (sm16_add) ---
-        ldy #0
-        lda (pos_b_ptr),y
-        sta sma_a_lo
-        iny
-        lda (pos_b_ptr),y
-        sta sma_a_hi
-        ldy #2
-        lda (pos_b_ptr),y
-        sta sma_a_sgn
-        lda _rp_delta_b_lo
-        sta sma_b_lo
-        lda _rp_delta_b_hi
-        sta sma_b_hi
-        lda _rp_delta_b_sgn
-        sta sma_b_sgn
-        jsr sm16_add
-        ldy #0
-        lda sma_out_lo
-        sta (pos_b_ptr),y
-        iny
-        lda sma_out_hi
-        sta (pos_b_ptr),y
-        ldy #2
-        lda sma_out_sgn
-        sta (pos_b_ptr),y
-        rts
-
-; Per-axis Minsky-form deltas. Cheap labels (leading `_`) are scoped by
-; 64tass to the most recent non-cheap parent, so they have to live in
-; rotate_pos_pair_inplace's scope -- i.e. before the next non-cheap
-; label below.
-_rp_delta_a_lo:  .byte 0
-_rp_delta_a_hi:  .byte 0
-_rp_delta_a_sgn: .byte 0
-_rp_delta_b_lo:  .byte 0
-_rp_delta_b_hi:  .byte 0
-_rp_delta_b_sgn: .byte 0
-
-
-;---------------------------------------------------------------------------------------
 ; pos_add_scaled_axis - add a scaled source axis into a destination axis:
 ;
 ;   dst = dst + (src * theta / 256)
@@ -594,10 +451,9 @@ pos_delta_flip:  .byte 0
 ; cur_pos_ptr points at the 9-byte position block:
 ;   +0..2 = x, +3..5 = y, +6..8 = z
 ;
-; This deliberately does NOT use rotate_pos_pair_inplace twice. The original
-; interleaves roll and pitch and delays the final x update until after pitch has
-; changed y. Updating x during a separate roll pass changes the path whenever
-; alpha and beta are both non-zero.
+; The original interleaves roll and pitch and delays the final x update until
+; after pitch has changed y. Updating x during a separate roll pass changes the
+; path whenever alpha and beta are both non-zero.
 ;---------------------------------------------------------------------------------------
 mveit_rotate_position_block:
         ; y = y - alpha*x
@@ -720,7 +576,7 @@ ca_out_lo:    .byte 0
 ca_out_hi:    .byte 0
 ca_out_sgn:   .byte 0
 
-; Shared theta input for rotate_pos_pair_inplace and rotate_8bit_pair.
+; Shared theta input for pos_add_scaled_axis.
 rot_theta_mag:   .byte 0
 rot_theta_sgn:   .byte 0
 
@@ -993,10 +849,10 @@ mvs4_tmp: .byte 0
 
 
 ;=======================================================================================
-; Higher-level physics: per-frame ship motion (compute_ship_velocity, mveit_advance
-; + advance_a/b), orthonormalisation (project_roofv_perp_nosev, NORM, tidy_ship,
-; mveit_rotate_*_block, rotate_self_pair_*), and the legacy compute_zdist sweep.
-; All move out of cobra.asm intact -- mechanical relocation, no logic changes.
+; Higher-level physics: per-frame ship motion (compute_ship_velocity,
+; mveit_advance), orthonormalisation (tidy_ship), and the MVEIT orientation
+; helpers. These moved out of cobra.asm as the flight model became shared
+; across multiple active ship slots.
 ;=======================================================================================
 ;---------------------------------------------------------------------------------------
 ; compute_ship_velocity - given a ship's orientation block (via cur_orient_ptr)
@@ -2341,14 +2197,8 @@ tidy_v_hi:       .byte 0
 tidy_q_lo:       .byte 0
 tidy_q_hi:       .byte 0
 
-; 16-bit signed-mag dot product on $6000 scale (Gram-Schmidt scratch).
-tidy_dot_lo:     .byte 0
-tidy_dot_hi:     .byte 0
-tidy_dot_sgn:    .byte 0
-
 ; Scalar scratch.
 tidy_base:       .byte 0       ; orient offset of vector being normalised (0/6)
-tidy_iter:       .byte 0       ; loop iteration index
 tidy_t:          .byte 0       ; general scratch
 tidy_num_hi:     .byte 0       ; signed high byte for DVIDT-style divide
 tidy_divisor:    .byte 0       ; signed-mag divisor for DVIDT-style divide
@@ -2520,87 +2370,6 @@ switch_view:
 _sv_done:
         rts
 
-sv_steps:        .byte 0
-
-
-;---------------------------------------------------------------------------------------
-; rotate_all_ships_90cw_step - apply one 90deg "right" step to every ship's
-; position and orientation. Position rotates (x,y,z)->(-z,y,x); orientation
-; vectors rotate the same way. Y component is unchanged throughout.
-;---------------------------------------------------------------------------------------
-rotate_all_ships_90cw_step:
-        ldx #0
-_sv_ship_loop:
-        lda FRIN,x
-        beq _sv_ship_done
-        bmi _sv_ship_skip_celestial
-        stx sv_xsav
-
-        ; Stage this slot's position block through the shared LUT. The block
-        ; layout is wx at +0..2, wy at +3..5, zdist/z_sgn at +6..8.
-        lda ship_pos_lo,x
-        sta cur_pos_ptr
-        lda ship_pos_hi,x
-        sta cur_pos_ptr+1
-
-        ; tmp_x = old wx
-        ldy #0
-        lda (cur_pos_ptr),y
-        sta sv_tmp_lo
-        iny
-        lda (cur_pos_ptr),y
-        sta sv_tmp_hi
-        iny
-        lda (cur_pos_ptr),y
-        sta sv_tmp_sgn
-
-        ; new wx = -old z
-        ldy #6
-        lda (cur_pos_ptr),y
-        ldy #0
-        sta (cur_pos_ptr),y
-        ldy #7
-        lda (cur_pos_ptr),y
-        ldy #1
-        sta (cur_pos_ptr),y
-        ldy #8
-        lda (cur_pos_ptr),y
-        eor #$80
-        ldy #2
-        sta (cur_pos_ptr),y
-
-        ; new z = old wx
-        ldy #6
-        lda sv_tmp_lo
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_tmp_hi
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_tmp_sgn
-        sta (cur_pos_ptr),y
-
-        ; Rotate this slot's orientation vectors through the same right-view
-        ; axis transform so face culling and projected edges stay coherent.
-        ldx sv_xsav
-        lda ship_orient_lo,x
-        sta orient_vec_ptr
-        lda ship_orient_hi,x
-        sta orient_vec_ptr+1
-        jsr rotate_orient_block_90cw_step
-
-        ldx sv_xsav
-_sv_ship_skip_celestial:
-        inx
-        bra _sv_ship_loop
-_sv_ship_done:
-        rts
-
-sv_xsav:         .byte 0
-sv_tmp_lo:       .byte 0
-sv_tmp_hi:       .byte 0
-sv_tmp_sgn:      .byte 0
-
 
 ;---------------------------------------------------------------------------------------
 ; rotate_orient_block_90cw_step - rotate the 18-byte orient block at
@@ -2613,8 +2382,7 @@ sv_tmp_sgn:      .byte 0
 ;   new z = old x
 ;
 ; Equivalently: swap x and z, then negate the sign of new x (which now holds
-; old z). This matches rotate_all_ships_90cw_step's position transform:
-; (x, y, z) -> (-z, y, x).
+; old z): (x, y, z) -> (-z, y, x).
 ;---------------------------------------------------------------------------------------
 rotate_orient_block_90cw_step:
         jsr _rob_rotate_one_vector      ; nosev
@@ -2670,8 +2438,8 @@ _rob_rotate_one_vector:
 ;
 ; Steps (matches the upstream MVEIT pipeline order):
 ;   1. position += nosev * own_speed                  (camera_axis_add per axis)
-;   2a. rotate (wx, wy) by player alpha                (rotate_pos_pair_inplace)
-;   2b. rotate (zdist, wy) by -player beta             (rotate_pos_pair_inplace)
+;   2a. apply player alpha to wx/wy/z using MV40 order (mveit_rotate_position_block)
+;   2b. apply player beta to wx/wy/z using MV40 order  (mveit_rotate_position_block)
 ;   3. z += -player_speed; behind and outside scanner range -> respawn;
 ;                          front overflow -> clamp to COBRA_Z_MAX.
 ;   4. rotate orient block by player alpha + beta      (mveit_rotate_orient_block)
@@ -2727,7 +2495,7 @@ _mvad_skip_tidy:
 
         ; Reuse pos_a_ptr (zero-page) as a scratch indirect-Y target for
         ; the speed dereference; it gets overwritten with the real wx
-        ; pointer in Step 2a before rotate_pos_pair_inplace needs it.
+        ; pointer before mveit_rotate_position_block needs it.
         ldx mvad_slot                   ; tidy_ship clobbered X (when fired)
         lda ship_speed_lo,x
         sta pos_a_ptr
@@ -2985,48 +2753,3 @@ mveit_alpha_mag:  .byte 0
 mveit_alpha_sgn:  .byte 0
 mveit_beta_mag:   .byte 0
 mveit_beta_sgn:   .byte 0
-z_temp_lo:        .byte 0
-z_temp_hi:        .byte 0
-z_temp_sgn:       .byte 0
-
-
-;---------------------------------------------------------------------------------------
-; compute_zdist - cb_a_zdist = Z_MID + signed_amplitude(zangle), where the amplitude
-; is Z_AMP * sin(zangle) / 256. Uses signed_sin to get sin's sign+magnitude, then
-; FMLTU to scale magnitude by Z_AMP, then adds/subtracts from Z_MID with 16-bit
-; arithmetic so the ship swings cleanly between Z_MID-Z_AMP and Z_MID+Z_AMP.
-;---------------------------------------------------------------------------------------
-compute_zdist:
-        lda cb_zangle
-        jsr signed_sin                  ; A = mag, X = sign byte
-        sta _cz_mag
-        stx _cz_sgn
-
-        lda #COBRA_Z_AMP
-        sta em_Q
-        lda _cz_mag
-        jsr elite_fmltu                 ; A = mag * Z_AMP / 256
-        sta _cz_mag
-
-        bit _cz_sgn
-        bmi _cz_neg
-        clc
-        lda #<COBRA_Z_MID
-        adc _cz_mag
-        sta cb_a_zdist
-        lda #>COBRA_Z_MID
-        adc #0
-        sta cb_a_zdist+1
-        rts
-_cz_neg:
-        sec
-        lda #<COBRA_Z_MID
-        sbc _cz_mag
-        sta cb_a_zdist
-        lda #>COBRA_Z_MID
-        sbc #0
-        sta cb_a_zdist+1
-        rts
-
-_cz_mag: .byte 0
-_cz_sgn: .byte 0

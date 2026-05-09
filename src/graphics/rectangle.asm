@@ -2,7 +2,6 @@
 ; draw_rect - Draw rectangle (outline or filled)
 ; Input: rect_x (16-bit), rect_y (8-bit), rect_w (16-bit), rect_h (8-bit)
 ;        rect_col (8-bit): color for flat fill or outline
-;        rect_grad (8-bit): reserved; gradients are not linked in this game
 ;        Carry: clear=outline, set=filled
 ;
 ; Filled rectangles use flat horizontal draw_line spans via fill_hline.
@@ -12,7 +11,6 @@ rect_y:     .byte 0
 rect_w:     .word 0
 rect_h:     .byte 0
 rect_col:   .byte 0
-rect_grad:  .byte 0             ; reserved compatibility byte
 
 draw_rect:
         lda #0

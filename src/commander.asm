@@ -81,7 +81,6 @@ status_condition_label:    .text "Condition", $00
 status_fuel_label:         .text "Fuel:", $00
 status_light_years_suffix: .text " Light Years", $00
 status_cash_label:         .text "Cash:     ", $00
-status_cash_display:       .text "100.0 Cr", $00
 status_legal_label:        .text "Legal Status: ", $00
 status_rating_label:       .text "Rating: ", $00
 status_equipment_text:     .text "EQUIPMENT:", $00

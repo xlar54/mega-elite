@@ -258,7 +258,7 @@ act_table:
 ;                  Core live ship state is now stored in K% slots, while the
 ;                  current routines address those slots through LUTs.
 ;   physics      - sign-magnitude rotation primitives, MVEIT, TIDY,
-;                  per-ship velocity integration, compute_zdist; staggered
+;                  per-ship velocity integration, and staggered
 ;                  TIDY via mcnt EOR slot. mveit_advance_one is the
 ;                  per-ship kernel; mveit_advance is its dispatcher.
 ;   render       - 3D wireframe pipeline: orientation, vertex rotation,

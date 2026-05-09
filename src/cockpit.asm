@@ -556,8 +556,6 @@ redraw_sp_bar:
         sta rect_h
         lda #$00                        ; black
         sta rect_col
-        lda #$00
-        sta rect_grad
         sec                             ; filled
         jsr draw_rect
 
@@ -621,7 +619,6 @@ redraw_al_bar:
         sta rect_h
         lda #$00
         sta rect_col
-        sta rect_grad
         sec
         jsr draw_rect
 
@@ -673,7 +670,6 @@ draw_rl_bar_base:
         sta rect_h
         lda #$00
         sta rect_col
-        sta rect_grad
         sec
         jsr draw_rect
 
@@ -814,7 +810,6 @@ draw_dc_bar_base:
         sta rect_h
         lda #$00
         sta rect_col
-        sta rect_grad
         sec
         jsr draw_rect
 
@@ -1305,8 +1300,6 @@ _ddl_loop:
         sta rect_h
         lda dash_left_colors,x          ; per-slot colour (purple / brown / green)
         sta rect_col
-        lda #0
-        sta rect_grad
         sec                             ; filled rect
         jsr draw_rect
 
@@ -1343,8 +1336,6 @@ _ddr_loop:
         sta rect_h
         lda dash_right_colors,x         ; per-slot colour (yellow / green / purple)
         sta rect_col
-        lda #0
-        sta rect_grad
         sec
         jsr draw_rect
 
@@ -1488,8 +1479,6 @@ draw_scanner_background:
         sta elip_ry
         lda #DASH_SCAN_COL
         sta elip_col
-        lda #0
-        sta elip_grad
         clc
         jsr draw_ellipse
 
@@ -1742,8 +1731,6 @@ draw_compass:
         sta elip_ry
         lda #DASH_FRAME_COL
         sta elip_col
-        lda #0
-        sta elip_grad
         clc
         jsr draw_ellipse
 

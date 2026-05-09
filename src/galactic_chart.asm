@@ -158,8 +158,6 @@ gal_chart_draw_fuel_circle:
         sta circ_r
         lda #$01
         sta circ_col
-        lda #0
-        sta circ_grad
         clc
         jmp draw_circle
 

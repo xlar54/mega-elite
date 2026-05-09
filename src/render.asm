@@ -1790,48 +1790,6 @@ clip_screen_x_hi:  .byte 0
 clip_screen_y:     .byte 0
 
 
-;---------------------------------------------------------------------------------------
-; draw_cobra - static front-on view (yaw=0). Kept as a thin wrapper so existing
-; call sites and any future "show me the Cobra still" demos still work.
-;---------------------------------------------------------------------------------------
-draw_cobra:
-        ; Static-view distance: park the ship at the mid value.
-        lda #<COBRA_Z_MID
-        sta cb_a_zdist
-        lda #>COBRA_Z_MID
-        sta cb_a_zdist+1
-        lda #0
-        sta cb_a_z_sgn
-        ; Pick the Cobra Mk III blueprint for the static view.
-        lda #<cobra_blueprint
-        sta cur_blueprint_ptr
-        lda #>cobra_blueprint
-        sta cur_blueprint_ptr+1
-        ; Identity-yaw orientation (nose pointing at the player).
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        lda #0
-        jsr set_orientation_from_yaw
-        lda #0
-        sta tgt_wx_lo
-        sta tgt_wx_hi
-        sta tgt_wx_sgn
-        sta tgt_wy_lo
-        sta tgt_wy_hi
-        sta tgt_wy_sgn
-        sta tgt_wz_sgn                  ; static-view wrapper: ship in front
-        lda cb_a_zdist
-        sta tgt_wz_lo
-        lda cb_a_zdist+1
-        sta tgt_wz_hi
-        jsr compute_target_camera_position
-        lda #COBRA_COLOR
-        sta cb_color
-        jmp draw_cobra_at
-
-
 cobra_tmp:  .byte 0
 
 vertex_screen_x_lo:  .fill 28, 0

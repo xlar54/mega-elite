@@ -906,12 +906,6 @@ _siob_right_ok:
         sbc siob_dx_hi
         sta siob_dx_hi
 _siob_dx_abs:
-        lda screen_mode
-        cmp #80
-        bne _siob_dx_ready
-        lsr siob_dx_hi
-        ror siob_dx_lo
-_siob_dx_ready:
         lda siob_dx_hi
         bne _siob_no                   ; normalised dx > 255, outside
 
