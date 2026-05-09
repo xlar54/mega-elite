@@ -12,8 +12,14 @@ DOCK_TOP       = 11
 DOCK_BOTTOM    = 188
 DOCK_HEADER_Y  = 31
 MARKET_ITEM_COUNT = 17
+MARKET_TONNE_ITEM_COUNT = 13
 
 draw_docked_frame:
+        jsr draw_docked_box
+        DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_HEADER_Y, DASH_FRAME_COL
+        rts
+
+draw_docked_box:
         lda #0
         sta cb_visible_page
         sta cb_draw_page
@@ -27,7 +33,6 @@ draw_docked_frame:
         DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_BOTTOM, DASH_FRAME_COL
         DD_VLINE DOCK_LEFT, DOCK_TOP, DOCK_BOTTOM, DASH_FRAME_COL
         DD_VLINE DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM, DASH_FRAME_COL
-        DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_HEADER_Y, DASH_FRAME_COL
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -386,8 +391,7 @@ draw_market_screen:
         DRAWSTR market_title_prefix, 2, 7, $01
         DRAWSTR current_system_name, 2, 7, $01
         DRAWSTR market_title_suffix, 2, 12, $01
-        DRAWSTR market_header_1,     4, 3, $01
-        DRAWSTR market_header_2,     5, 3, $01
+        jsr market_draw_headers
 
         lda #0
         sta market_draw_index
@@ -400,6 +404,15 @@ _dms_loop:
         lda market_draw_index
         cmp #MARKET_ITEM_COUNT
         bcc _dms_loop
+        rts
+
+market_draw_headers:
+        DRAWSTR market_header_product,  5,  3, $01
+        DRAWSTR market_header_unit,     5, 14, $01
+        DRAWSTR market_header_unit,     4, 19, $01
+        DRAWSTR market_header_price,    5, 19, $01
+        DRAWSTR market_header_quantity, 4, 25, $01
+        DRAWSTR market_header_for_sale, 5, 25, $01
         rts
 
 market_generate_cache:
@@ -534,9 +547,7 @@ market_draw_one_row:
         sta market_tenths_hi
         lda market_draw_row
         sta market_price_row
-        lda #18
-        sta market_price_col
-        jsr market_draw_tenths
+        jsr market_draw_price_tenths
 
         ldx market_draw_index
         lda market_availability,x
@@ -593,8 +604,36 @@ _mduc_tonnes:
         lda #'t'
         ldx market_unit_row
         ldy market_unit_col
-        ldz #$01
+       ldz #$01
         jmp draw_petscii
+
+market_draw_price_tenths:
+        ; Align the tenths digit under the C in PRICE. 3.6 starts one
+        ; column later than 20.0, while 100.0 starts one column earlier.
+        lda market_tenths_hi
+        cmp #3
+        bcc _mdpt_under_1000
+        bne _mdpt_three_digits
+        lda market_tenths_lo
+        cmp #232                        ; 1000 tenths = 100.0
+        bcs _mdpt_three_digits
+_mdpt_under_1000:
+        lda market_tenths_hi
+        bne _mdpt_two_digits
+        lda market_tenths_lo
+        cmp #100                        ; 100 tenths = 10.0
+        bcs _mdpt_two_digits
+        lda #20
+        sta market_price_col
+        jmp market_draw_tenths
+_mdpt_two_digits:
+        lda #19
+        sta market_price_col
+        jmp market_draw_tenths
+_mdpt_three_digits:
+        lda #18
+        sta market_price_col
+        jmp market_draw_tenths
 
 market_draw_tenths:
         lda #0
@@ -782,19 +821,604 @@ draw_inventory_cargo_row:
 ; Key 1: Buy Cargo
 ;---------------------------------------------------------------------------------------
 draw_buy_screen:
-        jsr draw_docked_frame
-        DRAWSTR market_header_1,  3, 3, $01
-        DRAWSTR market_header_2,  4, 3, $01
-        DRAWSTR buy_row_food,     6, 3, $01
-        DRAWSTR buy_prompt_food, 20, 3, $01
-        rts
+        jsr market_generate_cache
+        jsr trade_flush_key
+        jsr trade_draw_buy_frame
+        lda #0
+        sta trade_item_index
+        sta trade_abort_buy
+        lda #6
+        sta trade_buy_row
+_dbs_loop:
+        lda trade_item_index
+        cmp #MARKET_ITEM_COUNT
+        bcs _dbs_done
+        lda trade_buy_row
+        cmp #20
+        bcc _dbs_draw_item
+        jsr trade_draw_buy_frame
+        lda #6
+        sta trade_buy_row
+_dbs_draw_item:
+        jsr trade_draw_buy_item
+        ldx trade_item_index
+        lda market_availability,x
+        beq _dbs_clear_next
+        jsr trade_draw_buy_prompt
+        jsr trade_read_quantity
+        lda trade_abort_buy
+        bne _dbs_done
+        bcc _dbs_clear_next
+        lda trade_quantity
+        beq _dbs_show_cash
+        jsr trade_buy_quantity
+_dbs_show_cash:
+        jsr trade_show_buy_cash
+        jsr trade_delay_cash
+_dbs_clear_next:
+        jsr trade_clear_buy_footer
+        inc trade_buy_row
+_dbs_next:
+        inc trade_item_index
+        jmp _dbs_loop
+_dbs_done:
+        jmp draw_inventory_screen
 
 ;---------------------------------------------------------------------------------------
 ; Key 2: Sell Cargo
 ;---------------------------------------------------------------------------------------
 draw_sell_screen:
+        jsr market_generate_cache
+        jsr trade_flush_key
+        lda #0
+        sta trade_item_index
+        sta trade_seen_cargo
+_dss_loop:
+        lda trade_item_index
+        cmp #MARKET_ITEM_COUNT
+        bcs _dss_done
+        ldx trade_item_index
+        lda commander_cargo,x
+        beq _dss_next
+        inc trade_seen_cargo
+        jsr trade_draw_sell_item
+        jsr trade_wait_key
+        and #$5f
+        cmp #'Y'
+        bne _dss_next
+        jsr trade_sell_all
+_dss_next:
+        inc trade_item_index
+        jmp _dss_loop
+_dss_done:
+        lda trade_seen_cargo
+        bne _dss_inventory
         jsr draw_docked_frame
         DRAWSTR sell_title, 2, 13, $01
+        DRAWSTR sell_no_cargo, 8,  3, $01
+        jsr trade_wait_key
+_dss_inventory:
+        jmp draw_inventory_screen
+
+trade_draw_buy_frame:
+        jsr draw_docked_box
+        DRAWSTR market_header_product,  4,  3, $01
+        DRAWSTR market_header_unit,     4, 14, $01
+        DRAWSTR market_header_unit,     3, 19, $01
+        DRAWSTR market_header_price,    4, 19, $01
+        DRAWSTR market_header_quantity, 3, 25, $01
+        DRAWSTR market_header_for_sale, 4, 25, $01
+        rts
+
+trade_draw_buy_item:
+        lda trade_item_index
+        sta market_draw_index
+        lda trade_buy_row
+        sta market_draw_row
+        jmp market_draw_one_row
+
+trade_draw_sell_item:
+        jsr draw_docked_frame
+        DRAWSTR sell_title, 2, 13, $01
+        lda trade_item_index
+        sta inventory_cargo_index
+        lda #6
+        sta inventory_cargo_row
+        jsr draw_inventory_cargo_row
+        jmp trade_draw_sell_prompt
+
+trade_draw_buy_prompt:
+        DRAWSTR buy_prompt_prefix, 20, 3, $01
+        jsr trade_draw_item_name_at_prompt
+        lda #'/'
+        ldx #20
+        ldy trade_prompt_unit_col
+        ldz #$01
+        jsr draw_petscii
+        jsr trade_load_item_unit
+        lda #20
+        sta market_unit_row
+        lda trade_prompt_unit_col
+        inc a
+        sta market_unit_col
+        jsr market_draw_unit_at_col
+        lda #'?'
+        ldx #20
+        ldy trade_prompt_unit_col
+        iny
+        iny
+        iny
+        iny
+        ldz #$01
+        jsr draw_petscii
+        lda #3
+        sta trade_prompt_input_col
+        rts
+
+trade_draw_sell_prompt:
+        DRAWSTR sell_prompt_prefix, 20, 3, $01
+        jsr trade_draw_item_name_at_sell_prompt
+        DRAWSTR sell_prompt_suffix, 20, 27, $01
+        rts
+
+trade_draw_item_name_at_prompt:
+        ldx trade_item_index
+        lda market_name_lo,x
+        sta str_ptr
+        lda market_name_hi,x
+        sta str_ptr+1
+        lda #20
+        sta str_row
+        lda #15
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        ldy #0
+_tdin_len:
+        lda (STR_ZP),y
+        beq _tdin_have_len
+        iny
+        jmp _tdin_len
+_tdin_have_len:
+        tya
+        clc
+        adc #15
+        sta trade_prompt_unit_col
+        rts
+
+trade_draw_item_name_at_sell_prompt:
+        ldx trade_item_index
+        lda market_name_lo,x
+        sta str_ptr
+        lda market_name_hi,x
+        sta str_ptr+1
+        lda #20
+        sta str_row
+        lda #8
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+trade_load_item_unit:
+        ldx trade_item_index
+        txa
+        asl a
+        asl a
+        tax
+        lda market_table+1,x
+        sta market_factor_unit
+        rts
+
+trade_flush_key:
+        lda #0
+        sta $d610
+        rts
+
+trade_wait_key:
+        jsr wait_vblank
+        lda $d610
+        beq trade_wait_key
+        sta trade_key
+        lda #0
+        sta $d610
+        lda trade_key
+        rts
+
+trade_read_quantity:
+        lda #0
+        sta trade_quantity
+        sta trade_input_len
+        sta trade_digit_buffer
+        sta trade_digit_buffer+1
+        lda trade_prompt_input_col
+        sta trade_input_col
+_trq_loop:
+        jsr trade_wait_key
+        cmp #$0d                        ; RETURN accepts the typed quantity.
+        beq _trq_accept
+        cmp #' '                         ; SPACE skips the current commodity.
+        beq _trq_skip
+        cmp #$14                        ; MEGA65 INS/DEL exits buy mode.
+        beq _trq_abort
+        cmp #'0'
+        bcc _trq_loop
+        cmp #('9' + 1)
+        bcs _trq_loop
+        ldx trade_input_len
+        cpx #2                          ; enough for the 20t default bay.
+        bcs _trq_loop
+        sec
+        sbc #'0'
+        sta trade_candidate_digit
+        jsr trade_validate_candidate_quantity
+        bcc _trq_bad_quantity
+        lda trade_candidate_digit
+        ldx trade_input_len
+        sta trade_digit_buffer,x
+        clc
+        adc #'0'
+        ldx #21
+        ldy trade_input_col
+        ldz #$04
+        jsr draw_petscii
+        inc trade_input_col
+        inc trade_input_len
+        jmp _trq_loop
+_trq_bad_quantity:
+        jsr trade_show_input_error
+        jmp _trq_loop
+_trq_accept:
+        lda trade_input_len
+        beq _trq_skip
+        lda trade_digit_buffer
+        sta trade_quantity
+        lda trade_input_len
+        cmp #1
+        beq _trq_have_quantity
+        lda trade_digit_buffer
+        asl a
+        sta trade_quantity              ; first digit * 2
+        asl a
+        asl a                           ; first digit * 8
+        clc
+        adc trade_quantity              ; first digit * 10
+        clc
+        adc trade_digit_buffer+1
+        sta trade_quantity
+_trq_have_quantity:
+        sec
+        rts
+_trq_skip:
+        clc
+        rts
+_trq_abort:
+        lda #1
+        sta trade_abort_buy
+        clc
+        rts
+
+trade_validate_candidate_quantity:
+        lda trade_candidate_digit
+        sta trade_candidate_quantity
+        lda trade_input_len
+        beq _tvcq_compare
+        lda trade_digit_buffer
+        asl a
+        sta trade_candidate_quantity     ; first digit * 2
+        asl a
+        asl a                            ; first digit * 8
+        clc
+        adc trade_candidate_quantity     ; first digit * 10
+        clc
+        adc trade_candidate_digit
+        sta trade_candidate_quantity
+_tvcq_compare:
+        ldx trade_item_index
+        lda market_availability,x
+        cmp trade_candidate_quantity
+        bcc _tvcq_bad_quantity
+        jsr trade_candidate_fits_cargo
+        bcc _tvcq_bad_cargo
+        jsr trade_candidate_fits_cash
+        bcc _tvcq_bad_cash
+        sec
+        rts
+_tvcq_bad_quantity:
+        lda #<trade_quantity_error
+        sta trade_error_ptr
+        lda #>trade_quantity_error
+        sta trade_error_ptr+1
+        clc
+        rts
+_tvcq_bad_cargo:
+        lda #<trade_cargo_error
+        sta trade_error_ptr
+        lda #>trade_cargo_error
+        sta trade_error_ptr+1
+        clc
+        rts
+_tvcq_bad_cash:
+        lda #<trade_cash_error
+        sta trade_error_ptr
+        lda #>trade_cash_error
+        sta trade_error_ptr+1
+        clc
+        rts
+
+trade_candidate_fits_cargo:
+        ldx trade_item_index
+        cpx #MARKET_TONNE_ITEM_COUNT
+        bcs _tcfcg_special
+
+        jsr trade_compute_cargo_used
+        lda trade_cargo_used
+        clc
+        adc trade_candidate_quantity
+        bcs _tcfcg_no
+        cmp commander_cargo_capacity
+        beq _tcfcg_yes
+        bcc _tcfcg_yes
+        bcs _tcfcg_no
+
+_tcfcg_special:
+        lda commander_cargo,x
+        clc
+        adc trade_candidate_quantity
+        bcs _tcfcg_no
+        cmp #200                        ; Upstream tnpr rejects special cargo at >= 200.
+        bcc _tcfcg_yes
+_tcfcg_no:
+        clc
+        rts
+_tcfcg_yes:
+        sec
+        rts
+
+trade_candidate_fits_cash:
+        lda #0
+        sta trade_candidate_cost_lo
+        sta trade_candidate_cost_hi
+        lda trade_candidate_quantity
+        sta trade_candidate_count
+        beq _tcfc_yes
+_tcfc_loop:
+        ldx trade_item_index
+        lda trade_candidate_cost_lo
+        clc
+        adc market_price_lo,x
+        sta trade_candidate_cost_lo
+        lda trade_candidate_cost_hi
+        adc market_price_hi,x
+        sta trade_candidate_cost_hi
+        bcs _tcfc_no
+
+        lda commander_cash_tenths+1
+        cmp trade_candidate_cost_hi
+        bcc _tcfc_no
+        bne _tcfc_continue
+        lda commander_cash_tenths
+        cmp trade_candidate_cost_lo
+        bcc _tcfc_no
+_tcfc_continue:
+        dec trade_candidate_count
+        bne _tcfc_loop
+_tcfc_yes:
+        sec
+        rts
+_tcfc_no:
+        clc
+        rts
+
+trade_show_input_error:
+        lda #1
+        jsr audio_play
+        lda trade_error_ptr
+        sta str_ptr
+        lda trade_error_ptr+1
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda trade_input_col
+        clc
+        adc #1
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        jsr trade_delay_error
+        DRAWSTR trade_blank_line, 21, 3, $01
+        lda #0
+        sta trade_quantity
+        sta trade_input_len
+        sta trade_digit_buffer
+        sta trade_digit_buffer+1
+        lda trade_prompt_input_col
+        sta trade_input_col
+        rts
+
+trade_show_buy_cash:
+        lda #<inv_cash_label
+        sta str_ptr
+        lda #>inv_cash_label
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda trade_input_len
+        clc
+        adc #4
+        sta trade_cash_col
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda commander_cash_tenths
+        sta market_tenths_lo
+        lda commander_cash_tenths+1
+        sta market_tenths_hi
+        lda #21
+        sta market_price_row
+        lda trade_cash_col
+        clc
+        adc #8
+        sta market_price_col
+        jsr market_draw_tenths
+
+        lda #<data_cr_suffix
+        sta str_ptr
+        lda #>data_cr_suffix
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda data_u16_col
+        clc
+        adc #1
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+trade_clear_buy_footer:
+        DRAWSTR trade_blank_line, 20, 3, $01
+        DRAWSTR trade_blank_line, 21, 3, $01
+        rts
+
+trade_delay_cash:
+        lda #75
+        sta trade_delay
+_tdc_loop:
+        jsr wait_vblank
+        dec trade_delay
+        bne _tdc_loop
+        rts
+
+trade_delay_error:
+        lda #35
+        sta trade_delay
+_tde_loop:
+        jsr wait_vblank
+        jsr audio_update_frame
+        dec trade_delay
+        bne _tde_loop
+        rts
+
+; Match upstream tnpr: Food through Minerals consume hold tonnage; Gold,
+; Platinum, Gem-Stones, and Alien Items each have their own 200-unit cap.
+trade_compute_cargo_used:
+        lda #0
+        sta trade_cargo_used
+        ldx #0
+_tccu_loop:
+        lda trade_cargo_used
+        clc
+        adc commander_cargo,x
+        sta trade_cargo_used
+        inx
+        cpx #MARKET_TONNE_ITEM_COUNT
+        bcc _tccu_loop
+        rts
+
+trade_cash_can_pay:
+        ldx trade_item_index
+        lda commander_cash_tenths+1
+        cmp market_price_hi,x
+        bcc _tccp_no
+        bne _tccp_yes
+        lda commander_cash_tenths
+        cmp market_price_lo,x
+        bcc _tccp_no
+_tccp_yes:
+        sec
+        rts
+_tccp_no:
+        clc
+        rts
+
+trade_subtract_price:
+        ldx trade_item_index
+        lda commander_cash_tenths
+        sec
+        sbc market_price_lo,x
+        sta commander_cash_tenths
+        lda commander_cash_tenths+1
+        sbc market_price_hi,x
+        sta commander_cash_tenths+1
+        rts
+
+trade_add_price:
+        ldx trade_item_index
+        lda commander_cash_tenths
+        clc
+        adc market_price_lo,x
+        sta commander_cash_tenths
+        lda commander_cash_tenths+1
+        adc market_price_hi,x
+        sta commander_cash_tenths+1
+        rts
+
+trade_buy_quantity:
+        lda trade_quantity
+        beq _tbq_done
+_tbq_loop:
+        jsr trade_one_unit_fits_cargo
+        bcc _tbq_done
+        ldx trade_item_index
+        lda market_availability,x
+        beq _tbq_done
+        jsr trade_cash_can_pay
+        bcc _tbq_done
+        jsr trade_subtract_price
+        ldx trade_item_index
+        inc commander_cargo,x
+        dec market_availability,x
+        dec trade_quantity
+        bne _tbq_loop
+_tbq_done:
+        rts
+
+trade_one_unit_fits_cargo:
+        ldx trade_item_index
+        cpx #MARKET_TONNE_ITEM_COUNT
+        bcs _toufc_special
+
+        jsr trade_compute_cargo_used
+        lda trade_cargo_used
+        cmp commander_cargo_capacity
+        bcc _toufc_yes
+        clc
+        rts
+
+_toufc_special:
+        lda commander_cargo,x
+        cmp #199                        ; Adding one must still leave the result < 200.
+        bcc _toufc_yes
+        clc
+        rts
+_toufc_yes:
+        sec
+        rts
+
+trade_sell_all:
+        ldx trade_item_index
+        lda commander_cargo,x
+        sta trade_quantity
+        lda #0
+        sta commander_cargo,x
+_tsa_loop:
+        lda trade_quantity
+        beq _tsa_done
+        jsr trade_add_price
+        ldx trade_item_index
+        lda market_availability,x
+        cmp #63
+        bcs _tsa_skip_avail
+        inc market_availability,x
+_tsa_skip_avail:
+        dec trade_quantity
+        jmp _tsa_loop
+_tsa_done:
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -871,8 +1495,11 @@ data_gov_7: .text "Corporate State", $00
 
 market_title_prefix: .text "Lave", $00
 market_title_suffix: .text " MARKET PRICES", $00
-market_header_1:     .text "PRODUCT      UNIT  UNIT   QUANTITY", $00
-market_header_2:     .text "                  PRICE  FOR SALE", $00
+market_header_product:  .text "PRODUCT", $00
+market_header_unit:     .text "UNIT", $00
+market_header_price:    .text "PRICE", $00
+market_header_quantity: .text "QUANTITY", $00
+market_header_for_sale: .text "FOR SALE", $00
 
 market_name_lo: .byte <market_name_food, <market_name_textiles, <market_name_radio
                 .byte <market_name_slaves, <market_name_liquor, <market_name_lux
@@ -930,10 +1557,16 @@ inventory_title:     .text "INVENTORY", $00
 inv_fuel_label:      .text "Fuel:", $00
 inv_cash_label:      .text "Cash:", $00
 
-buy_row_food:        .text "Food          t     3.6     16t", $00
-buy_prompt_food:     .text "Quantity Of Food/t ?", $00
+buy_prompt_prefix:   .text "Quantity Of ", $00
 
 sell_title:          .text "SELL CARGO", $00
+sell_no_cargo:       .text "No Cargo", $00
+sell_prompt_prefix:  .text "Sell ", $00
+sell_prompt_suffix:  .text "? Y/N", $00
+trade_blank_line:    .text "                                  ", $00
+trade_quantity_error:.text "Quantity?", $00
+trade_cargo_error:   .text "Cargo?", $00
+trade_cash_error:    .text "Cash?", $00
 
 equip_title:         .text "EQUIP SHIP", $00
 equip_row_1:         .text "1 Fuel                    0.0", $00
@@ -986,3 +1619,23 @@ market_price_col:    .byte 0
 inventory_fuel_remainder:.byte 0
 inventory_cargo_index:.byte 0
 inventory_cargo_row: .byte 0
+trade_item_index:    .byte 0
+trade_quantity:      .byte 0
+trade_cargo_used:    .byte 0
+trade_key:           .byte 0
+trade_seen_cargo:    .byte 0
+trade_prompt_unit_col:.byte 0
+trade_prompt_input_col:.byte 0
+trade_input_col:     .byte 0
+trade_input_len:     .byte 0
+trade_digit_buffer:  .byte 0, 0
+trade_abort_buy:     .byte 0
+trade_delay:         .byte 0
+trade_buy_row:       .byte 0
+trade_cash_col:      .byte 0
+trade_candidate_digit:.byte 0
+trade_candidate_quantity:.byte 0
+trade_candidate_count:.byte 0
+trade_candidate_cost_lo:.byte 0
+trade_candidate_cost_hi:.byte 0
+trade_error_ptr:     .word 0

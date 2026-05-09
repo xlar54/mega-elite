@@ -41,13 +41,20 @@ Last updated: 2026-05-09
       as a green scanner contact while in range, matching upstream `SCAN` for
       ship type `SST`; planets/suns stay off the scanner.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
-      RUN/STOP exit. Matrix scan in `_ac_loop`.
+      SPACE fire, joystick left/right roll, joystick forward/back pitch,
+      joystick fire button, RUN/STOP exit. Matrix scan + CIA joystick scan in
+      `_ac_loop`.
 - [x] Upstream-shape game flow: `qq12` (docked flag) + `qq11` (current view)
       + `dispatch_buffered_key` (TT102-style key router). Held flight inputs,
       fire path, AI / MVEIT / star scroll / ship render / crosshair / lasers
       / engine drone all gated on `qq12 = 0`. Cockpit chrome + dashboard bars
       always draw. F1 split: docked -> `launch`, flying -> front view.
       `bay_init` and `launch` flip the flag and update the row-1 HUD label.
+      Keys 4-9 also work during flight: they draw the same full-screen
+      chart/data/market/status/inventory pages while the flight bubble keeps
+      advancing behind them, so movement, docking, and planet/sun collision
+      checks still happen like upstream Elite. F1/F3/F5/F7 rebuild the cockpit
+      and return to space views.
 - [x] First-pass launch tunnel: `launch` now reuses the normal cockpit and
       plays a slow Coriolis-slot exit animation before normal space rendering
       appears. Five nested station-mouth rectangles expand in the viewport with
@@ -124,8 +131,8 @@ Suggested order:
 3. [~] **Status page (key 8)** -- Jameson/Lave full-screen page shipped,
    matching the original Commander layout. It now reads commander name,
    generated system names, condition, fuel, legal status, rating, and
-   equipment ownership from state; cash still uses a display cache until
-   market/save-load code brings in the full credit formatter.
+   equipment ownership from state; cash now draws directly from
+   `commander_cash_tenths`.
 
 4. [~] **Galaxy seed + system table** -- first slice landed in `galaxy.asm`:
    upstream galaxy-0 seed, `TT54`/`TT20` twisting, `cpl`-style name generation,
@@ -168,11 +175,16 @@ Suggested order:
    collision/damage, high-speed crash-to-DEATH, and the original LAUN
    break-pattern details.
 
-10. **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
+10. [~] **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
     per manual at p.39 (Food..Alien Items). Use upstream's GVL / TT151 /
-    TT213 price formulas seeded by system + government + economy. Cargo
-    bay 20 TC default, 35 with extension. Slaves/Narcotics/Firearms
-    flagged illegal.
+    TT213 price formulas seeded by system + government + economy. First-pass
+    trading is live: buy mode walks all 17 commodities with quantity prompts,
+    enforcing current market availability, original-style cargo checks
+    (Food..Minerals count against the 20t/35t hold; Gold/Platinum/Gems/Alien
+    Items use the original `tnpr` 200-unit threshold), and cash; sell mode
+    walks owned cargo with Y/N sell-all prompts.
+    Still TODO: precise multi-digit entry, advanced partial selling,
+    cargo-bay extension to 35t, and illegal-goods legal-status effects.
 
 11. **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
     Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy
@@ -194,7 +206,9 @@ Suggested order:
     through `bay_init`. Current pass is upstream-shaped: fullscreen
     `GAME OVER`, fresh-key wait, title restart, fresh stardust, and five
     real K% debris slots using the original `PLT` alloy and `OIL` canister
-    blueprints through normal MVEIT/render. Still TODO for exactness: port the
+    blueprints through normal MVEIT/render. Player death now plays upstream
+    `EXNO3`'s `sfxexpl` row (80-frame collision/death boom) instead of the
+    short `sfxhit` ship-explosion thump. Still TODO for exactness: port the
     original random placement / 50% explosion-flag choice instead of the fixed
     seeded debris layout.
 
@@ -220,10 +234,8 @@ changes. Manual references in parentheses.
 - [x] Add `commander.asm` state block and have the screen read commander
       name, current/hyperspace names, condition, fuel, legal status, rating,
       and equipment flags from that state.
-- [~] Fuel (Light Years), Legal Status (CLEAN / OFFENDER / FUGITIVE),
+- [x] Fuel (Light Years), Cash, Legal Status (CLEAN / OFFENDER / FUGITIVE),
       Rating (HARMLESS .. ELITE), and Equipment list draw from live state.
-      Cash is still a display string next to `commander_cash_tenths` until
-      buy/sell/save-load work needs the full formatter.
 - [x] Present System / Hyperspace System names are generated from galaxy seed
       state (`galaxy.asm`) instead of fixed Lave strings.
 - [ ] Equipment list -- expand past Front Pulse Laser as equipment ownership
@@ -281,20 +293,40 @@ changes. Manual references in parentheses.
 
 ### Buy Mode (key 1) -- p.41
 
-- [x] First-pass Food prompt screen.
-- [ ] Walk the 17 items; for each, prompt "Quantity Of <name>/t".
-- [ ] RETURN = skip; numeric = buy that many tonnes.
-- [ ] Enforce 20 TC (35 with cargo bay extension), per-item availability,
+- [x] First-pass interactive buy mode.
+- [x] Walk the 17 items; for each, prompt "Quantity Of <name>/<unit>".
+- [x] RETURN with no digits / SPACE = skip; two-digit visible quantity input
+      appears on the row below the prompt, then Return shows remaining cash
+      briefly before advancing. INS/DEL exits back to Inventory, matching the
+      original buy-flow shape.
+- [x] Buy mode now keeps the commodity table on-screen while it walks the
+      list: each asked commodity row is appended, the prompt/cash area clears,
+      and the next commodity appears. The list paginates before the footer if
+      the remaining commodities would collide with the prompt.
+- [x] Zero-stock commodities print their dash row and advance without a
+      quantity prompt. Buy-mode prices are right-aligned so the tenths digit
+      sits under the `C` in `PRICE`, matching the C64 page more closely.
+- [x] Buy quantity input rejects a digit before echoing it if the resulting
+      amount would exceed the current stock, briefly prints `Quantity?`, plays
+      a short SID warning, clears the input line, and lets the player retry
+      the same commodity.
+- [x] The same pre-echo validation now rejects quantities that would exceed
+      current cash, briefly printing `Cash?` with the same warning beep.
+- [x] Enforce 20 TC (35 with cargo bay extension still TODO), per-item availability,
       and credit balance.
+- [~] Multi-digit quantity entry is live for 0..99. Still TODO: user feedback
+      when a requested purchase is partially filled due to cash / hold /
+      availability.
 - [ ] Selling illegal goods at most stations triggers OFFENDER status (port
       `MJ` from upstream when implementing).
 
 ### Sell Mode (key 2) -- p.40
 
-- [x] First-pass empty Sell Cargo page.
-- [ ] Walk owned cargo as Y/N prompts (manual says simple Y/N; "advanced
+- [x] First-pass interactive Sell Cargo page.
+- [x] Walk owned cargo as Y/N prompts (manual says simple Y/N; "advanced
       selling systems permit precise amounts").
-- [ ] Add credits at current price; clear cargo slot on sell-all.
+- [x] Add credits at current price; clear cargo slot on sell-all.
+- [ ] Advanced partial selling / multi-quantity entry.
 
 ### Equipment Shop (key 3) -- p.32
 
@@ -315,23 +347,28 @@ changes. Manual references in parentheses.
 
 ## Flight Loop Gaps (Per Manual p.23 Key Functions)
 
-- [x] SPACE / `?` accelerate / decelerate.
+- [x] A / Z accelerate / decelerate.
 - [x] `<` / `>` roll.
-- [x] `X` / `S` pitch (X climb, S dive). _Verify S is wired -- only X is in the
-      current matrix scan._
+- [x] `X` / `S` pitch (X climb, S dive).
+- [x] Joystick flight control: left/right roll, forward/back pitch
+      (forward=dive, back=climb, matching the manual), fire button laser.
 - [x] `f1` Launch (only meaningful from DOCKED state). Wired in
       `dispatch_buffered_key` -> `launch` when `qq12 = $FF`.
 - [x] `f1` / `f3` / `f5` / `f7` Front / Rear / Left / Right view (during
       flight). Each updates the row-1 HUD label via `set_view_label` and
       calls `switch_view`. Star fields respond per view (STARS1/STARS6/STARS2).
+- [x] `4` / `5` / `6` / `7` / `8` / `9` show chart/data/market/status/
+      inventory pages both while docked and while flying. Function keys return
+      from those in-flight pages to the cockpit. In-flight pages suppress live
+      rendering and firing but keep MVEIT/collision checks running, so it is
+      still possible to crash into a planet/station while reading a screen.
 - [ ] `H` Hyperspace.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
       planet / sun (manual: alarm sound when blocked).
 - [ ] `C` Docking computer ON (auto-fly to station entry).
 - [ ] `P` Docking computer OFF.
-- [ ] `A` Fire laser. _Currently fires automatically? Verify the player
-      controls firing, not the AI demo._
+- [x] SPACE / joystick button fire front laser.
 - [ ] `T` Target missile (highlight square turns yellow, beep on lock when
       enemy enters cross-hairs, square turns red).
 - [ ] `M` Fire missile.
@@ -339,8 +376,7 @@ changes. Manual references in parentheses.
 - [ ] `E` ECM (clears missiles in vicinity, costs energy).
 - [ ] `TAB` Energy bomb (one-shot consumable).
 - [ ] `← (left arrow)` Eject escape capsule.
-- [ ] Status / chart / market / inventory / buy / sell / equip keys
-      `1`..`9` are docked-only -- block them while flying.
+- [ ] Buy / sell / equip keys `1`..`3` remain docked-only for now.
 
 ## Combat / Equipment Behaviour
 
@@ -487,7 +523,9 @@ Thargon, Transporter, Viper, Worm.
 
 - [ ] Laser fire sound.
 - [ ] Hit on shield (screech), hit on hull (low screech).
-- [ ] Explosion.
+- [~] Explosion -- player death/collision uses upstream `sfxexpl`; ship kills
+      still use the shorter `sfxhit` row. Still TODO: tune remaining explosion
+      events and distance/volume variants.
 - [ ] Missile launch / hit / ECM-destroy.
 - [ ] ECM activation (warbling pulse).
 - [ ] Hyperspace transition.

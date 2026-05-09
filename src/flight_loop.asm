@@ -265,6 +265,23 @@ animate_cobra:
 _ac_loop:
         jsr wait_vblank                 ; frame-lock to ~50 Hz
 
+        ; -------- Joystick scan (both C64 ports, active-low) --------
+        ; Port 1 lives on CIA1 PRB ($DC01), which is already input. Port 2
+        ; lives on PRA ($DC00), but the keyboard scan normally drives PRA as
+        ; row-select output, so briefly switch DDRA to input, sample, then
+        ; restore DDRA=$FF before scanning the keyboard matrix below.
+        lda #$FF
+        sta $DC00                       ; no keyboard row selected
+        lda $DC01                       ; port 1: bits 0..4 = U/D/L/R/fire
+        sta ac_joy_state
+        lda #$00
+        sta $DC02                       ; PRA DDR input for port 2 sample
+        lda $DC00
+        and ac_joy_state                ; active-low: either port can clear bit
+        sta ac_joy_state
+        lda #$FF
+        sta $DC02                       ; restore PRA DDR for keyboard rows
+
         ; -------- Matrix scan for A/Z (held detection, Elite-style) --------
         ; A and Z both live on row 1: A=col 2, Z=col 4.
         lda #$FD                        ; %11111101 -- select row 1 (PA bit 1 low)
@@ -295,11 +312,16 @@ _ac_loop:
         lda $DC01
         sta ac_kbd_row5
 
-        ; Skip held flight inputs (throttle / roll / pitch) while docked.
-        ; Cooldown / death timers below run regardless -- they're idempotent
-        ; on cleared state and harmless when FRIN is empty.
+        ; Skip held flight inputs while docked or while a full-screen
+        ; in-flight information page is up. Function keys return to
+        ; VIEW_SPACE and rebuild the cockpit before controls resume.
+        ; The universe still advances on those in-flight pages below, matching
+        ; upstream Elite: charts/data/inventory do not make space safe.
         bit qq12
         bmi _ac_after_held_input
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _ac_after_held_input
 
         inc ac_speed_tick
         lda ac_speed_tick
@@ -337,20 +359,45 @@ _ac_after_throttle:
         lda #0
         sta ac_roll_tick
 
-        ; "," held alone -> roll left. "." held alone -> roll right.
+        ; "," / joystick-left held alone -> roll left.
+        ; "." / joystick-right held alone -> roll right.
         ; If neither or both are held, bleed the roll rate back toward zero.
+        lda #0
+        sta ac_input_flags
         lda ac_kbd_row5
         and #$80                        ; comma column clear = pressed
-        beq _ac_roll_comma_down
+        bne _ac_roll_check_joy_left
+        lda #1
+        sta ac_input_flags
+_ac_roll_check_joy_left:
+        lda ac_joy_state
+        and #$04                        ; joystick left
+        bne _ac_roll_check_right
+        lda ac_input_flags
+        ora #1
+        sta ac_input_flags
+_ac_roll_check_right:
         lda ac_kbd_row5
         and #$10                        ; period column clear = pressed
+        bne _ac_roll_check_joy_right
+        lda ac_input_flags
+        ora #2
+        sta ac_input_flags
+_ac_roll_check_joy_right:
+        lda ac_joy_state
+        and #$08                        ; joystick right
+        bne _ac_roll_dispatch
+        lda ac_input_flags
+        ora #2
+        sta ac_input_flags
+_ac_roll_dispatch:
+        lda ac_input_flags
+        cmp #1
+        beq _ac_roll_left
+        cmp #2
         beq _ac_roll_right
         bra _ac_roll_neutral
 
-_ac_roll_comma_down:
-        lda ac_kbd_row5
-        and #$10
-        beq _ac_roll_neutral            ; both pressed: neutral input
 _ac_roll_left:
         lda cb_roll_rate
         cmp #RATE_MIN
@@ -392,21 +439,45 @@ _ac_after_roll_input:
         lda #0
         sta ac_pitch_tick
 
-        ; S held alone -> pitch down / dive (negative beta, marker left).
-        ; X held alone -> pitch up / pull up (positive beta, marker right).
+        ; S / joystick-forward held alone -> pitch down / dive
+        ; (negative beta, marker left). X / joystick-back held alone ->
+        ; pitch up / pull up (positive beta, marker right).
         ; If neither or both are held, bleed the pitch rate back toward zero.
+        lda #0
+        sta ac_input_flags
         lda ac_kbd_row1
         and #$20                        ; S column clear = pressed
-        beq _ac_pitch_s_down
+        bne _ac_pitch_check_joy_up
+        lda #1
+        sta ac_input_flags
+_ac_pitch_check_joy_up:
+        lda ac_joy_state
+        and #$01                        ; joystick up/forward = dive
+        bne _ac_pitch_check_x
+        lda ac_input_flags
+        ora #1
+        sta ac_input_flags
+_ac_pitch_check_x:
         lda ac_kbd_row2
         and #$80                        ; X column clear = pressed
+        bne _ac_pitch_check_joy_down
+        lda ac_input_flags
+        ora #2
+        sta ac_input_flags
+_ac_pitch_check_joy_down:
+        lda ac_joy_state
+        and #$02                        ; joystick down/back = climb
+        bne _ac_pitch_dispatch
+        lda ac_input_flags
+        ora #2
+        sta ac_input_flags
+_ac_pitch_dispatch:
+        lda ac_input_flags
+        cmp #1
+        beq _ac_pitch_input_down
+        cmp #2
         beq _ac_pitch_input_up
         bra _ac_pitch_neutral
-
-_ac_pitch_s_down:
-        lda ac_kbd_row2
-        and #$80
-        beq _ac_pitch_neutral           ; both pressed: neutral input
 
 _ac_pitch_input_down:
         sec
@@ -488,6 +559,11 @@ _ac_pitch_neutral_neg:
 
 _ac_after_pitch_input:
 _ac_after_held_input:
+        ; Docked full-screen pages are static. In-flight information pages
+        ; continue through the flight loop below so collisions, station/planet
+        ; checks, AI, and object movement still happen like the original.
+        bit qq12
+        bmi _ac_drain
 
         ; -------- Pulse-laser cooldowns + death flash bookkeeping --------
         lda cb_fire_cd
@@ -526,13 +602,22 @@ _ac_death_skip_celestial:
         bra _ac_death_loop
 
 _ac_check_fire:
-        ; Skip the fire path entirely when docked.
+        ; Skip the fire path entirely when docked or while viewing a full-screen
+        ; in-flight information page. Original Elite keeps the universe moving
+        ; there, but skips missile/laser locking because it is not a space view.
         bit qq12
         bmi _ac_drain
-        ; SPACE held + cooldown ready -> fire one shot.
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _ac_drain
+        ; SPACE or joystick fire held + cooldown ready -> fire one shot.
         lda ac_kbd_row7
         and #$10                        ; col 4 = SPACE
-        bne _ac_drain                   ; SPACE not held
+        beq _ac_fire_pressed
+        lda ac_joy_state
+        and #$10                        ; joystick fire
+        bne _ac_drain                   ; neither fire input held
+_ac_fire_pressed:
         lda cb_fire_cd
         bne _ac_drain                   ; still cooling
 
@@ -592,6 +677,9 @@ _ac_drain:
         jmp _ac_render
 
 _ac_render:
+        bit qq12
+        bmi _ac_render_docked
+
         ; Pitch deadzone: if |cb_pitch_rate| < PITCH_RATE_DEADZONE, snap to 0.
         ; Stops the cobra drifting from a tiny residual rate that the stars'
         ; coarser scaling already rounds away to 0.
@@ -616,13 +704,6 @@ _ac_render:
         sta cb_pitch_rate
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
-
-        ; --- Branch on docked flag: docked path skips AI / physics / star
-        ;     scroll / ship render / crosshair / lasers; both paths share
-        ;     the back-buffer-select + viewport-clear and the dashboard
-        ;     chrome at the bottom of the frame.
-        bit qq12
-        bmi _ac_render_docked
 
         ; --- AI: every active ship chases the player. Each invocation
         ;     sets its own cb_*_self_alpha/beta from dot products of its
@@ -661,6 +742,10 @@ _ac_check_planet_impact:
         jsr player_death_sequence
         jmp _ac_leave_loop
 _ac_after_speed:
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _ac_render_screen
+
         jsr cockpit_select_back_buffer
 
 .if COBRA_DEBUG_NO_VIEW_CLEAR = 0
@@ -704,6 +789,15 @@ _ac_render_docked:
         ; Docked screens are static full-screen pages drawn on entry (or
         ; explicit key dispatch), so this path deliberately does not repaint
         ; cockpit chrome or flip the flight viewport buffers.
+        jsr audio_update_frame
+        jmp _ac_loop
+
+_ac_render_screen:
+        ; In-flight non-space pages (charts/data/market/status/inventory)
+        ; use the same static full-screen drawing path as docked pages, while
+        ; leaving qq12 clear so F1/F3/F5/F7 return to the live cockpit rather
+        ; than launching a new bubble.
+        jsr engine_stop                 ; original has no continuous engine drone here
         jsr audio_update_frame
         jmp _ac_loop
 
@@ -817,17 +911,17 @@ dispatch_buffered_key:
         beq _dbk_sell
         cmp #'3'                        ; Equip ship while docked
         beq _dbk_equip
-        cmp #'4'                        ; Galactic Chart while docked
+        cmp #'4'                        ; Galactic Chart
         beq _dbk_gal_chart
-        cmp #'5'                        ; Short Range Chart while docked
+        cmp #'5'                        ; Short Range Chart
         beq _dbk_local_chart
-        cmp #'6'                        ; System Data while docked
+        cmp #'6'                        ; System Data
         beq _dbk_data
-        cmp #'7'                        ; Market Prices while docked
+        cmp #'7'                        ; Market Prices
         beq _dbk_market
-        cmp #'8'                        ; Status mode while docked
+        cmp #'8'                        ; Status mode
         beq _dbk_status
-        cmp #'9'                        ; Inventory while docked
+        cmp #'9'                        ; Inventory
         beq _dbk_inventory
 
         and #$5F                        ; case-fold for letters
@@ -845,6 +939,7 @@ _dbk_f1:
         bmi _dbk_f1_launch
         ; In flight: F1 = front view. Update the row-1 label first, then
         ; switch the active render-time PLUT view.
+        jsr _dbk_prepare_space_view
         lda #0
         jsr set_view_label
         lda #0
@@ -855,43 +950,31 @@ _dbk_f1_launch:
         jmp launch                      ; tail call
 
 _dbk_status:
-        bit qq12
-        bpl _dbk_done                   ; key 8 is docked-only for now
         lda #VIEW_STATUS
         sta qq11
         jmp draw_status_screen          ; tail call
 
 _dbk_gal_chart:
-        bit qq12
-        bpl _dbk_done                   ; key 4 is docked-only for now
         lda #VIEW_GAL_CHART
         sta qq11
         jmp draw_galactic_chart         ; tail call
 
 _dbk_local_chart:
-        bit qq12
-        bpl _dbk_done
         lda #VIEW_LOCAL_CHART
         sta qq11
         jmp draw_local_chart
 
 _dbk_data:
-        bit qq12
-        bpl _dbk_done
         lda #VIEW_DATA
         sta qq11
         jmp draw_system_data_screen
 
 _dbk_market:
-        bit qq12
-        bpl _dbk_done
         lda #VIEW_MARKET
         sta qq11
         jmp draw_market_screen
 
 _dbk_inventory:
-        bit qq12
-        bpl _dbk_done
         lda #VIEW_STATUS
         sta qq11
         jmp draw_inventory_screen
@@ -918,20 +1001,39 @@ _dbk_equip:
         jmp draw_equip_screen
 
 _dbk_view_right:
+        bit qq12
+        bmi _dbk_done
+        jsr _dbk_prepare_space_view
         lda #1
         jsr set_view_label
         lda #1
         jmp switch_view
 _dbk_view_rear:
+        bit qq12
+        bmi _dbk_done
+        jsr _dbk_prepare_space_view
         lda #2
         jsr set_view_label
         lda #2
         jmp switch_view
 _dbk_view_left:
+        bit qq12
+        bmi _dbk_done
+        jsr _dbk_prepare_space_view
         lda #3
         jsr set_view_label
         lda #3
         jmp switch_view
+
+_dbk_prepare_space_view:
+        lda qq11
+        cmp #VIEW_SPACE
+        beq _dpsv_done
+        lda #VIEW_SPACE
+        sta qq11
+        jsr setup_cockpit_chrome
+_dpsv_done:
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -1000,7 +1102,7 @@ draw_status_screen:
         DRAWSTR status_fuel_label,      8,  4, $01
         jsr draw_status_fuel
         DRAWSTR status_cash_label,      9,  4, $01
-        DRAWSTR status_cash_display,    9, 13, $01
+        jsr draw_status_cash
         DRAWSTR status_legal_label,    10,  4, $01
         jsr draw_status_legal
         DRAWSTR status_rating_label,   11,  4, $01
@@ -1063,6 +1165,31 @@ _dsf_have_digits:
 
         DRAWSTR status_light_years_suffix, 8, 12, $01
         rts
+
+draw_status_cash:
+        lda commander_cash_tenths
+        sta market_tenths_lo
+        lda commander_cash_tenths+1
+        sta market_tenths_hi
+        lda #9
+        sta market_price_row
+        lda #13
+        sta market_price_col
+        jsr market_draw_tenths
+
+        lda #<data_cr_suffix
+        sta str_ptr
+        lda #>data_cr_suffix
+        sta str_ptr+1
+        lda #9
+        sta str_row
+        lda data_u16_col
+        clc
+        adc #1
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
 
 draw_status_legal:
         ldx commander_legal_status
@@ -1780,8 +1907,8 @@ player_dock_sequence:
 ;---------------------------------------------------------------------------------------
 player_death_sequence:
         jsr engine_stop
-        lda #2
-        jsr audio_play                  ; reuse explosion/noise burst for now
+        lda #3
+        jsr audio_play                  ; upstream EXNO3 death/collision boom
 
         lda #VIEW_DEATH
         sta qq11
@@ -2309,6 +2436,8 @@ ac_kbd_row1:         .byte 0
 ac_kbd_row2:         .byte 0
 ac_kbd_row5:         .byte 0
 ac_kbd_row7:         .byte 0
+ac_joy_state:        .byte $ff         ; active-low U/D/L/R/fire across both ports
+ac_input_flags:      .byte 0           ; bit0 = negative/left, bit1 = positive/right
 ac_speed_tick:       .byte 0
 ac_roll_tick:        .byte 0
 ac_pitch_tick:       .byte 0
