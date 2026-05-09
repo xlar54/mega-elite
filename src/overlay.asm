@@ -36,6 +36,8 @@ OVERLAY_TITLE      = 5
 OVERLAY_COUNT      = 6
 
 OVERLAY_DEVICE     = 8
+OVERLAY_NAME_BUF   = $0200
+OVERLAY_NAME_ZP    = $FA
 
 KERNAL_READST      = $FFB7
 KERNAL_SETLFS      = $FFBA
@@ -81,9 +83,28 @@ _oel_id_ok:
         lda overlay_name_hi_lut,x
         sta overlay_name_ptr+1
 
+        lda overlay_name_ptr
+        sta OVERLAY_NAME_ZP
+        lda overlay_name_ptr+1
+        sta OVERLAY_NAME_ZP+1
+
+        ; KERNAL LOAD runs inside ROM's own mapping.  Passing it a filename
+        ; pointer in the resident $4000-$7FFF region can make ROM read the same
+        ; 16-bit address through its mapped bank instead of ours.  Stage the
+        ; short filename in low C64 RAM first, which ROM keeps visible.
+        ldy #0
+_oel_copy_name:
+        cpy overlay_name_len
+        beq _oel_name_ready
+        lda (OVERLAY_NAME_ZP),y
+        sta OVERLAY_NAME_BUF,y
+        iny
+        bra _oel_copy_name
+
+_oel_name_ready:
         lda overlay_name_len
-        ldx overlay_name_ptr
-        ldy overlay_name_ptr+1
+        ldx #<OVERLAY_NAME_BUF
+        ldy #>OVERLAY_NAME_BUF
         jsr KERNAL_SETNAM
 
         lda #1
