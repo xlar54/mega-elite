@@ -269,6 +269,10 @@ act_table:
 ;                  + respawn_ship.
 ;   celestial    - planet/station-sized world objects that use the same
 ;                  camera-frame position model as ships.
+;   overlay      - disk-loaded overlay manager.  The first pass loads PRG
+;                  modules directly from unit 8 into the fixed $A000-$BFFF
+;                  window; real callers land after resident code is moved
+;                  below $A000.
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
 ;                  explosion, gauges, scanner, compass); scanner_update
 ;                  iterates the slot list via _su_undraw_one /
@@ -288,6 +292,7 @@ act_table:
         .include "celestial.asm"
         .include "commander.asm"
         .include "galaxy.asm"
+        .include "overlay.asm"
         .include "cockpit.asm"
         .include "galactic_chart.asm"
         .include "docked_screens.asm"

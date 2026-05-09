@@ -93,6 +93,11 @@ Last updated: 2026-05-09
       circles, and ellipses.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
+- [ ] Overlay infrastructure in progress on branch `overlay`: reserve a fixed
+      `$A000-$BFFF` overlay window, load overlay PRG files directly from unit 8
+      via KERNAL LOAD, and keep persistent game state resident. First goal is a
+      dormant `overlay.asm` manager plus `OVLTEST` disk payload; real screen
+      callers must wait until resident code is moved below `$A000`.
 
 ## Path To A Minimum Playable Elite
 
