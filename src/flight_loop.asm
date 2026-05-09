@@ -1653,18 +1653,22 @@ _hj_range_fail:
 ;
 ; Upstream starts the on-screen counter at 15, then TT102 ticks it down before
 ; calling TT18. Keep this blocking version short and readable for now: print
-; "HYPERSPACE - <system>" on the current screen, tick the visible number from
-; 15 to 1, and keep SID updates alive while waiting.
+; the visible number at the top-left of the active view, print
+; "HYPERSPACE -<system>" along the bottom, and keep SID updates alive while
+; waiting.
 ;---------------------------------------------------------------------------------------
 hyperspace_countdown_animation:
-        lda qq11
-        beq _hca_space_row
-        lda #23
-        bra _hca_store_row
-_hca_space_row:
-        lda #17
-_hca_store_row:
+        lda #1
         sta hyp_count_row
+
+        lda qq11
+        beq _hca_space_label_row
+        lda #23
+        bra _hca_store_label_row
+_hca_space_label_row:
+        lda #17
+_hca_store_label_row:
+        sta hyp_label_row
 
         lda #15
         sta hyp_countdown
@@ -1684,6 +1688,18 @@ _hca_delay:
         sta str_ptr
         lda #>hyperspace_blank_text
         sta str_ptr+1
+        lda hyp_label_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda #<hyperspace_count_blank_text
+        sta str_ptr
+        lda #>hyperspace_count_blank_text
+        sta str_ptr+1
         lda hyp_count_row
         sta str_row
         lda #3
@@ -1698,6 +1714,18 @@ hyperspace_draw_countdown:
         sta str_ptr
         lda #>hyperspace_blank_text
         sta str_ptr+1
+        lda hyp_label_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda #<hyperspace_count_blank_text
+        sta str_ptr
+        lda #>hyperspace_count_blank_text
+        sta str_ptr+1
         lda hyp_count_row
         sta str_row
         lda #3
@@ -1710,7 +1738,7 @@ hyperspace_draw_countdown:
         sta str_ptr
         lda #>hyperspace_label_text
         sta str_ptr+1
-        lda hyp_count_row
+        lda hyp_label_row
         sta str_row
         lda #7
         sta str_col
@@ -1722,9 +1750,9 @@ hyperspace_draw_countdown:
         sta str_ptr
         lda #>hyperspace_system_name
         sta str_ptr+1
-        lda hyp_count_row
+        lda hyp_label_row
         sta str_row
-        lda #20
+        lda #19
         sta str_col
         lda #$01
         sta str_color
@@ -1739,7 +1767,7 @@ _hdc_one_digit:
         lda #' '
 _hdc_tens_ready:
         ldx hyp_count_row
-        ldy #34
+        ldy #3
         ldz #$01
         jsr draw_petscii
 
@@ -1752,7 +1780,7 @@ _hdc_have_ones:
         clc
         adc #'0'
         ldx hyp_count_row
-        ldy #35
+        ldy #4
         ldz #$01
         jmp draw_petscii
 
@@ -1822,9 +1850,9 @@ _hta_loop:
 
         clc
         lda hyp_tunnel_frame
-        adc #5
+        adc #2
         sta hyp_tunnel_frame
-        cmp #130
+        cmp #156
         bcc _hta_loop
         rts
 
@@ -1906,7 +1934,7 @@ hyperspace_arrive:
         lda #SHIP_TYPE_SIDEWINDER
         jsr spawn_ship
 
-        jsr planet_init
+        jsr planet_init_hyperspace
         lda #SHIP_TYPE_PLANET
         sta FRIN+2
         lda #0
@@ -2387,12 +2415,15 @@ lt_prev_bottom:      .byte 0
 lt_saved_speed:      .byte 0
 hyp_countdown:       .byte 0
 hyp_count_row:       .byte 0
+hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
 hyperspace_label_text:
-        .text "HYPERSPACE - ", $00
+        .text "HYPERSPACE -", $00
+hyperspace_count_blank_text:
+        .text "   ", $00
 hyperspace_blank_text:
-        .text "                                      ", $00
+        .text "                                     ", $00
 
 
 ;---------------------------------------------------------------------------------------

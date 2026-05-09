@@ -10,6 +10,7 @@
 PLANET_INIT_X       = 0
 PLANET_INIT_Y       = 0
 PLANET_INIT_Z       = 11200
+PLANET_HYPER_UNIT_HI = >8192
 ; Upstream PLANET projects the body radius from numerator (0 96 0), so the
 ; original 24-bit universe can keep the body far away while still visible.
 ; This first-pass 16-bit object keeps that same feel by scaling the body up
@@ -92,6 +93,68 @@ planet_init:
         lda #0
         jsr set_orientation_from_yaw
         jsr planet_update_instruments
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_init_hyperspace - seed the planet after an inter-system jump.
+;
+; Upstream SOLAR does not reuse the station-launch placement. It starts from a
+; clean INWK and derives the new planet position from the selected system seed:
+;
+;   z_sign = (s0_hi & 3) + 3 + carry  ; roughly 3..7 units away
+;   x_sign = y_sign = z_sign / 2      ; upper-right of the forward view
+;
+; Our live celestial state is 16-bit sign-magnitude rather than upstream's
+; 24-bit coordinate triple, so one upstream unit maps to $2000 here. The ratio
+; between x/y and z stays original-shaped, while the bigger unit keeps the
+; planet visibly distant on arrival instead of reusing the close launch view.
+;---------------------------------------------------------------------------------------
+planet_init_hyperspace:
+        lda #1
+        sta planet_active
+        jsr clear_planet_slot
+
+        lda current_system_seed+1
+        and #%00000011
+        clc
+        adc #3
+        sta planet_tmp_hi
+
+        lda #0
+        sta planet_x_lo
+        sta planet_y_lo
+        sta planet_z_lo
+        sta planet_x_sgn
+        sta planet_y_sgn
+        sta planet_z_sgn
+
+        lda planet_tmp_hi
+        jsr planet_seed_units_to_hi
+        sta planet_z_hi
+
+        lda planet_tmp_hi
+        lsr a
+        jsr planet_seed_units_to_hi
+        sta planet_x_hi
+        sta planet_y_hi
+
+        lda #<planet_nosev
+        sta cur_orient_ptr
+        lda #>planet_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
+        jsr planet_update_instruments
+        rts
+
+
+planet_seed_units_to_hi:
+        asl
+        asl
+        asl
+        asl
+        asl
         rts
 
 
