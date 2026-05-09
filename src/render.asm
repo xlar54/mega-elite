@@ -1743,7 +1743,9 @@ vertex_cam_z_lo:     .fill 28, 0
 vertex_cam_z_hi:     .fill 28, 0
 vertex_cam_z_sgn:    .fill 28, 0
 
-face_visible:        .fill 13, 0
+; Cobra uses 13 faces; the Coriolis station uses 14. Keep the scratch sized
+; for the largest currently loaded blueprint.
+face_visible:        .fill 16, 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1768,6 +1770,16 @@ cobra_faces    = cobra_blueprint + 340
 ;---------------------------------------------------------------------------------------
 sidewinder_blueprint:
         .binary "../target/SHIPS.bin", 3595, 218
+
+
+;---------------------------------------------------------------------------------------
+; Coriolis station blueprint (284 bytes from SHIPS.bin offset 419).
+;   16 vertices, 28 edges, 14 faces
+; Type #SST in upstream Elite. TT110/NWSPS spawn this directly behind the
+; player while launching from a station.
+;---------------------------------------------------------------------------------------
+station_blueprint:
+        .binary "../target/SHIPS.bin", 419, 284
 
 
 ;---------------------------------------------------------------------------------------
@@ -1815,6 +1827,7 @@ _ros_pos_copy:
         cpy #9
         bne _ros_pos_copy
 
+        jsr apply_view_to_tgt_and_orient
         jsr compute_target_camera_position
 
         ; Snapshot camera-frame (hi, sgn) per axis for the radar. Reuse
@@ -1884,3 +1897,93 @@ _ros_blueprint:
         jmp draw_cobra_at               ; tail call
 
 ros_slot: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; apply_view_to_tgt_position - apply the active F1/F3/F5/F7 PLUT transform to
+; the staged target position only.
+;
+; Live universe positions stay in the front flight frame, like upstream Elite.
+; Right/rear/left views are render-time transforms:
+;   right step: (x, y, z) -> (-z, y, x)
+; Repeating that step cb_current_view times gives right/rear/left.
+;---------------------------------------------------------------------------------------
+apply_view_to_tgt_position:
+        lda cb_current_view
+        beq _avtp_done
+        sta rvt_steps
+_avtp_loop:
+        ; tmp = old x
+        lda tgt_wx_lo
+        sta rvt_tmp_lo
+        lda tgt_wx_hi
+        sta rvt_tmp_hi
+        lda tgt_wx_sgn
+        sta rvt_tmp_sgn
+
+        ; new x = -old z
+        lda tgt_wz_lo
+        sta tgt_wx_lo
+        lda tgt_wz_hi
+        sta tgt_wx_hi
+        lda tgt_wz_sgn
+        eor #$80
+        sta tgt_wx_sgn
+
+        ; new z = old x
+        lda rvt_tmp_lo
+        sta tgt_wz_lo
+        lda rvt_tmp_hi
+        sta tgt_wz_hi
+        lda rvt_tmp_sgn
+        sta tgt_wz_sgn
+
+        dec rvt_steps
+        bne _avtp_loop
+_avtp_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; apply_view_to_tgt_and_orient - PLUT-transform both the staged position and
+; the active orientation block for rendering. The source slot's orient remains
+; untouched; non-front views render through render_view_orient.
+;---------------------------------------------------------------------------------------
+apply_view_to_tgt_and_orient:
+        jsr apply_view_to_tgt_position
+        lda cb_current_view
+        beq _avto_done
+
+        ; Copy the live 18-byte orient block to the render scratch block.
+        ldy #0
+_avto_copy:
+        lda (cur_orient_ptr),y
+        sta render_view_orient,y
+        iny
+        cpy #18
+        bne _avto_copy
+
+        lda cb_current_view
+        sta rvt_steps
+_avto_loop:
+        lda #<render_view_orient
+        sta orient_vec_ptr
+        lda #>render_view_orient
+        sta orient_vec_ptr+1
+        jsr rotate_orient_block_90cw_step
+        dec rvt_steps
+        bne _avto_loop
+
+        lda #<render_view_orient
+        sta cur_orient_ptr
+        lda #>render_view_orient
+        sta cur_orient_ptr+1
+_avto_done:
+        rts
+
+
+rvt_steps:          .byte 0
+rvt_tmp_lo:         .byte 0
+rvt_tmp_hi:         .byte 0
+rvt_tmp_sgn:        .byte 0
+render_view_orient: .fill 18, 0

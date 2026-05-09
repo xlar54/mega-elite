@@ -36,7 +36,9 @@ Last updated: 2026-05-08
       `SCANNER_RANGE_SHIFT`; plotting uses widened sticks/markers and an
       oval-fit rejection based on the contact's base point, so heads and
       drop/rise sticks may overhang the oval inside the scanner panel up to
-      the yellow panel border.
+      the yellow panel border. The first-pass Coriolis station is also plotted
+      as a green scanner contact while in range, matching upstream `SCAN` for
+      ship type `SST`; planets/suns stay off the scanner.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
       RUN/STOP exit. Matrix scan in `_ac_loop`.
 - [x] Upstream-shape game flow: `qq12` (docked flag) + `qq11` (current view)
@@ -53,9 +55,15 @@ Last updated: 2026-05-08
       new dust in from the entering edge instead of randomising.
 - [x] First-pass planet object: camera-frame position follows upstream MVEIT's
       planet/sun movement path (`MV40 -> MV45`: roll `(y,x)`, pitch `(z,y)`,
-      then subtract player speed from z), rotates with F1/F3/F5/F7, and
-      renders as a distance-scaled clipped circle behind ships. It no longer
-      respawns/teleports when approached.
+      then subtract player speed from front-frame z). F1/F3/F5/F7 no longer
+      mutate live positions; ships and planets are PLUT-transformed only at
+      render time, matching the original active-view model. Like upstream
+      `WPSHPS`, planet/sun bodies are not scanner contacts; the compass and AL
+      gauge now carry the planet feedback instead. Launch now seeds a large
+      distant planet in front and a Coriolis station directly behind (`TT110` /
+      `NWSPS` shape: station at negative z, z_hi=1), with the station rendered
+      through the same MVEIT/PLUT path and its own staggered TIDY cleanup, so
+      rear view shows it receding from the launch bay without orient drift.
 - [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
       cells to their original bitmap-pointing screen codes -- avoids leaving
       black character-cell holes that obscure the bitmap underneath. Used by
@@ -129,7 +137,9 @@ Suggested order:
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
    (police), pirates around feudal/anarchy, occasional Thargoid. Use NEWB
-   flags (trader/pirate/docking/innocent/police) for behaviour.
+   flags (trader/pirate/docking/innocent/police) for behaviour. Migrate the
+   first-pass station object into a real FRIN/K% station slot when docking and
+   scanner-safe-zone logic are ported.
 
 9. **Docking** -- detect collision/proximity with the Coriolis station
    entry plane, require correct roll alignment (tunnel horizontal), set
@@ -326,9 +336,10 @@ Gecko, Krait, Mamba, Moray, Orbit Shuttle, Python, Sidewinder (have), Thargoid,
 Thargon, Transporter, Viper, Worm.
 
 - [ ] Verify each blueprint loads from `SHIPS.bin`. Confirm vertex/edge/face
-      counts fit within renderer scratch (`face_visible` is `.fill 13` --
-      Anaconda / Python likely exceed this; bump to max-blueprint size or
-      validate in `setup_blueprint_state`).
+      counts fit within renderer scratch (`face_visible` is currently
+      `.fill 16`, enough for Cobra / Sidewinder / Coriolis; Anaconda /
+      Python likely exceed this, so bump to max-blueprint size or validate
+      in `setup_blueprint_state`).
 - [ ] Per-type table: blueprint pointer, max energy, bounty, max speed, AI
       flags, default missile count, NEWB flags. Today only blueprint+speed+
       self-rotation defaults exist (`ship_type_*`).
@@ -343,8 +354,12 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
 - [ ] Asteroids: spawn occasionally; mineable with mining laser + scoops.
-- [ ] Coriolis station: sphere-trigger safety zone, rotating model, entry
-      tunnel collision, "S" indicator on compass when in range.
+- [~] Coriolis station: first-pass launch station renders behind the player
+      and appears as a green scanner contact. It now mirrors the ship path for
+      player-frame orient rotation plus periodic TIDY cleanup, but still TODO:
+      sphere-trigger safety zone, entry tunnel collision, "S" indicator on
+      compass/scanner when in range, and migration into a real FRIN/K% station
+      slot.
 - [ ] Dodec ("Dodo") station variant for advanced systems.
 
 ## Universe / Galaxy
@@ -373,9 +388,13 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Missile in-flight visual (small thrust trail + glow).
 - [ ] Laser beams in all four views, not just front.
 - [~] Planet sphere + meridian / equator latitude lines. First-pass planet
-      body is wired as a scaled circle; still needs true sphere detail,
-      system-driven spawn/distance, altitude/crash interaction, and sun/station
-      coexistence via proper FRIN/K% planet/sun/station slots.
+      body is wired as a scaled circle and now feeds compass + AL gauge. It
+      no longer uses the original high-byte far-distance cutoff because that
+      caused an abrupt pop-out in rear view on the current 16-bit scale, and
+      its near-view radius cap is currently tuned to 128px for a larger
+      cockpit-filling approach; still needs true sphere detail, system-driven
+      spawn/distance, crash interaction, and sun/station coexistence via proper
+      FRIN/K% planet/sun/station slots.
 - [ ] Sun disc with bright core + rim shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
@@ -385,8 +404,9 @@ Thargon, Transporter, Viper, Worm.
       Open: row-1 HUD label cells still obscure stars passing behind them
       (character cells overlay the bitmap). Would need bitmap-pixel text
       rendering to fix; deferred.
-- [ ] Compass dot color (green = behind, yellow = front, "S" letter inside
-      the compass when inside station safety zone).
+- [~] Compass dot color (green = behind, yellow = front, "S" letter inside
+      the compass when inside station safety zone). Planet currently owns the
+      compass target; station takeover is still pending.
 - [ ] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
 - [ ] `bitmap.asm` has shown up as an editor-touched file before without a
       meaningful diff -- do not include it in commits unless it has real
@@ -400,8 +420,11 @@ Thargon, Transporter, Viper, Worm.
 - [x] 3D scanner (FS), with source-level range tuning via
       `SCANNER_RANGE_SHIFT`.
 - [x] Compass circle.
-- [ ] Compass dot colour and S-letter logic.
-- [ ] Altitude meter (AL) -- flying too close to the planet is fatal.
+- [~] Compass dot colour and S-letter logic. Dot is yellow when the planet /
+      station target is in front and green when behind; station "S" takeover
+      still needs the station/safe-zone object.
+- [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Flying
+      too close to the planet still needs the fatal altitude check.
 - [ ] Cabin temperature (CT) -- rises near a sun.
 - [ ] Laser temperature (LT) -- per active laser.
 - [ ] Fuel level (FU) -- updates after hyperjump / scooping.
@@ -456,8 +479,8 @@ Thargon, Transporter, Viper, Worm.
       TIDY rewrite must preserve or consistently rebuild lo+hi precision.
       The current full-16-bit TIDY does; the upstream "clear lo" path is
       compiled out behind `TIDY_CLEAR_LO_BYTES`.
-- [ ] `face_visible` is currently `.fill 13` (cobra-sized). Bigger ships
-      (Anaconda, Python) need a max-blueprint allocation.
+- [~] `face_visible` was expanded to `.fill 16` for Coriolis. Bigger ships
+      (Anaconda, Python) still need a max-blueprint allocation.
 - [ ] `compute_ship_velocity` shifts speed left twice; speed = 64 wraps to
       zero. Tighten the upper bound when more ship types arrive.
 - [ ] `COBRA_Z_MAX` respawn distance is intentionally near radar edge for

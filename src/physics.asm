@@ -507,6 +507,190 @@ _rp_delta_b_hi:  .byte 0
 _rp_delta_b_sgn: .byte 0
 
 
+;---------------------------------------------------------------------------------------
+; pos_add_scaled_axis - add a scaled source axis into a destination axis:
+;
+;   dst = dst + (src * theta / 256)
+;
+; with an optional sign flip on the product. This is the primitive MVEIT Part 5
+; uses for the original interleaved location rotation:
+;
+;   y = y - alpha*x
+;   z = z + beta*y
+;   y = y - beta*z
+;   x = x + alpha*y
+;
+; Inputs:
+;   pos_a_ptr -> dst axis (lo, hi, sgn)
+;   pos_b_ptr -> src axis (lo, hi, sgn)
+;   rot_theta_mag / rot_theta_sgn
+;   pos_delta_flip = 0 or $80
+;---------------------------------------------------------------------------------------
+pos_add_scaled_axis:
+        ldy #0
+        lda (pos_b_ptr),y
+        sta MULTINA
+        iny
+        lda (pos_b_ptr),y
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda rot_theta_mag
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta _pasa_delta_lo
+        lda MULTOUT+2
+        sta _pasa_delta_hi
+
+        ldy #2
+        lda (pos_b_ptr),y
+        eor rot_theta_sgn
+        eor pos_delta_flip
+        and #$80
+        sta _pasa_delta_sgn
+
+        ldy #0
+        lda (pos_a_ptr),y
+        sta sma_a_lo
+        iny
+        lda (pos_a_ptr),y
+        sta sma_a_hi
+        ldy #2
+        lda (pos_a_ptr),y
+        sta sma_a_sgn
+        lda _pasa_delta_lo
+        sta sma_b_lo
+        lda _pasa_delta_hi
+        sta sma_b_hi
+        lda _pasa_delta_sgn
+        sta sma_b_sgn
+        jsr sm16_add
+
+        ldy #0
+        lda sma_out_lo
+        sta (pos_a_ptr),y
+        iny
+        lda sma_out_hi
+        sta (pos_a_ptr),y
+        ldy #2
+        lda sma_out_sgn
+        sta (pos_a_ptr),y
+        rts
+
+_pasa_delta_lo:  .byte 0
+_pasa_delta_hi:  .byte 0
+_pasa_delta_sgn: .byte 0
+pos_delta_flip:  .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; mveit_rotate_position_block - original Elite MVEIT Part 5 location rotation.
+;
+; cur_pos_ptr points at the 9-byte position block:
+;   +0..2 = x, +3..5 = y, +6..8 = z
+;
+; This deliberately does NOT use rotate_pos_pair_inplace twice. The original
+; interleaves roll and pitch and delays the final x update until after pitch has
+; changed y. Updating x during a separate roll pass changes the path whenever
+; alpha and beta are both non-zero.
+;---------------------------------------------------------------------------------------
+mveit_rotate_position_block:
+        ; y = y - alpha*x
+        lda mveit_alpha_mag
+        beq _mrpb_after_alpha_y
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        sta rot_theta_sgn
+        lda #$80
+        sta pos_delta_flip
+        clc
+        lda cur_pos_ptr
+        adc #3
+        sta pos_a_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_a_ptr+1
+        lda cur_pos_ptr
+        sta pos_b_ptr
+        lda cur_pos_ptr+1
+        sta pos_b_ptr+1
+        jsr pos_add_scaled_axis
+_mrpb_after_alpha_y:
+
+        lda mveit_beta_mag
+        beq _mrpb_after_beta
+        sta rot_theta_mag
+        lda mveit_beta_sgn
+        sta rot_theta_sgn
+
+        ; z = z + beta*y
+        lda #0
+        sta pos_delta_flip
+        clc
+        lda cur_pos_ptr
+        adc #6
+        sta pos_a_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_a_ptr+1
+        clc
+        lda cur_pos_ptr
+        adc #3
+        sta pos_b_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_b_ptr+1
+        jsr pos_add_scaled_axis
+
+        ; y = y - beta*z
+        lda #$80
+        sta pos_delta_flip
+        clc
+        lda cur_pos_ptr
+        adc #3
+        sta pos_a_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_a_ptr+1
+        clc
+        lda cur_pos_ptr
+        adc #6
+        sta pos_b_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_b_ptr+1
+        jsr pos_add_scaled_axis
+_mrpb_after_beta:
+
+        ; x = x + alpha*y
+        lda mveit_alpha_mag
+        beq _mrpb_done
+        sta rot_theta_mag
+        lda mveit_alpha_sgn
+        sta rot_theta_sgn
+        lda #0
+        sta pos_delta_flip
+        lda cur_pos_ptr
+        sta pos_a_ptr
+        lda cur_pos_ptr+1
+        sta pos_a_ptr+1
+        clc
+        lda cur_pos_ptr
+        adc #3
+        sta pos_b_ptr
+        lda cur_pos_ptr+1
+        adc #0
+        sta pos_b_ptr+1
+        jsr pos_add_scaled_axis
+_mrpb_done:
+        rts
+
+
 
 
 ;---------------------------------------------------------------------------------------
@@ -920,20 +1104,27 @@ ship_dz_sgn:   .byte 0
 ;   4. position.z += -player_speed            (crosses through zero into rear z)
 ;   5. orientation vectors rotated by alpha and beta
 ;
-; alpha = cb_roll_rate (8-bit two's complement -> sign-mag).
+; alpha = -cb_roll_rate (8-bit two's complement -> sign-mag). Upstream Elite
+; flips JSTX when producing ALPHA: a right roll moves the cockpit gauge right,
+; but the outside universe is rotated the opposite way.
 ; beta  = cb_pitch_rate_hi (high byte of the 16-bit pitch rate accumulator).
 ;
-; After this routine, ship positions and orientation vectors live in the
-; player's current camera frame, so render-time camera transforms become
-; identity passes.
+; After this routine, ship positions and orientation vectors remain in the
+; front flight frame. Non-front views are applied later by PLUT-style render
+; transforms.
 ;---------------------------------------------------------------------------------------
 mveit_advance:
-        ; Convert player roll rate to sign-magnitude
+        ; Convert player roll rate to sign-magnitude ALPHA, with the upstream
+        ; sign flip between cockpit control and universe rotation.
         lda cb_roll_rate
+        eor #$FF
+        clc
+        adc #1
+        sta mva_alpha_signed
         bpl _mva_alpha_pos
         sec
         lda #0
-        sbc cb_roll_rate
+        sbc mva_alpha_signed
         sta mveit_alpha_mag
         lda #$80
         sta mveit_alpha_sgn
@@ -1001,6 +1192,7 @@ _mva_done:
 
 
 mva_xsav:         .byte 0           ; FRIN-loop slot save across mveit_advance_one
+mva_alpha_signed: .byte 0           ; effective two's-complement ALPHA after sign flip
 
 
 ; Per-slot TIDY schedule (upstream Elite MCNT EOR XSAV). With $0F, each
@@ -2309,34 +2501,20 @@ mveit_beta:     .byte 0
 
 ;---------------------------------------------------------------------------------------
 ; switch_view - Elite F1/F3/F5/F7 view change. A = target view (0=front,
-; 1=right, 2=rear, 3=left). Computes delta = (target - cb_current_view) & 3
-; CW steps and applies them; updates cb_current_view. No-op when delta == 0.
+; 1=right, 2=rear, 3=left).
 ;
-; Each CW step rotates every ship's position and orientation by 90deg around
-; world Y so that what was on the right now lies in front. Mapping per step:
-;   position:    (x, y, z) -> (-z, y,  x)
-;   orient vec:  (vx,vy,vz) -> (-vz,vy, vx)
-;
-; Note V1: a ship that ends up behind the camera (negative z) after the
-; rotation will be respawned by mveit_advance_*'s motion_z_valid_or_clamp on
-; the next frame -- intentional placeholder rather than wrap-around.
+; Upstream LOOK1 only changes the active view byte. It does not mutate live
+; universe coordinates; per-object PLUT transforms happen later while rendering
+; or testing laser hits. Keeping storage in the front flight frame is critical:
+; MVEIT can then always apply player speed as z -= DELTA and pitch/roll objects
+; smoothly around the cockpit without view-switch side effects.
 ;---------------------------------------------------------------------------------------
 switch_view:
-        sec
-        sbc cb_current_view
         and #3
-        beq _sv_done                    ; already in this view
-        sta sv_steps
-        lda cb_current_view
-        clc
-        adc sv_steps
+        cmp cb_current_view
+        beq _sv_done
         and #3
         sta cb_current_view
-_sv_loop:
-        jsr rotate_all_ships_90cw_step
-        jsr rotate_planet_90cw_step
-        dec sv_steps
-        bne _sv_loop
 _sv_done:
         rts
 
@@ -2489,8 +2667,7 @@ _rob_rotate_one_vector:
 ; Steps (matches the upstream MVEIT pipeline order):
 ;   1. position += nosev * own_speed                  (camera_axis_add per axis)
 ;   2a. rotate (wx, wy) by player alpha                (rotate_pos_pair_inplace)
-;   2b. rotate (wy, zdist) by player beta              (rotate_pos_pair_inplace,
-;                                                       via z_temp_* staging)
+;   2b. rotate (zdist, wy) by -player beta             (rotate_pos_pair_inplace)
 ;   3. z += -player_speed; behind and outside scanner range -> respawn;
 ;                          front overflow -> clamp to COBRA_Z_MAX.
 ;   4. rotate orient block by player alpha + beta      (mveit_rotate_orient_block)
@@ -2579,52 +2756,23 @@ _mvad_skip_tidy:
         sta ca_delta_sgn
         jsr _mvad_apply_axis_delta
 
-        ; --- Step 2a: rotate (wx, wy) by alpha -----------------------------
-        lda mveit_alpha_mag
-        sta rot_theta_mag
-        lda mveit_alpha_sgn
-        sta rot_theta_sgn
-        ; pos_a = &wx_lo, pos_b = &wy_lo (offsets 0 and 3 in pos block).
-        lda cur_pos_ptr
-        sta pos_a_ptr
-        lda cur_pos_ptr+1
-        sta pos_a_ptr+1
-        clc
-        lda cur_pos_ptr
-        adc #3
-        sta pos_b_ptr
-        lda cur_pos_ptr+1
-        adc #0
-        sta pos_b_ptr+1
-        jsr rotate_pos_pair_inplace
+        ; --- Step 2: rotate location by player alpha/beta ------------------
+        ; Match upstream MVEIT Part 5 exactly:
+        ;   y = y - alpha*x
+        ;   z = z + beta*y
+        ;   y = y - beta*z
+        ;   x = x + alpha*y
+        ; The final x update must see the pitch-adjusted y. Doing this as two
+        ; independent pair rotations updates x too early and makes objects arc
+        ; around the cockpit differently from Elite.
+        jsr mveit_rotate_position_block
 
-        ; --- Step 2b: rotate (wy, zdist) by beta, via z_temp staging -------
-        ; The rotation primitive expects two contiguous lo/hi/sgn triples;
-        ; pos block has wy at +3..+5 and zdist+z_sgn at +6..+8 contiguously,
-        ; so we can point pos_a at wy and pos_b at zdist directly.
-        lda mveit_beta_mag
-        sta rot_theta_mag
-        lda mveit_beta_sgn
-        sta rot_theta_sgn
-        clc
-        lda cur_pos_ptr
-        adc #3                          ; &wy_lo
-        sta pos_a_ptr
-        lda cur_pos_ptr+1
-        adc #0
-        sta pos_a_ptr+1
-        clc
-        lda cur_pos_ptr
-        adc #6                          ; &zdist_lo (followed by zdist_hi, z_sgn)
-        sta pos_b_ptr
-        lda cur_pos_ptr+1
-        adc #0
-        sta pos_b_ptr+1
-        jsr rotate_pos_pair_inplace
-
-        ; --- Step 3: z += -player_speed. Use the sign-magnitude helper so
-        ;     crossing z=0 becomes negative z instead of an immediate respawn.
-        ;     The scanner can then show the ship passing into the rear half.
+        ; --- Step 3: z += -player_speed. MVEIT keeps live positions in the
+        ;     front flight frame regardless of the selected F1/F3/F5/F7 view;
+        ;     the active view is a render-time PLUT transform, not persistent
+        ;     storage. Use the sign-magnitude helper so crossing z=0 becomes
+        ;     negative z instead of an immediate respawn. The scanner can then
+        ;     show the ship passing into the rear half.
         ldy #6                          ; zdist+z_sgn at +6..+8
         lda (cur_pos_ptr),y
         sta ca_base_lo

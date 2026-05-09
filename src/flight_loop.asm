@@ -651,6 +651,7 @@ _ac_after_speed:
 .endif
         jsr update_and_plot_stars       ; star field first
         jsr render_planet               ; system body background, before ships
+        jsr render_station              ; launch station, visible in rear view
 
         ; --- Per-ship render. Walk FRIN like tactics, MVEIT, and scanner.
         ;     render_one_ship reads the slot's pos block + orient + blueprint
@@ -690,6 +691,7 @@ _ac_render_chrome:
         jsr redraw_sp_bar               ; live throttle gauge
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
+        jsr redraw_al_bar               ; live planet altitude gauge
         jsr scanner_update              ; radar dots+sticks for both cobras (no-op when FRIN empty)
         jsr audio_update_frame          ; tick SID voices: counter, freq drift
         ; Engine drone: only run while in flight. engine_update is a one-shot
@@ -818,7 +820,7 @@ _dbk_f1:
         bit qq12
         bmi _dbk_f1_launch
         ; In flight: F1 = front view. Update the row-1 label first, then
-        ; rotate the world model via switch_view.
+        ; switch the active render-time PLUT view.
         lda #0
         jsr set_view_label
         lda #0
@@ -1159,7 +1161,6 @@ launch:
 
         ; Park controls + per-frame tick counters at zero.
         lda #0
-        sta player_speed
         sta cb_roll_rate
         sta cb_pitch_rate
         sta cb_pitch_rate_hi
@@ -1182,6 +1183,11 @@ launch:
         lda #`CHAR_DATA_ALT
         sta bitmap_draw_bank
 
+        ; Original TT110 launches at DELTA=12, already moving out of the
+        ; station. Keep that so the station behind immediately recedes.
+        lda #12
+        sta player_speed
+
         ; Reset the supported active-slot range, then spawn the current
         ; demo encounter through the shared lifecycle path. FRIN[N] = 0
         ; terminates the active list for the per-frame walkers.
@@ -1200,6 +1206,7 @@ launch:
         jsr spawn_ship                  ; sidewinder B
 
         jsr planet_init                 ; first-pass system body for flight
+        jsr station_init                ; launch station starts directly behind
 
         ; Demo setup only: pull B in from the normal edge-of-radar spawn
         ; distance so there is something visible immediately after launch.
@@ -1537,8 +1544,8 @@ tgt_wz_sgn:          .byte 0
 
 
 ; Current view direction (Elite F1/F3/F5/F7). 0=front, 1=right (90 CW),
-; 2=rear (180), 3=left (270 CW). switch_view rotates every ship's position
-; and orientation by N*90 around the world Y axis to match.
+; 2=rear (180), 3=left (270 CW). switch_view only changes this byte; ships
+; and planets stay in the front flight frame, and render code applies PLUT.
 cb_current_view:     .byte 0
 
 ; Active ship's blueprint render state, computed by setup_blueprint_state

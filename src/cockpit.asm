@@ -11,8 +11,9 @@
 ;     runs the bounding-sphere test against each active ship's camera-frame
 ;     centre. draw_explosion paints a 12-particle ring on a downed ship.
 ;
-;   * Bars + gauges: redraw_sp_bar (speed) and redraw_rl_bar / redraw_dc_bar
-;     (roll, dive/climb) repaint live indicators on the dashboard. These all
+;   * Bars + gauges: redraw_sp_bar (speed), redraw_al_bar (altitude), and
+;     redraw_rl_bar / redraw_dc_bar (roll, dive/climb) repaint live indicators
+;     on the dashboard. These all
 ;     use the framework set up by draw_rl_bar_base / draw_dc_bar_base which
 ;     paint the static notched-line backgrounds once.
 ;
@@ -584,6 +585,58 @@ _rsb_have_col:
         sta rect_col
         sec
         jsr draw_rect
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; redraw_al_bar - keep the dashboard's AL gauge in sync with planet altitude.
+;
+; Upstream Elite updates ALTIT from the planet distance and feeds it through
+; the normal dashboard indicator code. The first-pass planet implementation
+; stores an already scaled 0..50 pixel width in planet_altitude_width, so this
+; mirrors redraw_sp_bar but targets the left-panel AL row.
+;---------------------------------------------------------------------------------------
+redraw_al_bar:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase the AL bar at max width.
+        lda #DASH_LBAR_X
+        sta rect_x
+        lda #0
+        sta rect_x+1
+        lda #(DASH_BAR_Y0 + (DASH_BAR_DY * 5))
+        sta rect_y
+        lda #DASH_GAUGE_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_BAR_H
+        sta rect_h
+        lda #$00
+        sta rect_col
+        sta rect_grad
+        sec
+        jsr draw_rect
+
+        ; Draw current altitude fill.
+        lda planet_altitude_width
+        cmp #DASH_GAUGE_W+1
+        bcc _rab_width_ok
+        lda #DASH_GAUGE_W
+_rab_width_ok:
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_AL_COL
+        sta rect_col
+        sec
+        jsr draw_rect
+
         pla
         sta bitmap_draw_bank
         rts
@@ -1205,6 +1258,7 @@ draw_dashboard:
         jsr draw_dc_bar_base
         jsr redraw_rl_bar
         jsr redraw_dc_bar
+        jsr redraw_al_bar
         jsr draw_scanner_background
         jsr draw_compass
         rts
@@ -1691,12 +1745,12 @@ draw_compass:
         clc
         jsr draw_ellipse
 
-        ; --- Dot offset from cobra A's camera-frame high bytes ---
+        ; --- Dot offset from the planet/station compass target ---
         ; First clamp each axis into a small signed-screen offset, then clamp
         ; the combined vector to the circular ring. The old per-axis-only
         ; clamp let diagonal targets land at (+/-8,+/-8), which puts the
         ; 2x2 dot outside a radius-10 compass.
-        lda cb_a_cam_x_hi
+        lda compass_target_x_hi
         cmp #17
         bcc _dco_x_clamp_done
         lda #16
@@ -1704,7 +1758,7 @@ _dco_x_clamp_done:
         lsr
         sta dco_dx
 
-        lda cb_a_cam_y_hi
+        lda compass_target_y_hi
         cmp #17
         bcc _dco_y_clamp_done
         lda #16
@@ -1734,7 +1788,7 @@ _dco_dec_y:
         bra _dco_circle_clamp
 
 _dco_offsets_ok:
-        bit cb_a_cam_x_sgn
+        bit compass_target_x_sgn
         bmi _dco_x_neg
         clc
         lda #COMPASS_CX
@@ -1751,7 +1805,7 @@ _dco_x_neg:
 _dco_y:
         ; cam_y positive (target above us) -> dot above compass centre,
         ; which is a smaller screen y. cam_y negative -> dot below centre.
-        bit cb_a_cam_y_sgn
+        bit compass_target_y_sgn
         bmi _dco_y_neg
         sec
         lda #COMPASS_CY
@@ -1766,8 +1820,8 @@ _dco_y_neg:
         sta dco_dot_y
 
 _dco_pick_colour:
-        ; Yellow when cobra is in front of us, green when behind.
-        bit cb_a_cam_z_sgn
+        ; Yellow when the target is in front of us, green when behind.
+        bit compass_target_z_sgn
         bmi _dco_green
         lda #DASH_FRAME_COL              ; yellow
         bra _dco_draw_top
@@ -1791,7 +1845,7 @@ _dco_draw_top:
         jsr draw_line
 
         ; Second row only for the yellow (in-front) dot.
-        bit cb_a_cam_z_sgn
+        bit compass_target_z_sgn
         bmi _dco_done
         lda dco_dot_y
         clc
@@ -1887,6 +1941,7 @@ SCAN_X_RADIUS   = 62
 SCAN_Z_RADIUS   = 21
 SCAN_MARKER_MIN_Y = DASH_TOP + 2        ; 4x2 marker top row stays below top bar
 SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
+SCAN_STATION_COLOR = $0d                ; green, matching original scacol[SST]
 
 
 ;---------------------------------------------------------------------------------------
@@ -1913,6 +1968,7 @@ _su_undraw_loop:
         inx
         bra _su_undraw_loop
 _su_undraw_done:
+        jsr _su_undraw_station
 
         ; Repair the scanner oval where last frame's sticks may have nicked
         ; it. Cheap enough to do every frame and avoids per-stick column
@@ -1929,9 +1985,79 @@ _su_redraw_loop:
         inx
         bra _su_redraw_loop
 _su_redraw_done:
+        jsr _su_redraw_station
 
         pla
         sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; scanner_undraw_station / scanner_redraw_station - first-pass Coriolis scanner
+; contact.
+;
+; Upstream Elite adds the station as normal ship type SST, so SCAN plots it
+; while planets/suns (negative types) are skipped. Our launch station is not
+; yet a real FRIN/K% slot, so feed its persistent front-frame position through
+; the same scanner projection as ships and cache/erase it separately.
+;---------------------------------------------------------------------------------------
+_su_undraw_station:
+        lda station_scan_visible
+        beq _sus_done
+        lda station_scan_x
+        sta sc_dot_x
+        lda station_scan_dot_y
+        sta sc_dot_y
+        lda station_scan_base_y
+        sta sc_base_y
+        lda #0
+        sta sc_color
+        jsr scanner_draw_stick
+_sus_done:
+        rts
+
+
+_su_redraw_station:
+        lda station_active
+        bne _srs_active
+        lda #0
+        sta station_scan_visible
+        rts
+_srs_active:
+        lda station_x_hi
+        sta sc_x_hi
+        lda station_x_sgn
+        sta sc_x_sgn
+        lda station_y_hi
+        sta sc_y_hi
+        lda station_y_sgn
+        sta sc_y_sgn
+        lda station_z_hi
+        sta sc_z_hi
+        lda station_z_sgn
+        sta sc_z_sgn
+
+        jsr scanner_compute_dot_pos
+        lda sc_visible
+        beq _srs_invisible
+
+        lda #SCAN_STATION_COLOR
+        sta sc_color
+        jsr scanner_draw_stick
+
+        lda sc_dot_x
+        sta station_scan_x
+        lda sc_dot_y
+        sta station_scan_dot_y
+        lda sc_base_y
+        sta station_scan_base_y
+        lda #1
+        sta station_scan_visible
+        rts
+
+_srs_invisible:
+        lda #0
+        sta station_scan_visible
         rts
 
 
@@ -2054,11 +2180,11 @@ su_slot: .byte 0
 ; scanner_unrotate_view - convert sc_x/sc_z from the current camera view back
 ; to the scanner's view-neutral front frame.
 ;
-; switch_view mutates every live ship into the selected camera frame:
+; render_one_ship snapshots each ship after the active PLUT view transform:
 ;   right view step: (x, y, z) -> (-z, y, x)
 ;
 ; That is correct for rendering, but the scanner dish should not swing around
-; just because the pilot pressed F3/F5/F7. Undo the accumulated 90-degree view
+; just because the pilot pressed F3/F5/F7. Undo the render-time 90-degree view
 ; transform on the high-byte/sign pair used by the radar. Y is unchanged.
 ;
 ; cb_current_view:
