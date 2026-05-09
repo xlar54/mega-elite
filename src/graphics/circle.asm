@@ -109,10 +109,15 @@ _cr_update:
 _cr_d_neg:
         lda _cr_x
         asl
-        clc
-        adc #3
         sta _cr_tmp
         lda #0
+        rol                             ; preserve carry from 2*x for r >= 128
+        sta _cr_tmp+1
+        clc
+        lda _cr_tmp
+        adc #3
+        sta _cr_tmp
+        lda _cr_tmp+1
         adc #0
         sta _cr_tmp+1
         clc

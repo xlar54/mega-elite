@@ -17,10 +17,15 @@ PLANET_INIT_Z       = 11200
 ; takes several seconds to pass because it is physically far away.
 PLANET_WORLD_RADIUS = 3072
 PLANET_MIN_RADIUS   = 3
-PLANET_MAX_RADIUS   = 128
-PLANET_HIDE_RADIUS  = 160
+PLANET_MAX_RADIUS   = 248
+PLANET_DETAIL_MIN_R = 6
+PLANET_DETAIL_MAX_R = 127
+PLANET_DETAIL_STEP  = 4
 PLANET_COLOR        = $0d
 PLANET_ALT_GAUGE_W  = 50
+PLANET_TIDY_PHASE   = 3
+PLANET_SPIN_MAG     = $7f
+PLANET_SPIN_SIGN    = $00
 
 ; Upstream TT110/NWSPS spawn the station directly behind the player by setting
 ; z_sign=$80 and z_hi=1 before launch. In our sign-magnitude position layout
@@ -60,6 +65,13 @@ planet_init:
         sta planet_z_hi
         lda #0
         sta planet_z_sgn
+
+        lda #<planet_nosev
+        sta cur_orient_ptr
+        lda #>planet_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
         jsr planet_update_instruments
         rts
 
@@ -94,6 +106,25 @@ planet_update:
         bne _pu_active
         jmp station_update
 _pu_active:
+        ; Keep the planet as an INWK-shaped body, like upstream SOS1/NWSHP:
+        ; its live orientation stays in the front flight frame and is rotated
+        ; with the universe before its own no-damping spin is applied.
+        lda #<planet_nosev
+        sta cur_orient_ptr
+        sta orient_vec_ptr
+        lda #>planet_nosev
+        sta cur_orient_ptr+1
+        sta orient_vec_ptr+1
+
+        .if ENABLE_TIDY != 0
+            lda mcnt
+            eor #PLANET_TIDY_PHASE
+            and #TIDY_MASK
+            bne _pu_skip_tidy
+            jsr tidy_ship
+        .endif
+_pu_skip_tidy:
+
         ; MV40 uses the same interleaved MVEIT Part 5 position rotation as
         ; ships. planet_x_lo..planet_z_sgn are laid out as the same contiguous
         ; 9-byte x/y/z block, so point cur_pos_ptr at it and share the exact
@@ -123,6 +154,41 @@ _pu_active:
         sta planet_z_hi
         lda ca_out_sgn
         sta planet_z_sgn
+
+        jsr mveit_rotate_orient_block
+
+        ; Upstream SOS1 seeds planets with pitch/roll counters of $7f, which
+        ; means "keep rotating, do not damp". Our MVS5 wrapper treats any
+        ; non-zero magnitude as one fixed Minsky step, so $7f documents the
+        ; same no-damping intent while preserving the original cadence.
+        lda mveit_alpha_mag
+        sta planet_saved_alpha_mag
+        lda mveit_alpha_sgn
+        sta planet_saved_alpha_sgn
+        lda mveit_beta_mag
+        sta planet_saved_beta_mag
+        lda mveit_beta_sgn
+        sta planet_saved_beta_sgn
+
+        lda #PLANET_SPIN_MAG
+        sta mveit_alpha_mag
+        lda #PLANET_SPIN_SIGN
+        sta mveit_alpha_sgn
+        lda #PLANET_SPIN_MAG
+        sta mveit_beta_mag
+        lda #PLANET_SPIN_SIGN
+        sta mveit_beta_sgn
+        jsr mveit_rotate_self_block
+
+        lda planet_saved_alpha_mag
+        sta mveit_alpha_mag
+        lda planet_saved_alpha_sgn
+        sta mveit_alpha_sgn
+        lda planet_saved_beta_mag
+        sta mveit_beta_mag
+        lda planet_saved_beta_sgn
+        sta mveit_beta_sgn
+
         jsr planet_update_instruments
         jmp station_update
 
@@ -367,7 +433,12 @@ _rpl_active:
         sta tgt_wz_hi
         lda planet_z_sgn
         sta tgt_wz_sgn
-        jsr apply_view_to_tgt_position
+
+        lda #<planet_nosev
+        sta cur_orient_ptr
+        lda #>planet_nosev
+        sta cur_orient_ptr+1
+        jsr apply_view_to_tgt_and_orient
         jsr compute_target_camera_position
         lda cobra_off_screen
         beq _rpl_project
@@ -379,27 +450,11 @@ _rpl_project:
         ; body, the old high-byte cutoff makes the planet pop out abruptly when
         ; it recedes in rear view. Let projection shrink it to PLANET_MIN_RADIUS
         ; and let viewport clipping decide whether it is visible.
-        lda #0
-        sta rx_mag
-        sta rx_sgn
-        sta ry_mag
-        sta ry_sgn
-        sta rz_mag
-        sta rz_sgn
-        sta cb_idx
-        jsr project_rotated
-        lda vertex_screen_valid
-        bne _rpl_radius
+        jsr planet_project_center
+        bcs _rpl_radius
         rts
 
 _rpl_radius:
-        lda vertex_screen_x_lo
-        sta planet_screen_x_lo
-        lda vertex_screen_x_hi
-        sta planet_screen_x_hi
-        lda vertex_screen_y
-        sta planet_screen_y
-
         ; radius = PLANET_WORLD_RADIUS * 256 / z
         lda #0
         sta MULTINA
@@ -418,6 +473,9 @@ _rpl_radius:
 _rpl_div_wait:
         bit DIVBUSY
         bmi _rpl_div_wait
+        lda DIVOUT+7
+        ora DIVOUT+6
+        bne _rpl_radius_max
         lda DIVOUT+5
         bne _rpl_radius_max
         lda DIVOUT+4
@@ -432,12 +490,10 @@ _rpl_radius_max:
 _rpl_radius_store:
         sta planet_screen_r
 
-        ; Let a planet slide partly out of the viewport while it is modestly
-        ; sized, but reject large near-pass projections before they turn into
-        ; the "giant arc wraps back over the cockpit" artifact. This is the
-        ; same practical contract as upstream CIRCLE/CHKON: the planet may be
-        ; huge, but once it no longer has a stable screen-space projection, we
-        ; stop rendering it instead of clipping a near-plane explosion.
+        ; Let the planet limb behave like upstream CIRCLE: the projected
+        ; radius may become huge, and normal viewport clipping turns that into
+        ; a horizon/limb arc. Avoid screen-space radius cutoffs here; the only
+        ; cap above is the original-style one-byte circle radius ceiling.
         jsr planet_circle_visible_in_viewport
         bcs _rpl_visible
         rts
@@ -456,23 +512,699 @@ _rpl_visible:
         lda #COBRA_VP_RIGHT_LO
         sta plot_clip_right_lo
 
-        lda planet_screen_x_lo
-        sta circ_cx
-        lda planet_screen_x_hi
-        sta circ_cx+1
-        lda planet_screen_y
-        sta circ_cy
-        lda planet_screen_r
-        sta circ_r
-        lda #PLANET_COLOR
-        sta circ_col
-        lda #0
-        sta circ_grad
-        clc                             ; outline for the first planet slice
-        jsr draw_circle
+        jsr planet_draw_circle_outline
+
+        jsr planet_draw_details
 
         lda #0
         sta plot_clip_enabled
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_project_center - project the planet centre with original-style
+; extended screen coordinates.
+;
+; The normal ship vertex projector clamps Y overflow to 0/255 because vertices
+; ultimately feed an 8-bit line drawer. PLANET/PROJ in upstream Elite does not
+; do that: it keeps 16-bit projected centre coordinates and lets CHKON/CIRCLE
+; clip the huge off-screen circle. A close pitch flyby needs that behaviour or
+; the centre clamp makes the limb appear to zoom/bubble back into view.
+;
+; Returns C=1 on success, C=0 if z is unsafe or the projected centre is outside
+; the original +/-1024 extended-screen range.
+;---------------------------------------------------------------------------------------
+planet_project_center:
+        lda target_cz_world_sgn
+        bmi _ppc_fail
+        lda target_cz_world_hi
+        bne _ppc_x
+        lda target_cz_world_lo
+        cmp #COBRA_NEAR_Z
+        bcs _ppc_x
+        bra _ppc_fail
+
+_ppc_x:
+        lda target_cx_world_lo
+        sta ppc_num_lo
+        lda target_cx_world_hi
+        sta ppc_num_hi
+        jsr _ppc_div_axis
+        bcc _ppc_fail
+        lda target_cx_world_sgn
+        bmi _ppc_x_neg
+        clc
+        lda #<COBRA_CX
+        adc ppc_q_lo
+        sta planet_screen_x_lo
+        lda #>COBRA_CX
+        adc ppc_q_hi
+        sta planet_screen_x_hi
+        bra _ppc_y
+_ppc_x_neg:
+        sec
+        lda #<COBRA_CX
+        sbc ppc_q_lo
+        sta planet_screen_x_lo
+        lda #>COBRA_CX
+        sbc ppc_q_hi
+        sta planet_screen_x_hi
+
+_ppc_y:
+        lda target_cy_world_lo
+        sta ppc_num_lo
+        lda target_cy_world_hi
+        sta ppc_num_hi
+        jsr _ppc_div_axis
+        bcc _ppc_fail
+        lda target_cy_world_sgn
+        bmi _ppc_y_neg
+        ; positive camera-y projects upward: screen_y = CY - q
+        sec
+        lda #COBRA_CY
+        sbc ppc_q_lo
+        sta planet_screen_y
+        lda #0
+        sbc ppc_q_hi
+        sta planet_screen_y_hi
+        sec
+        rts
+_ppc_y_neg:
+        ; negative camera-y projects downward: screen_y = CY + q
+        clc
+        lda #COBRA_CY
+        adc ppc_q_lo
+        sta planet_screen_y
+        lda #0
+        adc ppc_q_hi
+        sta planet_screen_y_hi
+        sec
+        rts
+
+_ppc_fail:
+        clc
+        rts
+
+
+_ppc_div_axis:
+        lda #0
+        sta MULTINA
+        sta MULTINA+3
+        lda ppc_num_lo
+        sta MULTINA+1
+        lda ppc_num_hi
+        sta MULTINA+2
+        lda target_cz_world_lo
+        sta MULTINB
+        lda target_cz_world_hi
+        sta MULTINB+1
+        lda #0
+        sta MULTINB+2
+        sta MULTINB+3
+_ppc_div_wait:
+        bit DIVBUSY
+        bmi _ppc_div_wait
+        lda DIVOUT+7
+        ora DIVOUT+6
+        bne _ppc_div_fail
+        lda DIVOUT+5
+        cmp #4                          ; original PROJ rejects >= 1024
+        bcs _ppc_div_fail
+        sta ppc_q_hi
+        lda DIVOUT+4
+        sta ppc_q_lo
+        sec
+        rts
+_ppc_div_fail:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_draw_circle_outline - midpoint circle for planet limbs with a 16-bit
+; projected Y centre. This mirrors draw_circle's point plotting, including the
+; 80-column x doubling, but rejects each plotted point unless the computed
+; 16-bit y lands on a real screen row.
+;---------------------------------------------------------------------------------------
+planet_draw_circle_outline:
+        lda #0
+        sta pco_x
+        lda planet_screen_r
+        sta pco_y
+
+        sec
+        lda #1
+        sbc planet_screen_r
+        sta pco_d
+        lda #0
+        sbc #0
+        sta pco_d+1
+
+_pco_loop:
+        lda pco_x
+        cmp pco_y
+        beq +
+        bcs _pco_done
++
+        lda pco_x
+        sta pco_xh
+        lda #0
+        sta pco_xh+1
+        lda pco_y
+        sta pco_yh
+        lda #0
+        sta pco_yh+1
+        lda screen_mode
+        cmp #80
+        bne _pco_no_scale
+        asl pco_xh
+        rol pco_xh+1
+        asl pco_yh
+        rol pco_yh+1
+_pco_no_scale:
+        jsr _pco_plot_8
+
+        lda pco_d+1
+        bmi _pco_d_neg
+
+        lda pco_x
+        sec
+        sbc pco_y
+        sta pco_tmp
+        lda #0
+        sbc #0
+        sta pco_tmp+1
+        asl pco_tmp
+        rol pco_tmp+1
+        clc
+        lda pco_tmp
+        adc #5
+        sta pco_tmp
+        lda pco_tmp+1
+        adc #0
+        sta pco_tmp+1
+        clc
+        lda pco_d
+        adc pco_tmp
+        sta pco_d
+        lda pco_d+1
+        adc pco_tmp+1
+        sta pco_d+1
+        dec pco_y
+        bra _pco_inc_x
+
+_pco_d_neg:
+        lda pco_x
+        asl
+        sta pco_tmp
+        lda #0
+        rol
+        sta pco_tmp+1
+        clc
+        lda pco_tmp
+        adc #3
+        sta pco_tmp
+        lda pco_tmp+1
+        adc #0
+        sta pco_tmp+1
+        clc
+        lda pco_d
+        adc pco_tmp
+        sta pco_d
+        lda pco_d+1
+        adc pco_tmp+1
+        sta pco_d+1
+
+_pco_inc_x:
+        inc pco_x
+        bra _pco_loop
+
+_pco_done:
+        rts
+
+
+_pco_plot_8:
+        lda #PLANET_COLOR
+        sta plot_col
+
+        ; (cx+xh, cy+y)
+        clc
+        lda planet_screen_x_lo
+        adc pco_xh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        adc pco_xh+1
+        sta pco_px_hi
+        lda pco_y
+        ldx #0
+        jsr _pco_plot_y_plus
+
+        ; (cx-xh, cy+y)
+        sec
+        lda planet_screen_x_lo
+        sbc pco_xh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        sbc pco_xh+1
+        sta pco_px_hi
+        lda pco_y
+        ldx #0
+        jsr _pco_plot_y_plus
+
+        ; (cx+xh, cy-y)
+        clc
+        lda planet_screen_x_lo
+        adc pco_xh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        adc pco_xh+1
+        sta pco_px_hi
+        lda pco_y
+        ldx #0
+        jsr _pco_plot_y_minus
+
+        ; (cx-xh, cy-y)
+        sec
+        lda planet_screen_x_lo
+        sbc pco_xh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        sbc pco_xh+1
+        sta pco_px_hi
+        lda pco_y
+        ldx #0
+        jsr _pco_plot_y_minus
+
+        ; (cx+yh, cy+x)
+        clc
+        lda planet_screen_x_lo
+        adc pco_yh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        adc pco_yh+1
+        sta pco_px_hi
+        lda pco_x
+        ldx #0
+        jsr _pco_plot_y_plus
+
+        ; (cx-yh, cy+x)
+        sec
+        lda planet_screen_x_lo
+        sbc pco_yh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        sbc pco_yh+1
+        sta pco_px_hi
+        lda pco_x
+        ldx #0
+        jsr _pco_plot_y_plus
+
+        ; (cx+yh, cy-x)
+        clc
+        lda planet_screen_x_lo
+        adc pco_yh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        adc pco_yh+1
+        sta pco_px_hi
+        lda pco_x
+        ldx #0
+        jsr _pco_plot_y_minus
+
+        ; (cx-yh, cy-x)
+        sec
+        lda planet_screen_x_lo
+        sbc pco_yh
+        sta pco_px_lo
+        lda planet_screen_x_hi
+        sbc pco_yh+1
+        sta pco_px_hi
+        lda pco_x
+        ldx #0
+        jmp _pco_plot_y_minus
+
+
+_pco_plot_y_plus:
+        clc
+        adc planet_screen_y
+        sta pco_py_lo
+        txa
+        adc planet_screen_y_hi
+        sta pco_py_hi
+        bra _pco_plot_if_visible
+
+_pco_plot_y_minus:
+        sta pco_tmp
+        sec
+        lda planet_screen_y
+        sbc pco_tmp
+        sta pco_py_lo
+        lda planet_screen_y_hi
+        sbc #0
+        sta pco_py_hi
+
+_pco_plot_if_visible:
+        lda pco_py_hi
+        bne _pco_skip
+        lda pco_py_lo
+        cmp #200
+        bcs _pco_skip
+        lda pco_px_lo
+        sta plot_x
+        lda pco_px_hi
+        sta plot_x+1
+        lda pco_py_lo
+        sta plot_y
+        jsr plot_pixel
+_pco_skip:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_draw_details - draw the original-style planet orientation details.
+;
+; The outline circle is allowed to grow into huge viewport-clipped limbs, but
+; the meridian/equator lines follow upstream PL9: they are only drawn when the
+; planet is small enough to fit completely on screen. That avoids feeding
+; off-screen 16-bit endpoints to draw_line and keeps close approaches as clean
+; horizon arcs.
+;
+; We use the same conjugate-vector idea as PLS22. Each great circle is drawn
+; from two projected orientation vectors:
+;
+;   1. nosev + roofv
+;   2. nosev + sidev
+;
+; For each segment, z = u_z*cos + v_z*sin decides whether that point is on the
+; near half of the sphere; only near-half line segments are drawn.
+;---------------------------------------------------------------------------------------
+planet_draw_details:
+        lda planet_screen_r
+        cmp #PLANET_DETAIL_MIN_R
+        bcs _pdd_min_ok
+        rts
+_pdd_min_ok:
+        cmp #PLANET_DETAIL_MAX_R+1
+        bcc _pdd_fit_check
+        rts
+_pdd_fit_check:
+        jsr planet_details_fit_in_viewport
+        bcs _pdd_visible
+        rts
+_pdd_visible:
+        jsr compute_effective_orientation
+
+        jsr _pdd_load_nose_u
+        jsr _pdd_load_roof_v
+        jsr _pde_draw_great_circle
+
+        jsr _pdd_load_nose_u
+        jsr _pdd_load_side_v
+        jmp _pde_draw_great_circle
+
+
+_pdd_load_nose_u:
+        lda #1
+        sta pde_scale_double
+        lda eff_nosev_xmag
+        ldx eff_nosev_xsgn
+        jsr _pde_scale_axis
+        sta pde_ux_mag
+        stx pde_ux_sgn
+
+        lda #0
+        sta pde_scale_double
+        lda eff_nosev_ymag
+        ldx eff_nosev_ysgn
+        jsr _pde_scale_axis
+        sta pde_uy_mag
+        stx pde_uy_sgn
+
+        lda eff_nosev_zmag
+        sta pde_uz_mag
+        lda eff_nosev_zsgn
+        sta pde_uz_sgn
+        rts
+
+
+_pdd_load_roof_v:
+        lda #1
+        sta pde_scale_double
+        lda eff_roofv_xmag
+        ldx eff_roofv_xsgn
+        jsr _pde_scale_axis
+        sta pde_vx_mag
+        stx pde_vx_sgn
+
+        lda #0
+        sta pde_scale_double
+        lda eff_roofv_ymag
+        ldx eff_roofv_ysgn
+        jsr _pde_scale_axis
+        sta pde_vy_mag
+        stx pde_vy_sgn
+
+        lda eff_roofv_zmag
+        sta pde_vz_mag
+        lda eff_roofv_zsgn
+        sta pde_vz_sgn
+        rts
+
+
+_pdd_load_side_v:
+        lda #1
+        sta pde_scale_double
+        lda eff_sidev_xmag
+        ldx eff_sidev_xsgn
+        jsr _pde_scale_axis
+        sta pde_vx_mag
+        stx pde_vx_sgn
+
+        lda #0
+        sta pde_scale_double
+        lda eff_sidev_ymag
+        ldx eff_sidev_ysgn
+        jsr _pde_scale_axis
+        sta pde_vy_mag
+        stx pde_vy_sgn
+
+        lda eff_sidev_zmag
+        sta pde_vz_mag
+        lda eff_sidev_zsgn
+        sta pde_vz_sgn
+        rts
+
+
+; Scale one effective-orientation component by the current screen radius.
+; X components are doubled in 80-column mode to match draw_circle's aspect.
+; Inputs: A=0..255 magnitude, X=sign, pde_scale_double=1 for screen X.
+; Outputs: A=screen-pixel magnitude, X=sign.
+_pde_scale_axis:
+        stx pde_tmp_sgn
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda planet_screen_r
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1                  ; radius * component / 256
+        ldy pde_scale_double
+        beq _pdesa_done
+        asl
+        bcc _pdesa_done
+        lda #255
+_pdesa_done:
+        ldx pde_tmp_sgn
+        rts
+
+
+_pde_draw_great_circle:
+        lda #0
+        sta pde_angle
+        lda #1
+        sta pde_first
+_pde_loop:
+        jsr _pde_calc_point
+
+        lda pde_first
+        beq _pde_maybe_line
+        lda #0
+        sta pde_first
+        bra _pde_store_prev
+
+_pde_maybe_line:
+        lda pde_prev_visible
+        beq _pde_store_prev
+        lda pde_curr_visible
+        beq _pde_store_prev
+
+        lda pde_prev_x_lo
+        sta line_x0
+        lda pde_prev_x_hi
+        sta line_x0+1
+        lda pde_prev_y
+        sta line_y0
+        lda pde_curr_x_lo
+        sta line_x1
+        lda pde_curr_x_hi
+        sta line_x1+1
+        lda pde_curr_y
+        sta line_y1
+        lda #PLANET_COLOR
+        sta line_col
+        jsr draw_line
+
+_pde_store_prev:
+        lda pde_curr_x_lo
+        sta pde_prev_x_lo
+        lda pde_curr_x_hi
+        sta pde_prev_x_hi
+        lda pde_curr_y
+        sta pde_prev_y
+        lda pde_curr_visible
+        sta pde_prev_visible
+
+        clc
+        lda pde_angle
+        adc #PLANET_DETAIL_STEP
+        sta pde_angle
+        cmp #65
+        bcc _pde_loop
+        rts
+
+
+_pde_calc_point:
+        lda pde_angle
+        asl
+        asl
+        jsr signed_sin
+        sta pde_sin_mag
+        stx pde_sin_sgn
+
+        lda pde_angle
+        clc
+        adc #16
+        and #63
+        asl
+        asl
+        jsr signed_sin
+        sta pde_cos_mag
+        stx pde_cos_sgn
+
+        lda pde_ux_mag
+        sta pde_comp_u_mag
+        lda pde_ux_sgn
+        sta pde_comp_u_sgn
+        lda pde_vx_mag
+        sta pde_comp_v_mag
+        lda pde_vx_sgn
+        sta pde_comp_v_sgn
+        jsr _pde_calc_component
+        jsr _pde_add_x_offset
+
+        lda pde_uy_mag
+        sta pde_comp_u_mag
+        lda pde_uy_sgn
+        sta pde_comp_u_sgn
+        lda pde_vy_mag
+        sta pde_comp_v_mag
+        lda pde_vy_sgn
+        sta pde_comp_v_sgn
+        jsr _pde_calc_component
+        lda pde_comp_sgn
+        eor #$80                        ; screen y grows downward
+        sta pde_comp_sgn
+        jsr _pde_add_y_offset
+
+        lda pde_uz_mag
+        sta pde_comp_u_mag
+        lda pde_uz_sgn
+        sta pde_comp_u_sgn
+        lda pde_vz_mag
+        sta pde_comp_v_mag
+        lda pde_vz_sgn
+        sta pde_comp_v_sgn
+        jsr _pde_calc_component
+
+        lda pde_comp_mag
+        beq _pde_front
+        lda pde_comp_sgn
+        bmi _pde_front                  ; negative local z is the near half
+        lda #0
+        sta pde_curr_visible
+        rts
+_pde_front:
+        lda #1
+        sta pde_curr_visible
+        rts
+
+
+; component = u*cos(angle) + v*sin(angle), signed magnitude.
+_pde_calc_component:
+        lda pde_cos_mag
+        sta em_Q
+        lda pde_comp_u_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda pde_comp_u_sgn
+        eor pde_cos_sgn
+        sta sa_a_sgn
+
+        lda pde_sin_mag
+        sta em_Q
+        lda pde_comp_v_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda pde_comp_v_sgn
+        eor pde_sin_sgn
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta pde_comp_mag
+        stx pde_comp_sgn
+        rts
+
+
+_pde_add_x_offset:
+        lda pde_comp_sgn
+        bmi _pde_x_neg
+        clc
+        lda planet_screen_x_lo
+        adc pde_comp_mag
+        sta pde_curr_x_lo
+        lda planet_screen_x_hi
+        adc #0
+        sta pde_curr_x_hi
+        rts
+_pde_x_neg:
+        sec
+        lda planet_screen_x_lo
+        sbc pde_comp_mag
+        sta pde_curr_x_lo
+        lda planet_screen_x_hi
+        sbc #0
+        sta pde_curr_x_hi
+        rts
+
+
+_pde_add_y_offset:
+        lda pde_comp_sgn
+        bmi _pde_y_neg
+        clc
+        lda planet_screen_y
+        adc pde_comp_mag
+        sta pde_curr_y
+        rts
+_pde_y_neg:
+        sec
+        lda planet_screen_y
+        sbc pde_comp_mag
+        sta pde_curr_y
         rts
 
 
@@ -532,36 +1264,17 @@ _rst_draw:
 ; aspect-corrected x radius for the left/right checks.
 ;---------------------------------------------------------------------------------------
 planet_circle_visible_in_viewport:
-        lda planet_screen_r
-        cmp #PLANET_HIDE_RADIUS+1
-        bcs _pcfv_no
-
-        ; Large planets need their centre inside the viewport. This prevents a
-        ; big clipped limb from reappearing on the opposite side as z approaches
-        ; the behind-camera transition. Smaller distant planets can still slide
-        ; partially out of view via the overlap tests below.
-        cmp #64
-        bcc _pcfv_small_or_medium
-        lda planet_screen_y
-        cmp #COBRA_VP_TOP
-        bcc _pcfv_no
-        cmp #COBRA_VP_BOT
-        bcs _pcfv_no
-        lda planet_screen_x_hi
-        bmi _pcfv_no
-        cmp #COBRA_VP_RIGHT_HI
-        bcc _pcfv_small_or_medium
-        bne _pcfv_no
-        lda planet_screen_x_lo
-        cmp #COBRA_VP_RIGHT_LO
-        bcs _pcfv_no
-_pcfv_small_or_medium:
-
         ; Reject if bottom edge is above the viewport: y + r < top.
         clc
         lda planet_screen_y
         adc planet_screen_r
-        bcs _pcfv_y_overlaps
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        adc #0
+        sta planet_tmp_hi
+        bmi _pcfv_no                    ; bottom is negative, so above view
+        bne _pcfv_y_overlaps            ; bottom >= 256, so it overlaps
+        lda planet_tmp_lo
         cmp #COBRA_VP_TOP
         bcc _pcfv_no
 _pcfv_y_overlaps:
@@ -570,7 +1283,13 @@ _pcfv_y_overlaps:
         sec
         lda planet_screen_y
         sbc planet_screen_r
-        bcc _pcfv_y_ok                  ; negative top still overlaps
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        sbc #0
+        sta planet_tmp_hi
+        bmi _pcfv_y_ok                  ; negative top still overlaps
+        bne _pcfv_no                    ; top >= 256, so below view
+        lda planet_tmp_lo
         cmp #COBRA_VP_BOT
         bcs _pcfv_no
 _pcfv_y_ok:
@@ -618,6 +1337,80 @@ _pcfv_no:
         rts
 
 
+;---------------------------------------------------------------------------------------
+; planet_details_fit_in_viewport - C=1 if the full planet circle fits inside
+; the flight viewport. Detail lines use draw_line, so keep them to the same
+; safe case upstream uses after CIRCLE: no off-screen endpoints.
+;---------------------------------------------------------------------------------------
+planet_details_fit_in_viewport:
+        ; y - r >= top
+        sec
+        lda planet_screen_y
+        sbc planet_screen_r
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        sbc #0
+        bmi _pdfv_no
+        bne _pdfv_no
+        lda planet_tmp_lo
+        cmp #COBRA_VP_TOP
+        bcc _pdfv_no
+
+        ; y + r < bottom
+        clc
+        lda planet_screen_y
+        adc planet_screen_r
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        adc #0
+        bmi _pdfv_no
+        bne _pdfv_no
+        lda planet_tmp_lo
+        cmp #COBRA_VP_BOT
+        bcs _pdfv_no
+
+        ; xrad = r, doubled in 80-column mode to match draw_circle.
+        lda planet_screen_r
+        sta planet_tmp_lo
+        lda #0
+        sta planet_tmp_hi
+        lda screen_mode
+        cmp #80
+        bne _pdfv_xrad_ready
+        asl planet_tmp_lo
+        rol planet_tmp_hi
+_pdfv_xrad_ready:
+
+        ; x - xrad >= 0
+        sec
+        lda planet_screen_x_lo
+        sbc planet_tmp_lo
+        lda planet_screen_x_hi
+        sbc planet_tmp_hi
+        bmi _pdfv_no
+
+        ; x + xrad < 320
+        clc
+        lda planet_screen_x_lo
+        adc planet_tmp_lo
+        sta planet_tmp_sgn
+        lda planet_screen_x_hi
+        adc planet_tmp_hi
+        bmi _pdfv_no
+        cmp #COBRA_VP_RIGHT_HI
+        bcc _pdfv_yes
+        bne _pdfv_no
+        lda planet_tmp_sgn
+        cmp #COBRA_VP_RIGHT_LO
+        bcs _pdfv_no
+_pdfv_yes:
+        sec
+        rts
+_pdfv_no:
+        clc
+        rts
+
+
 planet_active:       .byte 0
 planet_x_lo:         .byte 0
 planet_x_hi:         .byte 0
@@ -634,8 +1427,65 @@ planet_tmp_sgn:      .byte 0
 planet_screen_x_lo:  .byte 0
 planet_screen_x_hi:  .byte 0
 planet_screen_y:     .byte 0
+planet_screen_y_hi:  .byte 0
 planet_screen_r:     .byte 0
 planet_altitude_width: .byte PLANET_ALT_GAUGE_W
+planet_nosev:        .fill 18, 0
+
+ppc_num_lo:          .byte 0
+ppc_num_hi:          .byte 0
+ppc_q_lo:            .byte 0
+ppc_q_hi:            .byte 0
+
+pco_x:               .byte 0
+pco_y:               .byte 0
+pco_d:               .word 0
+pco_xh:              .word 0
+pco_yh:              .word 0
+pco_tmp:             .word 0
+pco_px_lo:           .byte 0
+pco_px_hi:           .byte 0
+pco_py_lo:           .byte 0
+pco_py_hi:           .byte 0
+
+pde_scale_double:    .byte 0
+pde_tmp_sgn:         .byte 0
+pde_angle:           .byte 0
+pde_first:           .byte 0
+pde_sin_mag:         .byte 0
+pde_sin_sgn:         .byte 0
+pde_cos_mag:         .byte 0
+pde_cos_sgn:         .byte 0
+pde_comp_u_mag:      .byte 0
+pde_comp_u_sgn:      .byte 0
+pde_comp_v_mag:      .byte 0
+pde_comp_v_sgn:      .byte 0
+pde_comp_mag:        .byte 0
+pde_comp_sgn:        .byte 0
+pde_ux_mag:          .byte 0
+pde_ux_sgn:          .byte 0
+pde_uy_mag:          .byte 0
+pde_uy_sgn:          .byte 0
+pde_uz_mag:          .byte 0
+pde_uz_sgn:          .byte 0
+pde_vx_mag:          .byte 0
+pde_vx_sgn:          .byte 0
+pde_vy_mag:          .byte 0
+pde_vy_sgn:          .byte 0
+pde_vz_mag:          .byte 0
+pde_vz_sgn:          .byte 0
+pde_curr_x_lo:       .byte 0
+pde_curr_x_hi:       .byte 0
+pde_curr_y:          .byte 0
+pde_curr_visible:    .byte 0
+pde_prev_x_lo:       .byte 0
+pde_prev_x_hi:       .byte 0
+pde_prev_y:          .byte 0
+pde_prev_visible:    .byte 0
+planet_saved_alpha_mag: .byte 0
+planet_saved_alpha_sgn: .byte 0
+planet_saved_beta_mag:  .byte 0
+planet_saved_beta_sgn:  .byte 0
 
 station_active:      .byte 0
 station_x_lo:        .byte 0

@@ -63,7 +63,10 @@ Last updated: 2026-05-08
       distant planet in front and a Coriolis station directly behind (`TT110` /
       `NWSPS` shape: station at negative z, z_hi=1), with the station rendered
       through the same MVEIT/PLUT path and its own staggered TIDY cleanup, so
-      rear view shows it receding from the launch bay without orient drift.
+      rear view shows it receding from the launch bay without orient drift. The
+      planet now also owns an Elite-shaped orientation block and draws
+      near-half meridian/equator details from projected conjugate vectors when
+      its circle fully fits in the viewport.
 - [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
       cells to their original bitmap-pointing screen codes -- avoids leaving
       black character-cell holes that obscure the bitmap underneath. Used by
@@ -166,6 +169,12 @@ Suggested order:
     show DEATH screen (upstream `DEATH` at elite-source.asm:31162),
     restart at Lave docked via `bay_init` (Clean / Harmless / 100 CR /
     7 ly fuel) -- or default commander, or load saved.
+
+14. **Planet impact / altitude death** -- port the original fatal altitude
+    check: when the planet distance falls below the safe radius, route through
+    the same death/game-over flow as energy-bank destruction. The AL gauge
+    should be the warning; crossing the surface should trigger the explosion /
+    `GAME OVER` sequence and return to the commander restart/load path.
 
 ## Per-Screen Checklists (Docked)
 
@@ -391,10 +400,15 @@ Thargon, Transporter, Viper, Worm.
       body is wired as a scaled circle and now feeds compass + AL gauge. It
       no longer uses the original high-byte far-distance cutoff because that
       caused an abrupt pop-out in rear view on the current 16-bit scale, and
-      its near-view radius cap is currently tuned to 128px for a larger
-      cockpit-filling approach; still needs true sphere detail, system-driven
-      spawn/distance, crash interaction, and sun/station coexistence via proper
-      FRIN/K% planet/sun/station slots.
+      its near-view circle now uses an original-style 248px one-byte radius
+      cap with viewport clipping, so close approaches become large limb arcs
+      instead of plateauing at 128px. Meridian/equator details are now drawn
+      from the planet's live orientation block using PLS22-style projected
+      conjugate vectors, and are skipped for close-up limb views just like the
+      original skips detail when the circle does not fit. Still needs
+      playtest/tuning of the detail cadence, system-driven spawn/distance,
+      crash interaction, and sun/station coexistence via proper FRIN/K%
+      planet/sun/station slots.
 - [ ] Sun disc with bright core + rim shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
@@ -423,8 +437,9 @@ Thargon, Transporter, Viper, Worm.
 - [~] Compass dot colour and S-letter logic. Dot is yellow when the planet /
       station target is in front and green when behind; station "S" takeover
       still needs the station/safe-zone object.
-- [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Flying
-      too close to the planet still needs the fatal altitude check.
+- [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Still
+      needs the fatal planet-impact threshold wired into the Death and new
+      commander flow above.
 - [ ] Cabin temperature (CT) -- rises near a sun.
 - [ ] Laser temperature (LT) -- per active laser.
 - [ ] Fuel level (FU) -- updates after hyperjump / scooping.
