@@ -27,14 +27,17 @@
 ;     camera, with HP/death state reset.
 ;   * despawn_ship clears FRIN[X] and the radar cache for a slot.
 ;
-; The live game still uses two LUT-backed slots, but callers no longer poke
-; FRIN and per-slot fields directly for normal spawn/renewal.
+; The live game starts with two combat ships, while the LUTs cover the first
+; five slots so the death animation can spawn the same five cargo/alloy
+; debris objects the original uses without special-case render code.
 ;=======================================================================================
 
-SHIP_LUT_COUNT       = 2                ; LUT-backed slots currently supported
+SHIP_LUT_COUNT       = 5                ; first five K% slots have metadata LUT rows
 SHIP_TYPE_NONE       = 0
 SHIP_TYPE_COBRA      = 1
 SHIP_TYPE_SIDEWINDER = 2
+SHIP_TYPE_ALLOY      = 4                ; upstream #PLT
+SHIP_TYPE_CARGO      = 5                ; upstream #OIL
 SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
 SHIP_TYPE_STATION    = $81             ; temporary negative marker; special scanner path
 
@@ -372,6 +375,9 @@ cb_hp                = cb_a_energy      ; legacy slot-0 HP/energy alias
 ;---------------------------------------------------------------------------------------
 cb_a_blueprint_ptr:  .word 0
 cb_b_blueprint_ptr:  .word 0
+cb_c_blueprint_ptr:  .word 0
+cb_d_blueprint_ptr:  .word 0
+cb_e_blueprint_ptr:  .word 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -393,6 +399,24 @@ cb_b_cam_y_hi:       .byte 0
 cb_b_cam_y_sgn:      .byte 0
 cb_b_cam_z_hi:       .byte 0
 cb_b_cam_z_sgn:      .byte 0
+cb_c_cam_x_hi:       .byte 0
+cb_c_cam_x_sgn:      .byte 0
+cb_c_cam_y_hi:       .byte 0
+cb_c_cam_y_sgn:      .byte 0
+cb_c_cam_z_hi:       .byte 0
+cb_c_cam_z_sgn:      .byte 0
+cb_d_cam_x_hi:       .byte 0
+cb_d_cam_x_sgn:      .byte 0
+cb_d_cam_y_hi:       .byte 0
+cb_d_cam_y_sgn:      .byte 0
+cb_d_cam_z_hi:       .byte 0
+cb_d_cam_z_sgn:      .byte 0
+cb_e_cam_x_hi:       .byte 0
+cb_e_cam_x_sgn:      .byte 0
+cb_e_cam_y_hi:       .byte 0
+cb_e_cam_y_sgn:      .byte 0
+cb_e_cam_z_hi:       .byte 0
+cb_e_cam_z_sgn:      .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -408,34 +432,73 @@ cb_b_scan_x:        .byte 0
 cb_b_scan_dot_y:    .byte 0
 cb_b_scan_base_y:   .byte 0
 cb_b_scan_visible:  .byte 0
+cb_c_scan_x:        .byte 0
+cb_c_scan_dot_y:    .byte 0
+cb_c_scan_base_y:   .byte 0
+cb_c_scan_visible:  .byte 0
+cb_d_scan_x:        .byte 0
+cb_d_scan_dot_y:    .byte 0
+cb_d_scan_base_y:   .byte 0
+cb_d_scan_visible:  .byte 0
+cb_e_scan_x:        .byte 0
+cb_e_scan_dot_y:    .byte 0
+cb_e_scan_base_y:   .byte 0
+cb_e_scan_visible:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship pointer LUTs. Indexed by slot (0 = cobra A, 1 = cobra B). Used by
-; tactics_update and mveit_advance_one (and any other slot-driven routine)
-; to address either cobra through one shared body. Adding a third ship is
-; just adding a row to each table; the algorithms don't change.
+; Per-ship pointer LUTs. Indexed by K% slot. Slots 2 and 3 are normally
+; occupied by planet/station negative FRIN markers and skipped by ship walkers;
+; the death scene temporarily reuses them as ordinary debris slots while the
+; celestials are inactive, matching Elite's "spawn five objects then run M%"
+; death-screen shape.
 ;---------------------------------------------------------------------------------------
-ship_orient_lo:  .byte <cb_a_nosev,      <cb_b_nosev
-ship_orient_hi:  .byte >cb_a_nosev,      >cb_b_nosev
-ship_pos_lo:     .byte <cb_a_wx_lo,      <cb_b_wx_lo
-ship_pos_hi:     .byte >cb_a_wx_lo,      >cb_b_wx_lo
-ship_self_lo:    .byte <cb_a_self_alpha, <cb_b_self_alpha
-ship_self_hi:    .byte >cb_a_self_alpha, >cb_b_self_alpha
-ship_speed_lo:   .byte <cb_a_speed,      <cb_b_speed
-ship_speed_hi:   .byte >cb_a_speed,      >cb_b_speed
-ship_expl_lo:    .byte <cb_a_expl,       <cb_b_expl
-ship_expl_hi:    .byte >cb_a_expl,       >cb_b_expl
-ship_energy_lo:  .byte <cb_a_energy,     <cb_b_energy
-ship_energy_hi:  .byte >cb_a_energy,     >cb_b_energy
-ship_init_x_sgn: .byte COBRA_A_X_SGN,    COBRA_B_X_SGN
-ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
-ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr
-ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr
-ship_cam_dest_lo:  .byte <cb_a_cam_x_hi,      <cb_b_cam_x_hi
-ship_cam_dest_hi:  .byte >cb_a_cam_x_hi,      >cb_b_cam_x_hi
-ship_scan_lo:      .byte <cb_a_scan_x,        <cb_b_scan_x
-ship_scan_hi:      .byte >cb_a_scan_x,        >cb_b_scan_x
+ship_orient_lo:  .byte <(K_PCT + 0*NI + INWK_NOSEV_X_LO), <(K_PCT + 1*NI + INWK_NOSEV_X_LO)
+                 .byte <(K_PCT + 2*NI + INWK_NOSEV_X_LO), <(K_PCT + 3*NI + INWK_NOSEV_X_LO)
+                 .byte <(K_PCT + 4*NI + INWK_NOSEV_X_LO)
+ship_orient_hi:  .byte >(K_PCT + 0*NI + INWK_NOSEV_X_LO), >(K_PCT + 1*NI + INWK_NOSEV_X_LO)
+                 .byte >(K_PCT + 2*NI + INWK_NOSEV_X_LO), >(K_PCT + 3*NI + INWK_NOSEV_X_LO)
+                 .byte >(K_PCT + 4*NI + INWK_NOSEV_X_LO)
+ship_pos_lo:     .byte <(K_PCT + 0*NI + INWK_X_LO), <(K_PCT + 1*NI + INWK_X_LO)
+                 .byte <(K_PCT + 2*NI + INWK_X_LO), <(K_PCT + 3*NI + INWK_X_LO)
+                 .byte <(K_PCT + 4*NI + INWK_X_LO)
+ship_pos_hi:     .byte >(K_PCT + 0*NI + INWK_X_LO), >(K_PCT + 1*NI + INWK_X_LO)
+                 .byte >(K_PCT + 2*NI + INWK_X_LO), >(K_PCT + 3*NI + INWK_X_LO)
+                 .byte >(K_PCT + 4*NI + INWK_X_LO)
+ship_self_lo:    .byte <(K_PCT + 0*NI + INWK_ALPHA), <(K_PCT + 1*NI + INWK_ALPHA)
+                 .byte <(K_PCT + 2*NI + INWK_ALPHA), <(K_PCT + 3*NI + INWK_ALPHA)
+                 .byte <(K_PCT + 4*NI + INWK_ALPHA)
+ship_self_hi:    .byte >(K_PCT + 0*NI + INWK_ALPHA), >(K_PCT + 1*NI + INWK_ALPHA)
+                 .byte >(K_PCT + 2*NI + INWK_ALPHA), >(K_PCT + 3*NI + INWK_ALPHA)
+                 .byte >(K_PCT + 4*NI + INWK_ALPHA)
+ship_speed_lo:   .byte <(K_PCT + 0*NI + INWK_SPEED), <(K_PCT + 1*NI + INWK_SPEED)
+                 .byte <(K_PCT + 2*NI + INWK_SPEED), <(K_PCT + 3*NI + INWK_SPEED)
+                 .byte <(K_PCT + 4*NI + INWK_SPEED)
+ship_speed_hi:   .byte >(K_PCT + 0*NI + INWK_SPEED), >(K_PCT + 1*NI + INWK_SPEED)
+                 .byte >(K_PCT + 2*NI + INWK_SPEED), >(K_PCT + 3*NI + INWK_SPEED)
+                 .byte >(K_PCT + 4*NI + INWK_SPEED)
+ship_expl_lo:    .byte <(K_PCT + 0*NI + INWK_EXPL), <(K_PCT + 1*NI + INWK_EXPL)
+                 .byte <(K_PCT + 2*NI + INWK_EXPL), <(K_PCT + 3*NI + INWK_EXPL)
+                 .byte <(K_PCT + 4*NI + INWK_EXPL)
+ship_expl_hi:    .byte >(K_PCT + 0*NI + INWK_EXPL), >(K_PCT + 1*NI + INWK_EXPL)
+                 .byte >(K_PCT + 2*NI + INWK_EXPL), >(K_PCT + 3*NI + INWK_EXPL)
+                 .byte >(K_PCT + 4*NI + INWK_EXPL)
+ship_energy_lo:  .byte <(K_PCT + 0*NI + INWK_ENERGY), <(K_PCT + 1*NI + INWK_ENERGY)
+                 .byte <(K_PCT + 2*NI + INWK_ENERGY), <(K_PCT + 3*NI + INWK_ENERGY)
+                 .byte <(K_PCT + 4*NI + INWK_ENERGY)
+ship_energy_hi:  .byte >(K_PCT + 0*NI + INWK_ENERGY), >(K_PCT + 1*NI + INWK_ENERGY)
+                 .byte >(K_PCT + 2*NI + INWK_ENERGY), >(K_PCT + 3*NI + INWK_ENERGY)
+                 .byte >(K_PCT + 4*NI + INWK_ENERGY)
+ship_init_x_sgn: .byte COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN
+ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW
+ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr, <cb_c_blueprint_ptr
+                  .byte <cb_d_blueprint_ptr, <cb_e_blueprint_ptr
+ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr, >cb_c_blueprint_ptr
+                  .byte >cb_d_blueprint_ptr, >cb_e_blueprint_ptr
+ship_cam_dest_lo:  .byte <cb_a_cam_x_hi, <cb_b_cam_x_hi, <cb_c_cam_x_hi, <cb_d_cam_x_hi, <cb_e_cam_x_hi
+ship_cam_dest_hi:  .byte >cb_a_cam_x_hi, >cb_b_cam_x_hi, >cb_c_cam_x_hi, >cb_d_cam_x_hi, >cb_e_cam_x_hi
+ship_scan_lo:      .byte <cb_a_scan_x, <cb_b_scan_x, <cb_c_scan_x, <cb_d_scan_x, <cb_e_scan_x
+ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x, >cb_e_scan_x
 
 
 ;---------------------------------------------------------------------------------------
@@ -443,12 +506,12 @@ ship_scan_hi:      .byte >cb_a_scan_x,        >cb_b_scan_x
 ; per-slot blueprint pointer and initial movement defaults.
 ;---------------------------------------------------------------------------------------
 ship_type_blueprint_lo:
-        .byte 0, <cobra_blueprint, <sidewinder_blueprint
+        .byte 0, <cobra_blueprint, <sidewinder_blueprint, 0, <alloy_blueprint, <cargo_blueprint
 ship_type_blueprint_hi:
-        .byte 0, >cobra_blueprint, >sidewinder_blueprint
+        .byte 0, >cobra_blueprint, >sidewinder_blueprint, 0, >alloy_blueprint, >cargo_blueprint
 ship_type_speed:
-        .byte 0, 2, 2
+        .byte 0, 2, 2, 0, 6, 6
 ship_type_self_alpha:
-        .byte 0, 0, 2
+        .byte 0, 0, 2, 0, 0, 0
 ship_type_self_beta:
-        .byte 0, 0, 1
+        .byte 0, 0, 1, 0, 0, 0

@@ -134,6 +134,7 @@ main_entry:
         lda #MODE_BITMAP40
         jsr set_screen_mode
 
+_main_title:
         ; --- Attract screen: cockpit chrome + ELITE banner + Load Commander
         ;     prompt. The Cobra slowly tumbles in the centre until the player
         ;     presses Y. Same chrome as the in-game cockpit so the transition
@@ -153,6 +154,9 @@ main_entry:
         jsr setup_cockpit_chrome
         jsr bay_init
         jsr animate_cobra
+        lda game_exit_reason
+        cmp #GAME_EXIT_TITLE
+        beq _main_title
         cli
 
         lda #MODE_BASIC

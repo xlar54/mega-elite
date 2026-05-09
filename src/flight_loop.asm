@@ -249,6 +249,10 @@ VIEW_EQUIP        = 32
 VIEW_GAL_CHART    = 64
 VIEW_LOCAL_CHART  = 128
 VIEW_LAUNCH       = 255
+GAME_EXIT_BASIC   = 0
+GAME_EXIT_TITLE   = 1
+DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
+DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 
 animate_cobra:
         ; main_entry now routes through bay_init before this main loop, so
@@ -646,6 +650,10 @@ _ac_tac_done:
         ; vs camera-frame split, no more accumulated cb_pangle/cb_angle, no
         ; more pre-frame trig snapshot needed at the player level.
         jsr mveit_advance
+        jsr planet_check_impact
+        bcc _ac_after_speed
+        jsr player_death_sequence
+        jmp _ac_leave_loop
 _ac_after_speed:
         jsr cockpit_select_back_buffer
 
@@ -714,6 +722,9 @@ _ac_render_no_engine:
         jmp _ac_loop
 
 _ac_done:
+        lda #GAME_EXIT_BASIC
+        sta game_exit_reason
+_ac_leave_loop:
         jsr engine_stop                 ; silence the noise rumble on cockpit exit
         rts
 
@@ -1098,6 +1109,7 @@ front_view_text:     .text "Front View", $00
 right_view_text:     .text "Right View", $00
 rear_view_text:      .text "Rear View ", $00
 left_view_text:      .text "Left View ", $00
+death_game_over_text:.text "GAME OVER", $00
 
 view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text
 view_name_hi:        .byte >front_view_text, >right_view_text, >rear_view_text, >left_view_text
@@ -1155,6 +1167,8 @@ set_view_label:
 ; stale keys queued by the title or save/load screens.
 ;---------------------------------------------------------------------------------------
 launch:
+        lda #GAME_EXIT_BASIC
+        sta game_exit_reason
         lda #0
         sta qq12                        ; in flight
         lda #COND_GREEN
@@ -1243,6 +1257,264 @@ launch:
         sta $D610
         sta $D610
         rts
+
+
+;---------------------------------------------------------------------------------------
+; player_death_sequence - first-pass upstream-shaped DEATH flow.
+;
+; Original Elite's DEATH routine hides the dashboard, prints GAME OVER, spawns
+; a small debris cloud, runs the normal flight loop for the timed animation,
+; then restarts through the title/load-commander path. This routine keeps that
+; control-flow shape: a full-screen death view, drifting debris, wait for a
+; key, then animate_cobra returns with GAME_EXIT_TITLE.
+;---------------------------------------------------------------------------------------
+player_death_sequence:
+        jsr engine_stop
+        lda #2
+        jsr audio_play                  ; reuse explosion/noise burst for now
+
+        lda #VIEW_DEATH
+        sta qq11
+        lda #0
+        sta qq12
+        sta cb_current_view
+
+        lda #0
+        sta cb_visible_page
+        sta cb_draw_page
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+        jsr init_bitmap
+        lda #0
+        jsr clear_bitmap
+
+        DRAWSTR death_game_over_text, 12, 15, $01
+        jsr death_setup_scene
+        lda #DEATH_ANIM_FRAMES
+        sta death_timer
+
+_pds_loop:
+        jsr mveit_advance               ; normal M% movement for debris objects
+        lda #0
+        jsr clear_bitmap
+        jsr death_set_full_clip
+        jsr update_and_plot_stars       ; nWq-style stardust backdrop
+
+        ldx #0
+_pds_render_loop:
+        lda FRIN,x
+        beq _pds_render_done
+        stx ac_xsav
+        lda #$01                        ; original death debris is white
+        sta cb_color
+        jsr render_one_ship
+        ldx ac_xsav
+        inx
+        bra _pds_render_loop
+_pds_render_done:
+        jsr audio_update_frame
+        jsr wait_vblank
+        dec death_timer
+        bne _pds_loop
+
+        ; Require a fresh key after the animation, just like the title path
+        ; drains old input before accepting Y/N.
+        lda #0
+        sta $D610
+        sta $D610
+        sta $D610
+_pds_wait_key:
+        jsr audio_update_frame
+        jsr wait_vblank
+        lda $D610
+        beq _pds_wait_key
+        lda #0
+        sta $D610
+        sta plot_clip_enabled
+        sta qq12
+        lda #GAME_EXIT_TITLE
+        sta game_exit_reason
+        rts
+
+
+death_set_full_clip:
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_top
+        lda #200
+        sta plot_clip_bot
+        lda #>320
+        sta plot_clip_right_hi
+        lda #<320
+        sta plot_clip_right_lo
+        rts
+
+
+death_setup_scene:
+        ; Original DEATH calls RES2, nWq, then fills the first five FRIN
+        ; slots with cargo canisters/alloy plates before running the normal
+        ; flight loop. Keep the same shape here: disable celestials, seed
+        ; fresh stars, and reuse the slot-driven MVEIT/render pipeline.
+        lda #0
+        sta player_speed
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta planet_active
+        sta station_active
+        sta planet_occludes_stars
+        sta mcnt
+
+        ldx #0
+_dss_loop:
+        stx death_idx
+        jsr death_setup_debris_slot
+        ldx death_idx
+        inx
+        cpx #DEATH_DEBRIS_COUNT
+        bcc _dss_loop
+
+        lda #0
+        sta FRIN+DEATH_DEBRIS_COUNT
+        jsr init_stars
+        rts
+
+
+death_setup_debris_slot:
+        stx death_idx
+
+        lda death_debris_type,x
+        sta death_type
+        sta FRIN,x
+        tay
+        lda ship_type_blueprint_lo,y
+        sta death_bp_lo
+        lda ship_type_blueprint_hi,y
+        sta death_bp_hi
+
+        ; Blueprint pointer storage for this slot.
+        ldx death_idx
+        lda ship_blueprint_lo,x
+        sta cur_self_ptr
+        lda ship_blueprint_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda death_bp_lo
+        sta (cur_self_ptr),y
+        iny
+        lda death_bp_hi
+        sta (cur_self_ptr),y
+
+        ; Position block (+0..+8).
+        ldx death_idx
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #0
+        lda death_debris_x_lo,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_x_hi,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_x_sgn,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_y_lo,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_y_hi,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_y_sgn,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_z_lo,x
+        sta (cur_pos_ptr),y
+        iny
+        lda death_debris_z_hi,x
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+
+        ; Orientation, through the normal writer.
+        ldx death_idx
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        lda death_debris_yaw,x
+        jsr set_orientation_from_yaw
+
+        ; Forward speed.
+        ldx death_idx
+        lda ship_speed_lo,x
+        sta cur_self_ptr
+        lda ship_speed_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda death_debris_speed,x
+        sta (cur_self_ptr),y
+
+        ; Self alpha/beta counters.
+        ldx death_idx
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda death_debris_alpha,x
+        sta (cur_self_ptr),y
+        iny
+        lda death_debris_beta,x
+        sta (cur_self_ptr),y
+
+        ; Tail metadata: no AI, alive, enough energy not to vanish.
+        ldx death_idx
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        lda #0
+        ldy #INWK_ACCEL
+        sta (cur_pos_ptr),y
+        ldy #INWK_EXPL
+        sta (cur_pos_ptr),y
+        ldy #INWK_AI
+        sta (cur_pos_ptr),y
+        ldy #INWK_HEAP_LO
+        sta (cur_pos_ptr),y
+        ldy #INWK_HEAP_HI
+        sta (cur_pos_ptr),y
+        ldy #INWK_NEWB
+        sta (cur_pos_ptr),y
+        lda #1
+        ldy #INWK_ENERGY
+        sta (cur_pos_ptr),y
+
+        ldx death_idx
+        jsr clear_ship_scan_cache
+        rts
+
+
+death_debris_type:    .byte SHIP_TYPE_CARGO, SHIP_TYPE_ALLOY, SHIP_TYPE_CARGO, SHIP_TYPE_ALLOY, SHIP_TYPE_CARGO
+death_debris_x_lo:    .byte <56, <38, <18, <44, <24
+death_debris_x_hi:    .byte >56, >38, >18, >44, >24
+death_debris_x_sgn:   .byte $80, $00, $00, $80, $00
+death_debris_y_lo:    .byte <28, <46, <12, <36, <58
+death_debris_y_hi:    .byte >28, >46, >12, >36, >58
+death_debris_y_sgn:   .byte $80, $00, $80, $00, $80
+death_debris_z_lo:    .byte <520, <650, <780, <900, <1040
+death_debris_z_hi:    .byte >520, >650, >780, >900, >1040
+death_debris_yaw:     .byte 0, 48, 96, 176, 224
+death_debris_speed:   .byte 6, 6, 6, 6, 6
+death_debris_alpha:   .byte $8b, $09, $86, $0d, $88
+death_debris_beta:    .byte $05, $84, $07, $82, $04
 
 
 ;---------------------------------------------------------------------------------------
@@ -1504,6 +1776,12 @@ _lcs_done:
 ac_key:              .byte 0
 ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
 lcs_tick:            .byte 0           ; title-loop frame counter for staggered TIDY
+game_exit_reason:    .byte GAME_EXIT_BASIC
+death_timer:         .byte 0
+death_idx:           .byte 0
+death_type:          .byte 0
+death_bp_lo:         .byte 0
+death_bp_hi:         .byte 0
 
 ; Upstream Elite's docked flag and current-view byte. See VIEW_* constants
 ; near animate_cobra. Game-flow transitions are JSRs to bay_init / launch /

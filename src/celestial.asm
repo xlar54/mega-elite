@@ -25,6 +25,7 @@ PLANET_DETAIL_MAX_DX = 128
 PLANET_DETAIL_MAX_DY = 80
 PLANET_COLOR        = $0d
 PLANET_ALT_GAUGE_W  = 50
+PLANET_IMPACT_RADIUS_HI = >PLANET_WORLD_RADIUS
 PLANET_TIDY_PHASE   = 3
 PLANET_SPIN_MAG     = $7f
 PLANET_SPIN_SIGN    = $00
@@ -404,6 +405,37 @@ _pui_check_width:
         lda #PLANET_ALT_GAUGE_W
 _pui_store_alt:
         sta planet_altitude_width
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_check_impact - C=1 when the player has crossed the planet surface.
+;
+; This is the first upstream-shaped death trigger: the AL gauge is driven by
+; the same dominant-axis distance approximation above, so use that same value
+; for the initial collision threshold. Later we can replace both with the full
+; squared-distance radius check from the original planet/sun path.
+;---------------------------------------------------------------------------------------
+planet_check_impact:
+        lda planet_active
+        beq _pci_safe
+
+        lda planet_x_hi
+        cmp planet_y_hi
+        bcs _pci_have_xy
+        lda planet_y_hi
+_pci_have_xy:
+        cmp planet_z_hi
+        bcs _pci_have_max
+        lda planet_z_hi
+_pci_have_max:
+        cmp #PLANET_IMPACT_RADIUS_HI+1
+        bcc _pci_hit
+_pci_safe:
+        clc
+        rts
+_pci_hit:
+        sec
         rts
 
 

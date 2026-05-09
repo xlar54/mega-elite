@@ -1773,6 +1773,22 @@ sidewinder_blueprint:
 
 
 ;---------------------------------------------------------------------------------------
+; Alloy plate blueprint (64 bytes from SHIPS.bin offset 787).
+; Type #PLT in upstream Elite; used by the death animation debris cloud.
+;---------------------------------------------------------------------------------------
+alloy_blueprint:
+        .binary "../target/SHIPS.bin", 787, 64
+
+
+;---------------------------------------------------------------------------------------
+; Cargo canister blueprint (168 bytes from SHIPS.bin offset 851).
+; Type #OIL in upstream Elite; used by the death animation debris cloud.
+;---------------------------------------------------------------------------------------
+cargo_blueprint:
+        .binary "../target/SHIPS.bin", 851, 168
+
+
+;---------------------------------------------------------------------------------------
 ; Coriolis station blueprint (284 bytes from SHIPS.bin offset 419).
 ;   16 vertices, 28 edges, 14 faces
 ; Type #SST in upstream Elite. TT110/NWSPS spawn this directly behind the

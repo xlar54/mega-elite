@@ -17,9 +17,10 @@ Last updated: 2026-05-08
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
-- [x] Core live ship state lives in Elite-shaped K% slots (`K_PCT[0..1]`);
-      `cb_a_*` / `cb_b_*` are aliases at INWK offsets, including the metadata
-      tail (expl/ai/energy/newb).
+- [x] Core live ship state lives in Elite-shaped K% slots. The normal demo
+      ships use `K_PCT[0..1]`; planet/station reserve `K_PCT[2..3]`; the
+      first five slots now have ship metadata LUT rows so the death animation
+      can reuse the original's five object slots.
 - [x] Demo ships spawn through `spawn_ship` / `respawn_ship` / `despawn_ship`
       / `find_free_ship_slot` with `ship_type_*` defaults instead of hand-poking
       `FRIN+0/1`. `tactics_update`, `mveit_advance`, scanner, and renderer all
@@ -169,16 +170,29 @@ Suggested order:
     Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file
     via MEGA65 DOS or disk image direct sectors).
 
-13. **Death and new commander** -- when the player's energy banks empty,
-    show DEATH screen (upstream `DEATH` at elite-source.asm:31162),
-    restart at Lave docked via `bay_init` (Clean / Harmless / 100 CR /
-    7 ly fuel) -- or default commander, or load saved.
+13. [~] **Death animation and title restart** -- when the player's energy banks
+    empty or the player hits the planet/sun, follow upstream `DEATH`
+    (elite-source.asm:31162): play the death sound, reset flight workspaces,
+    hide the dashboard, draw the `GAME OVER` view, spawn drifting/exploding
+    canister/alloy debris, and run the normal flight loop for the timed debris
+    animation. After the animation, wait for player input and restart through
+    the title/load-commander path (`DEATH2 -> RES2 -> BR1` shape), not directly
+    through `bay_init`. Current pass is upstream-shaped: fullscreen
+    `GAME OVER`, fresh-key wait, title restart, fresh stardust, and five
+    real K% debris slots using the original `PLT` alloy and `OIL` canister
+    blueprints through normal MVEIT/render. Still TODO for exactness: port the
+    original random placement / 50% explosion-flag choice instead of the fixed
+    seeded debris layout.
 
 14. **Planet impact / altitude death** -- port the original fatal altitude
     check: when the planet distance falls below the safe radius, route through
-    the same death/game-over flow as energy-bank destruction. The AL gauge
-    should be the warning; crossing the surface should trigger the explosion /
-    `GAME OVER` sequence and return to the commander restart/load path.
+    the same upstream-shaped death animation as energy-bank destruction. The
+    AL gauge should be the warning; crossing the surface should trigger the
+    explosion / `GAME OVER` debris sequence and then return to the main title /
+    load-commander screen after a key press. First pass uses the same
+    dominant-axis approximation as the current AL gauge; still TODO: replace
+    with the original squared-distance/radius test when the full planet/sun
+    collision path is ported.
 
 ## Per-Screen Checklists (Docked)
 
