@@ -37,6 +37,15 @@ STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
 STATION_ROLL_SIGN   = $80
 
+; Reserve real K% slots for celestial bodies. FRIN carries negative type
+; markers for these slots, while current ship-only walkers skip them and the
+; specialised planet/station update and render routines below handle them.
+; Their INWK-shaped core state now lives in the same slot table as ships.
+CELESTIAL_PLANET_SLOT  = 2
+CELESTIAL_STATION_SLOT = 3
+PLANET_SLOT            = K_PCT + CELESTIAL_PLANET_SLOT * NI
+STATION_SLOT           = K_PCT + CELESTIAL_STATION_SLOT * NI
+
 
 ;---------------------------------------------------------------------------------------
 ; planet_init - seed the demo planet at a stable in-front camera-frame point.
@@ -44,6 +53,7 @@ STATION_ROLL_SIGN   = $80
 planet_init:
         lda #1
         sta planet_active
+        jsr clear_planet_slot
 
         lda #<PLANET_INIT_X
         sta planet_x_lo
@@ -200,6 +210,7 @@ _pu_skip_tidy:
 station_init:
         lda #1
         sta station_active
+        jsr clear_station_slot
 
         lda #0
         sta station_x_lo
@@ -225,6 +236,26 @@ station_init:
         rts
 
 
+clear_planet_slot:
+        ldy #NI-1
+        lda #0
+_cps_loop:
+        sta PLANET_SLOT,y
+        dey
+        bpl _cps_loop
+        rts
+
+
+clear_station_slot:
+        ldy #NI-1
+        lda #0
+_cssn_loop:
+        sta STATION_SLOT,y
+        dey
+        bpl _cssn_loop
+        rts
+
+
 ;---------------------------------------------------------------------------------------
 ; station_update - update the launch station with the same MVEIT position path
 ; as ships/planets. The station is behind us in the persistent front frame, so
@@ -235,12 +266,13 @@ station_update:
         bne _su_active
         rts
 _su_active:
-        ; The station is not yet a FRIN/K% slot, so it does not pass through
-        ; mveit_advance_one. Mirror the important orient pieces here: periodic
-        ; TIDY before rotation, then player-frame orientation rotation, then
-        ; the station's own constant spin. Without this, the position lives in
-        ; the updated flight frame while the station axes slowly drift/skew,
-        ; which shows up as a folded Coriolis when it recedes.
+        ; The station is a reserved FRIN/K% celestial slot, but it does not
+        ; yet pass through mveit_advance_one. Mirror the important orient
+        ; pieces here: periodic TIDY before rotation, then player-frame
+        ; orientation rotation, then the station's own constant spin.
+        ; Without this, the position lives in the updated flight frame while
+        ; the station axes slowly drift/skew, which shows up as a folded
+        ; Coriolis when it recedes.
         lda #<station_nosev
         sta cur_orient_ptr
         sta orient_vec_ptr
@@ -1412,15 +1444,16 @@ _pdfv_no:
 
 
 planet_active:       .byte 0
-planet_x_lo:         .byte 0
-planet_x_hi:         .byte 0
-planet_x_sgn:        .byte 0
-planet_y_lo:         .byte 0
-planet_y_hi:         .byte 0
-planet_y_sgn:        .byte 0
-planet_z_lo:         .byte 0
-planet_z_hi:         .byte 0
-planet_z_sgn:        .byte 0
+planet_x_lo          = PLANET_SLOT + INWK_X_LO
+planet_x_hi          = PLANET_SLOT + INWK_X_HI
+planet_x_sgn         = PLANET_SLOT + INWK_X_SGN
+planet_y_lo          = PLANET_SLOT + INWK_Y_LO
+planet_y_hi          = PLANET_SLOT + INWK_Y_HI
+planet_y_sgn         = PLANET_SLOT + INWK_Y_SGN
+planet_z_lo          = PLANET_SLOT + INWK_Z_LO
+planet_z_hi          = PLANET_SLOT + INWK_Z_HI
+planet_z_sgn         = PLANET_SLOT + INWK_Z_SGN
+planet_nosev         = PLANET_SLOT + INWK_NOSEV_X_LO
 planet_tmp_lo:       .byte 0
 planet_tmp_hi:       .byte 0
 planet_tmp_sgn:      .byte 0
@@ -1430,7 +1463,6 @@ planet_screen_y:     .byte 0
 planet_screen_y_hi:  .byte 0
 planet_screen_r:     .byte 0
 planet_altitude_width: .byte PLANET_ALT_GAUGE_W
-planet_nosev:        .fill 18, 0
 
 ppc_num_lo:          .byte 0
 ppc_num_hi:          .byte 0
@@ -1488,16 +1520,16 @@ planet_saved_beta_mag:  .byte 0
 planet_saved_beta_sgn:  .byte 0
 
 station_active:      .byte 0
-station_x_lo:        .byte 0
-station_x_hi:        .byte 0
-station_x_sgn:       .byte 0
-station_y_lo:        .byte 0
-station_y_hi:        .byte 0
-station_y_sgn:       .byte 0
-station_z_lo:        .byte 0
-station_z_hi:        .byte 0
-station_z_sgn:       .byte 0
-station_nosev:       .fill 18, 0
+station_x_lo         = STATION_SLOT + INWK_X_LO
+station_x_hi         = STATION_SLOT + INWK_X_HI
+station_x_sgn        = STATION_SLOT + INWK_X_SGN
+station_y_lo         = STATION_SLOT + INWK_Y_LO
+station_y_hi         = STATION_SLOT + INWK_Y_HI
+station_y_sgn        = STATION_SLOT + INWK_Y_SGN
+station_z_lo         = STATION_SLOT + INWK_Z_LO
+station_z_hi         = STATION_SLOT + INWK_Z_HI
+station_z_sgn        = STATION_SLOT + INWK_Z_SGN
+station_nosev        = STATION_SLOT + INWK_NOSEV_X_LO
 station_scan_x:      .byte 0
 station_scan_dot_y:  .byte 0
 station_scan_base_y: .byte 0

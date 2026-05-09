@@ -66,7 +66,11 @@ Last updated: 2026-05-08
       rear view shows it receding from the launch bay without orient drift. The
       planet now also owns an Elite-shaped orientation block and draws
       near-half meridian/equator details from projected conjugate vectors when
-      its circle fully fits in the viewport.
+      its circle fully fits in the viewport. Planet and station core
+      position/orientation data now live in reserved K% slots 2 and 3. FRIN
+      carries negative type markers for those slots, and the current ship-only
+      walkers skip them while their specialised update/render routines remain
+      in `celestial.asm` until full planet/station dispatch is ported.
 - [x] `restore_bitmap_cells` helper undoes `draw_petscii` writes by restoring
       cells to their original bitmap-pointing screen codes -- avoids leaving
       black character-cell holes that obscure the bitmap underneath. Used by
@@ -407,8 +411,9 @@ Thargon, Transporter, Viper, Worm.
       conjugate vectors, and are skipped for close-up limb views just like the
       original skips detail when the circle does not fit. Still needs
       playtest/tuning of the detail cadence, system-driven spawn/distance,
-      crash interaction, and sun/station coexistence via proper FRIN/K%
-      planet/sun/station slots.
+      crash interaction, and full FRIN dispatch for planet/sun/station
+      slots; planet/station core storage is already in reserved K% slots 2
+      and 3 with negative FRIN type markers.
 - [ ] Sun disc with bright core + rim shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).

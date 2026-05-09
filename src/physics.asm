@@ -1169,6 +1169,7 @@ _mva_beta_done:
 _mva_loop:
         lda FRIN,x
         beq _mva_done
+        bmi _mva_skip_celestial
         stx mva_xsav
 
         ; Freeze exploding slots generically. The combat path writes the hit
@@ -1185,6 +1186,7 @@ _mva_loop:
         jsr mveit_advance_one
 _mva_skip_restore:
         ldx mva_xsav
+_mva_skip_celestial:
         inx
         bra _mva_loop
 _mva_done:
@@ -2531,6 +2533,7 @@ rotate_all_ships_90cw_step:
 _sv_ship_loop:
         lda FRIN,x
         beq _sv_ship_done
+        bmi _sv_ship_skip_celestial
         stx sv_xsav
 
         ; Stage this slot's position block through the shared LUT. The block
@@ -2587,6 +2590,7 @@ _sv_ship_loop:
         jsr rotate_orient_block_90cw_step
 
         ldx sv_xsav
+_sv_ship_skip_celestial:
         inx
         bra _sv_ship_loop
 _sv_ship_done:

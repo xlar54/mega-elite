@@ -158,6 +158,7 @@ select_laser_target:
 _slt_loop:
         lda FRIN,x
         beq _slt_done
+        bmi _slt_skip_celestial
         stx laser_scan_slot
 
         ; Skip ships already in their explosion/respawn flash.
@@ -206,6 +207,7 @@ _slt_accept:
 
 _slt_next:
         ldx laser_scan_slot
+_slt_skip_celestial:
         inx
         bra _slt_loop
 
@@ -1964,7 +1966,9 @@ scanner_update:
 _su_undraw_loop:
         lda FRIN,x
         beq _su_undraw_done
+        bmi _su_undraw_skip_celestial
         jsr _su_undraw_one
+_su_undraw_skip_celestial:
         inx
         bra _su_undraw_loop
 _su_undraw_done:
@@ -1981,7 +1985,9 @@ _su_undraw_done:
 _su_redraw_loop:
         lda FRIN,x
         beq _su_redraw_done
+        bmi _su_redraw_skip_celestial
         jsr _su_redraw_one
+_su_redraw_skip_celestial:
         inx
         bra _su_redraw_loop
 _su_redraw_done:
@@ -1997,9 +2003,10 @@ _su_redraw_done:
 ; contact.
 ;
 ; Upstream Elite adds the station as normal ship type SST, so SCAN plots it
-; while planets/suns (negative types) are skipped. Our launch station is not
-; yet a real FRIN/K% slot, so feed its persistent front-frame position through
-; the same scanner projection as ships and cache/erase it separately.
+; while planets/suns (negative types) are skipped. Our launch station now lives
+; in a reserved FRIN/K% celestial slot, but the generic ship scanner walker
+; skips negative type markers, so feed its persistent front-frame position
+; through the same scanner projection as ships and cache/erase it separately.
 ;---------------------------------------------------------------------------------------
 _su_undraw_station:
         lda station_scan_visible

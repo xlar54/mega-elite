@@ -35,6 +35,8 @@ SHIP_LUT_COUNT       = 2                ; LUT-backed slots currently supported
 SHIP_TYPE_NONE       = 0
 SHIP_TYPE_COBRA      = 1
 SHIP_TYPE_SIDEWINDER = 2
+SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
+SHIP_TYPE_STATION    = $81             ; temporary negative marker; special scanner path
 
 ;---------------------------------------------------------------------------------------
 ; Spawn constants. The two cobras spawn mirrored across world-x so the

@@ -499,6 +499,7 @@ _ac_tick_death:
 _ac_death_loop:
         lda FRIN,x
         beq _ac_check_fire
+        bmi _ac_death_skip_celestial
         stx ac_xsav
         lda ship_expl_lo,x
         sta cur_self_ptr
@@ -515,6 +516,7 @@ _ac_death_loop:
         jsr respawn_ship                ; timer just ended -> fresh ship
 _ac_death_next:
         ldx ac_xsav
+_ac_death_skip_celestial:
         inx
         bra _ac_death_loop
 
@@ -629,9 +631,11 @@ _ac_pitch_dz_done:
 _ac_tac_loop:
         lda FRIN,x
         beq _ac_tac_done
+        bmi _ac_tac_skip_celestial
         stx ac_xsav
         jsr tactics_update
         ldx ac_xsav
+_ac_tac_skip_celestial:
         inx
         bra _ac_tac_loop
 _ac_tac_done:
@@ -662,11 +666,13 @@ _ac_after_speed:
 _ac_render_ship_loop:
         lda FRIN,x
         beq _ac_render_ship_done
+        bmi _ac_render_ship_skip_celestial
         stx ac_xsav
         lda #COBRA_COLOR
         sta cb_color
         jsr render_one_ship
         ldx ac_xsav
+_ac_render_ship_skip_celestial:
         inx
         bra _ac_render_ship_loop
 _ac_render_ship_done:
@@ -1137,9 +1143,12 @@ set_view_label:
 ;
 ; Spawns:
 ;   Slot 0 = cobra (chase target), slot 1 = sidewinder (wingman).
-;   FRIN+2 = 0 terminator. Slot 1 nudged in from COBRA_Z_MAX to
-;   COBRA_B_INIT_Z so it's visible at launch (demo-only; real bubble
-;   spawning later will pick entry points from system context).
+;   FRIN+2 = planet marker, FRIN+3 = station marker, FRIN+4 = terminator.
+;   The celestial markers are skipped by the current ship-only FRIN walkers
+;   and updated/rendered by celestial.asm until full dispatch is ported.
+;   Slot 1 is nudged in from COBRA_Z_MAX to COBRA_B_INIT_Z so it's visible
+;   at launch (demo-only; real bubble spawning later will pick entry points
+;   from system context).
 ;
 ; Drains the MEGA65 ASCII queue at $D610 three times to discard any
 ; stale keys queued by the title or save/load screens.
@@ -1188,15 +1197,14 @@ launch:
         lda #12
         sta player_speed
 
-        ; Reset the supported active-slot range, then spawn the current
-        ; demo encounter through the shared lifecycle path. FRIN[N] = 0
-        ; terminates the active list for the per-frame walkers.
+        ; Reset the supported active ship range, then spawn the current
+        ; demo encounter through the shared lifecycle path. Celestial slots
+        ; are appended after the ships so FRIN has the same mixed-object
+        ; shape as upstream, while ship-only walkers skip negative type IDs.
         ldx #0
         jsr despawn_ship
         ldx #1
         jsr despawn_ship
-        lda #0
-        sta FRIN+2                      ; null terminator
 
         ldx #0
         lda #SHIP_TYPE_COBRA
@@ -1207,6 +1215,12 @@ launch:
 
         jsr planet_init                 ; first-pass system body for flight
         jsr station_init                ; launch station starts directly behind
+        lda #SHIP_TYPE_PLANET
+        sta FRIN+2
+        lda #SHIP_TYPE_STATION
+        sta FRIN+3
+        lda #0
+        sta FRIN+4                      ; null terminator
 
         ; Demo setup only: pull B in from the normal edge-of-radar spawn
         ; distance so there is something visible immediately after launch.
