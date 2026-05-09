@@ -868,7 +868,7 @@ handle_chart_joystick:
         jsr galaxy_select_hyperspace_nearest_cursor
         lda #VIEW_DATA
         sta qq11
-        jmp draw_system_data_screen
+        jmp show_system_data_screen
 
 _hcj_fire_released:
         lda #0
@@ -937,7 +937,7 @@ _hcj_maybe_redraw:
         jsr draw_galactic_chart
         bra _hcj_done
 _hcj_redraw_local:
-        jsr draw_local_chart
+        jsr show_local_chart
 _hcj_done:
         rts
 
@@ -1083,7 +1083,7 @@ _dbk_f1_launch:
 _dbk_status:
         lda #VIEW_STATUS
         sta qq11
-        jmp draw_status_screen          ; tail call
+        jmp show_status_screen          ; tail call
 
 _dbk_gal_chart:
         lda #VIEW_GAL_CHART
@@ -1093,43 +1093,43 @@ _dbk_gal_chart:
 _dbk_local_chart:
         lda #VIEW_LOCAL_CHART
         sta qq11
-        jmp draw_local_chart
+        jmp show_local_chart
 
 _dbk_data:
         lda #VIEW_DATA
         sta qq11
-        jmp draw_system_data_screen
+        jmp show_system_data_screen
 
 _dbk_market:
         lda #VIEW_MARKET
         sta qq11
-        jmp draw_market_screen
+        jmp show_market_screen
 
 _dbk_inventory:
         lda #VIEW_STATUS
         sta qq11
-        jmp draw_inventory_screen
+        jmp show_inventory_screen
 
 _dbk_buy:
         bit qq12
         bpl _dbk_done
         lda #VIEW_BUY
         sta qq11
-        jmp draw_buy_screen
+        jmp show_buy_screen
 
 _dbk_sell:
         bit qq12
         bpl _dbk_done
         lda #VIEW_SELL
         sta qq11
-        jmp draw_sell_screen
+        jmp show_sell_screen
 
 _dbk_equip:
         bit qq12
         bpl _dbk_done
         lda #VIEW_EQUIP
         sta qq11
-        jmp draw_equip_screen
+        jmp show_equip_screen
 
 _dbk_chart_up:
         jsr _dbk_require_chart
@@ -1187,7 +1187,7 @@ _dbk_redraw_chart:
         beq _drc_local
         jmp draw_galactic_chart
 _drc_local:
-        jmp draw_local_chart
+        jmp show_local_chart
 
 _dbk_view_right:
         bit qq12
@@ -1246,183 +1246,8 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
 
-        jmp draw_status_screen
+        jmp show_status_screen
 
-
-;---------------------------------------------------------------------------------------
-; draw_status_screen - Status Mode screen, laid out after the original
-; Commander page. Field values come from commander.asm so later market,
-; equipment, hyperspace, save/load, and legal-status code update state rather
-; than patching screen literals.
-;---------------------------------------------------------------------------------------
-STATUS_LEFT      = 18
-STATUS_RIGHT     = 301
-STATUS_TOP       = 11                  ; extra title padding; PETSCII rows are 8px
-STATUS_BOTTOM    = 188
-STATUS_HEADER_Y  = 33
-
-draw_status_screen:
-        lda #0
-        sta cb_visible_page
-        sta cb_draw_page
-        lda #`CHAR_DATA
-        sta bitmap_draw_bank
-        jsr init_bitmap                 ; erase cockpit/status text cells
-        lda #0
-        jsr clear_bitmap
-
-        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_TOP, DASH_FRAME_COL
-        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_HEADER_Y, DASH_FRAME_COL
-        DD_HLINE STATUS_LEFT, STATUS_RIGHT, STATUS_BOTTOM, DASH_FRAME_COL
-        DD_VLINE STATUS_LEFT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
-        DD_VLINE STATUS_RIGHT, STATUS_TOP, STATUS_BOTTOM, DASH_FRAME_COL
-
-        DRAWSTR status_title_prefix,    2, 12, $01
-        DRAWSTR commander_name,         2, 22, $01
-        DRAWSTR status_present_label,   5,  4, $01
-        DRAWSTR status_colon_text,      5, 27, $01
-        DRAWSTR current_system_name,    5, 28, $01
-        DRAWSTR status_hyper_label,     6,  4, $01
-        DRAWSTR status_colon_text,      6, 27, $01
-        DRAWSTR hyperspace_system_name, 6, 28, $01
-        DRAWSTR status_condition_label, 7,  4, $01
-        DRAWSTR status_colon_text,      7, 27, $01
-        jsr draw_status_condition
-        DRAWSTR status_fuel_label,      8,  4, $01
-        jsr draw_status_fuel
-        DRAWSTR status_cash_label,      9,  4, $01
-        jsr draw_status_cash
-        DRAWSTR status_legal_label,    10,  4, $01
-        jsr draw_status_legal
-        DRAWSTR status_rating_label,   11,  4, $01
-        jsr draw_status_rating
-        DRAWSTR status_equipment_text, 13,  4, $01
-        jsr draw_status_equipment
-        rts
-
-draw_status_condition:
-        ldx commander_condition
-        cpx #4
-        bcc +
-        ldx #COND_DOCKED
-+
-        lda condition_text_lo,x
-        sta str_ptr
-        lda condition_text_hi,x
-        sta str_ptr+1
-        lda #7
-        sta str_row
-        lda #28
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_petscii_string
-
-draw_status_fuel:
-        lda commander_fuel_tenths
-        ldx #0
-_dsf_tens_loop:
-        cmp #10
-        bcc _dsf_have_digits
-        sec
-        sbc #10
-        inx
-        jmp _dsf_tens_loop
-_dsf_have_digits:
-        sta status_fuel_remainder
-        txa
-        clc
-        adc #$30
-        ldx #8
-        ldy #9
-        ldz #$01
-        jsr draw_petscii
-
-        lda #$2e                        ; '.'
-        ldx #8
-        ldy #10
-        ldz #$01
-        jsr draw_petscii
-
-        lda status_fuel_remainder
-        clc
-        adc #$30
-        ldx #8
-        ldy #11
-        ldz #$01
-        jsr draw_petscii
-
-        DRAWSTR status_light_years_suffix, 8, 12, $01
-        rts
-
-draw_status_cash:
-        lda commander_cash_tenths
-        sta market_tenths_lo
-        lda commander_cash_tenths+1
-        sta market_tenths_hi
-        lda #9
-        sta market_price_row
-        lda #13
-        sta market_price_col
-        jsr market_draw_tenths
-
-        lda #<data_cr_suffix
-        sta str_ptr
-        lda #>data_cr_suffix
-        sta str_ptr+1
-        lda #9
-        sta str_row
-        lda data_u16_col
-        clc
-        adc #1
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_petscii_string
-
-draw_status_legal:
-        ldx commander_legal_status
-        cpx #3
-        bcc +
-        ldx #LEGAL_CLEAN
-+
-        lda legal_text_lo,x
-        sta str_ptr
-        lda legal_text_hi,x
-        sta str_ptr+1
-        lda #10
-        sta str_row
-        lda #18
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_petscii_string
-
-draw_status_rating:
-        ldx commander_rating
-        cpx #1
-        bcc +
-        ldx #RATING_HARMLESS
-+
-        lda rating_text_lo,x
-        sta str_ptr
-        lda rating_text_hi,x
-        sta str_ptr+1
-        lda #11
-        sta str_row
-        lda #12
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_petscii_string
-
-draw_status_equipment:
-        lda commander_equipment_flags
-        and #EQUIP_FRONT_PULSE
-        beq _dse_done
-        DRAWSTR equip_front_pulse_text, 14, 11, $01
-_dse_done:
-        rts
 
 ; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
 ; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
@@ -1633,8 +1458,6 @@ _hj_view_ok:
         jsr hyperspace_tunnel_animation
 
         jsr galaxy_commit_hyperspace_system
-        lda #$ff
-        sta market_cached_system        ; force station market for the new system
         jsr galaxy_cursor_recall_current
 
         jsr hyperspace_arrive

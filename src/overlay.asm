@@ -12,9 +12,9 @@
 ; overlay_ensure_loaded can swap its KERNAL LOAD path for a DMA copy without
 ; changing callers.
 ;
-; Important: do not call overlay_ensure_loaded / overlay_call until the resident
-; image ends below OVERLAY_BASE.  At the moment this is infrastructure only; the
-; real cutover starts by moving docked/chart code out of the resident include.
+; Important: resident code must end below OVERLAY_BASE.  The docked/status
+; screens are the first live cutover: callers keep tiny resident show_* wrappers
+; while OVLDOCK owns the bulky screen bodies in this window.
 ;=======================================================================================
 
 OVERLAY_BASE       = $A000
@@ -180,6 +180,7 @@ overlay_name_title_end:
 
 overlay_loaded_id:    .byte OVERLAY_NONE
 overlay_requested_id: .byte OVERLAY_NONE
+overlay_entry_id:     .byte 0
 overlay_status:       .byte OVERLAY_OK
 overlay_name_ptr:     .word 0
 overlay_name_len:     .byte 0

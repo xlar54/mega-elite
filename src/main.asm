@@ -277,6 +277,8 @@ act_table:
 ;                  explosion, gauges, scanner, compass); scanner_update
 ;                  iterates the slot list via _su_undraw_one /
 ;                  _su_redraw_one helpers.
+;   docked stubs - resident wrappers that load OVLDOCK and dispatch to the
+;                  requested docked/status/chart page.
 ;   flight_loop  - animate_cobra (the per-frame in-cockpit loop) and
 ;                  load_commander_screen (the title/attract loop).
 ;   tactics      - per-ship "turn toward player" AI (tactics_update,
@@ -295,7 +297,7 @@ act_table:
         .include "overlay.asm"
         .include "cockpit.asm"
         .include "galactic_chart.asm"
-        .include "docked_screens.asm"
+        .include "docked_overlay_stubs.asm"
         .include "flight_loop.asm"
         .include "tactics.asm"
         .include "stars.asm"

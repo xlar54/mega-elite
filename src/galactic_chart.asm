@@ -135,14 +135,14 @@ draw_chart_distance:
         DRAWSTR gal_chart_distance_label, 21, 3, $01
 
         lda hyperspace_distance_lo
-        sta market_tenths_lo
+        sta gal_chart_tenths_lo
         lda hyperspace_distance_hi
-        sta market_tenths_hi
+        sta gal_chart_tenths_hi
         lda #21
-        sta market_price_row
+        sta gal_chart_price_row
         lda #13
-        sta market_price_col
-        jsr market_draw_tenths
+        sta gal_chart_price_col
+        jsr gal_chart_draw_tenths
 
         DRAWSTR status_light_years_suffix, 21, 19, $01
         rts
@@ -228,6 +228,136 @@ gal_chart_coord_y_to_screen:
         adc #GAL_CHART_PLOT_TOP
         rts
 
+gal_chart_draw_tenths:
+        lda #0
+        sta gal_chart_integer_lo
+        sta gal_chart_integer_hi
+
+_gcdt_div_loop:
+        lda gal_chart_tenths_lo
+        sec
+        sbc #10
+        sta gal_chart_tenths_tmp_lo
+        lda gal_chart_tenths_hi
+        sbc #0
+        bcc _gcdt_have_digits
+        sta gal_chart_tenths_hi
+        lda gal_chart_tenths_tmp_lo
+        sta gal_chart_tenths_lo
+        inc gal_chart_integer_lo
+        bne _gcdt_div_loop
+        inc gal_chart_integer_hi
+        jmp _gcdt_div_loop
+
+_gcdt_have_digits:
+        lda gal_chart_integer_lo
+        sta gal_chart_u16_value_lo
+        lda gal_chart_integer_hi
+        sta gal_chart_u16_value_hi
+        lda gal_chart_price_row
+        sta gal_chart_u16_row
+        lda gal_chart_price_col
+        sta gal_chart_u16_col
+        jsr gal_chart_draw_u16_decimal
+
+        lda #'.'
+        ldx gal_chart_price_row
+        ldy gal_chart_u16_col
+        ldz #$01
+        jsr draw_petscii
+        inc gal_chart_u16_col
+
+        lda gal_chart_tenths_lo
+        clc
+        adc #'0'
+        ldx gal_chart_price_row
+        ldy gal_chart_u16_col
+        ldz #$01
+        jmp draw_petscii
+
+gal_chart_draw_u16_decimal:
+        lda #0
+        sta gal_chart_u16_started
+
+        lda #<$2710                    ; 10000
+        sta gal_chart_u16_div_lo
+        lda #>$2710
+        sta gal_chart_u16_div_hi
+        lda #0
+        sta gal_chart_u16_last_place
+        jsr gal_chart_draw_u16_place
+
+        lda #<$03e8                    ; 1000
+        sta gal_chart_u16_div_lo
+        lda #>$03e8
+        sta gal_chart_u16_div_hi
+        lda #0
+        sta gal_chart_u16_last_place
+        jsr gal_chart_draw_u16_place
+
+        lda #<$0064                    ; 100
+        sta gal_chart_u16_div_lo
+        lda #>$0064
+        sta gal_chart_u16_div_hi
+        lda #0
+        sta gal_chart_u16_last_place
+        jsr gal_chart_draw_u16_place
+
+        lda #<$000a                    ; 10
+        sta gal_chart_u16_div_lo
+        lda #>$000a
+        sta gal_chart_u16_div_hi
+        lda #0
+        sta gal_chart_u16_last_place
+        jsr gal_chart_draw_u16_place
+
+        lda #<$0001                    ; 1
+        sta gal_chart_u16_div_lo
+        lda #>$0001
+        sta gal_chart_u16_div_hi
+        lda #1
+        sta gal_chart_u16_last_place
+        jmp gal_chart_draw_u16_place
+
+gal_chart_draw_u16_place:
+        lda #0
+        sta gal_chart_u16_digit
+_gcdup_loop:
+        lda gal_chart_u16_value_lo
+        sec
+        sbc gal_chart_u16_div_lo
+        sta gal_chart_u16_tmp_lo
+        lda gal_chart_u16_value_hi
+        sbc gal_chart_u16_div_hi
+        bcc _gcdup_done
+        sta gal_chart_u16_tmp_hi
+        lda gal_chart_u16_tmp_lo
+        sta gal_chart_u16_value_lo
+        lda gal_chart_u16_tmp_hi
+        sta gal_chart_u16_value_hi
+        inc gal_chart_u16_digit
+        jmp _gcdup_loop
+_gcdup_done:
+        lda gal_chart_u16_digit
+        bne _gcdup_print
+        lda gal_chart_u16_started
+        bne _gcdup_print
+        lda gal_chart_u16_last_place
+        beq _gcdup_skip
+_gcdup_print:
+        lda #1
+        sta gal_chart_u16_started
+        lda gal_chart_u16_digit
+        clc
+        adc #'0'
+        ldx gal_chart_u16_row
+        ldy gal_chart_u16_col
+        ldz #$01
+        jsr draw_petscii
+        inc gal_chart_u16_col
+_gcdup_skip:
+        rts
+
 gal_chart_title:       .text "GALACTIC CHART   1", $00
 gal_chart_distance_label:.text "Distance:", $00
 
@@ -236,3 +366,21 @@ gal_chart_cx:          .word 0
 gal_chart_cy:          .byte 0
 gal_chart_cross_size:  .byte 0
 gal_chart_radius:      .byte 0
+gal_chart_tenths_lo:   .byte 0
+gal_chart_tenths_hi:   .byte 0
+gal_chart_tenths_tmp_lo:.byte 0
+gal_chart_integer_lo:  .byte 0
+gal_chart_integer_hi:  .byte 0
+gal_chart_price_row:   .byte 0
+gal_chart_price_col:   .byte 0
+gal_chart_u16_value_lo:.byte 0
+gal_chart_u16_value_hi:.byte 0
+gal_chart_u16_div_lo:  .byte 0
+gal_chart_u16_div_hi:  .byte 0
+gal_chart_u16_tmp_lo:  .byte 0
+gal_chart_u16_tmp_hi:  .byte 0
+gal_chart_u16_digit:   .byte 0
+gal_chart_u16_row:     .byte 0
+gal_chart_u16_col:     .byte 0
+gal_chart_u16_started: .byte 0
+gal_chart_u16_last_place:.byte 0

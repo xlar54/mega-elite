@@ -11,8 +11,12 @@ if errorlevel 1 exit /b 1
 .\64tass.exe --cbm-prg -a src\overlays\ovl_test.asm -o target\OVLTEST
 if errorlevel 1 exit /b 1
 
+.\64tass.exe --cbm-prg -a src\overlays\ovl_docked.asm -l target\ovl_docked.lbl -L target\ovl_docked.lst -o target\OVLDOCK
+if errorlevel 1 exit /b 1
+
 cd target
 ..\c1541.exe -format "mega-elite,01" d81 mega-elite.d81
 ..\c1541.exe -attach mega-elite.d81 -write mega-elite mega-elite
 ..\c1541.exe -attach mega-elite.d81 -write OVLTEST OVLTEST
+..\c1541.exe -attach mega-elite.d81 -write OVLDOCK OVLDOCK
 cd ..
