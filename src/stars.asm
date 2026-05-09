@@ -809,6 +809,9 @@ _us_plot_ydone:
         cmp #64
         bcs _us_skip
 _us_plot_ok:
+        jsr _star_is_occluded_by_planet
+        bcs _us_skip
+        ldx st_idx
         lda stars_col,x
         sta plot_col
         jsr plot_pixel
@@ -820,6 +823,159 @@ _us_skip:
         beq _us_done
         jmp _us_loop
 _us_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; _star_is_occluded_by_planet - C=1 if the current plot_x/plot_y star lies
+; behind the projected planet disc.
+;
+; The fast path is just a bounding-box reject. Only stars that pass the box
+; run the ellipse test that matches planet drawing's 80-column horizontal
+; stretch: (dx / 2)^2 + dy^2 <= r^2.
+;---------------------------------------------------------------------------------------
+_star_is_occluded_by_planet:
+        lda planet_occludes_stars
+        bne _siob_active
+        clc
+        rts
+
+_siob_active:
+        ; Y bounds first: plot_y must be between top and bottom.
+        lda plot_y
+        cmp planet_occ_top
+        bcc _siob_no
+        cmp planet_occ_bot
+        beq _siob_y_ok
+        bcs _siob_no
+_siob_y_ok:
+
+        ; X >= left, unless the left edge is negative.
+        lda planet_occ_left_hi
+        bmi _siob_left_ok
+        lda plot_x+1
+        cmp planet_occ_left_hi
+        bcc _siob_no
+        bne _siob_left_ok
+        lda plot_x
+        cmp planet_occ_left_lo
+        bcc _siob_no
+_siob_left_ok:
+
+        ; X <= right. If right is negative, it cannot cover a visible star.
+        lda planet_occ_right_hi
+        bmi _siob_no
+        cmp #2
+        bcs _siob_right_ok             ; right >= 512, covers all visible x
+        cmp #1
+        bcc _siob_right_compare        ; right < 256
+        lda planet_occ_right_lo
+        cmp #64
+        bcs _siob_right_ok             ; right >= 320, covers all visible x
+        lda #1
+        bra _siob_right_have_hi
+_siob_right_compare:
+        lda planet_occ_right_hi
+_siob_right_have_hi:
+        sta siob_cmp_hi
+        lda plot_x+1
+        cmp siob_cmp_hi
+        bcc _siob_right_ok
+        bne _siob_no
+        lda plot_x
+        cmp planet_occ_right_lo
+        bcc _siob_right_ok
+        beq _siob_right_ok
+        bra _siob_no
+_siob_right_ok:
+
+        ; dx = abs(plot_x - centre_x), then undo the 80-column x stretch.
+        sec
+        lda plot_x
+        sbc planet_occ_cx_lo
+        sta siob_dx_lo
+        lda plot_x+1
+        sbc planet_occ_cx_hi
+        sta siob_dx_hi
+        bpl _siob_dx_abs
+        sec
+        lda #0
+        sbc siob_dx_lo
+        sta siob_dx_lo
+        lda #0
+        sbc siob_dx_hi
+        sta siob_dx_hi
+_siob_dx_abs:
+        lda screen_mode
+        cmp #80
+        bne _siob_dx_ready
+        lsr siob_dx_hi
+        ror siob_dx_lo
+_siob_dx_ready:
+        lda siob_dx_hi
+        bne _siob_no                   ; normalised dx > 255, outside
+
+        ; dy = abs(plot_y - centre_y). The bounding box keeps this in 0..255
+        ; for stars we care about, even when the projected centre is extended.
+        sec
+        lda plot_y
+        sbc planet_occ_cy
+        sta siob_dy
+        lda #0
+        sbc planet_occ_cy_hi
+        bpl _siob_dy_abs
+        lda siob_dy
+        eor #$ff
+        clc
+        adc #1
+        sta siob_dy
+_siob_dy_abs:
+
+        ; sum = dx^2 + dy^2
+        lda siob_dx_lo
+        sta MULTINA
+        sta MULTINB
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta siob_sum_lo
+        lda MULTOUT+1
+        sta siob_sum_hi
+
+        lda siob_dy
+        sta MULTINA
+        sta MULTINB
+        lda MULTOUT
+        clc
+        adc siob_sum_lo
+        sta siob_sum_lo
+        lda MULTOUT+1
+        adc siob_sum_hi
+        sta siob_sum_hi
+        bcs _siob_no
+
+        ; r^2
+        lda planet_occ_r
+        sta MULTINA
+        sta MULTINB
+        lda MULTOUT+1
+        cmp siob_sum_hi
+        bcc _siob_no
+        bne _siob_yes
+        lda MULTOUT
+        cmp siob_sum_lo
+        bcc _siob_no
+_siob_yes:
+        sec
+        rts
+
+_siob_no:
+        clc
         rts
 
 
@@ -1201,6 +1357,12 @@ us_beta_mag:    .byte 0       ; STARS2 cross-coupled pitch: |beta_scaled|
 us_beta_sgn:    .byte 0       ;                              sign byte (bit 7)
 us_alpha_signed:.byte 0       ; Effective roll for this view (rear/right may flip it)
 us_pitch_scaled: .word 0
+siob_cmp_hi:    .byte 0
+siob_dx_lo:     .byte 0
+siob_dx_hi:     .byte 0
+siob_dy:        .byte 0
+siob_sum_lo:    .byte 0
+siob_sum_hi:    .byte 0
 
 ; 16-bit signed (sx, sy) and 16-bit unsigned sz, plus colour.
 stars_sx_lo:    .fill NUM_STARS, 0

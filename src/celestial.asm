@@ -21,11 +21,14 @@ PLANET_MAX_RADIUS   = 248
 PLANET_DETAIL_MIN_R = 6
 PLANET_DETAIL_MAX_R = 127
 PLANET_DETAIL_STEP  = 4
+PLANET_DETAIL_MAX_DX = 128
+PLANET_DETAIL_MAX_DY = 80
 PLANET_COLOR        = $0d
 PLANET_ALT_GAUGE_W  = 50
 PLANET_TIDY_PHASE   = 3
 PLANET_SPIN_MAG     = $7f
 PLANET_SPIN_SIGN    = $00
+PLANET_STAR_OCCLUSION_ENABLED = 1
 
 ; Upstream TT110/NWSPS spawn the station directly behind the player by setting
 ; z_sign=$80 and z_hi=1 before launch. In our sign-magnitude position layout
@@ -439,6 +442,72 @@ _rp90_active:
 
 
 ;---------------------------------------------------------------------------------------
+; planet_prepare_star_occlusion - cache this frame's projected planet disc.
+;
+; Stars are drawn before the planet outline, so the starfield needs a cheap
+; "would this star be behind the planet?" test before plotting. This routine
+; mirrors render_planet's projection/radius path and stores a screen-space
+; bounding box plus radius. The actual star test lives in stars.asm so the
+; per-star hot path can start with a couple of fast box checks.
+;---------------------------------------------------------------------------------------
+planet_prepare_star_occlusion:
+        lda #0
+        sta planet_occludes_stars
+
+.if PLANET_STAR_OCCLUSION_ENABLED != 0
+        lda planet_active
+        bne _ppso_active
+        rts
+_ppso_active:
+        lda planet_x_lo
+        sta tgt_wx_lo
+        lda planet_x_hi
+        sta tgt_wx_hi
+        lda planet_x_sgn
+        sta tgt_wx_sgn
+        lda planet_y_lo
+        sta tgt_wy_lo
+        lda planet_y_hi
+        sta tgt_wy_hi
+        lda planet_y_sgn
+        sta tgt_wy_sgn
+        lda planet_z_lo
+        sta tgt_wz_lo
+        lda planet_z_hi
+        sta tgt_wz_hi
+        lda planet_z_sgn
+        sta tgt_wz_sgn
+
+        lda #<planet_nosev
+        sta cur_orient_ptr
+        lda #>planet_nosev
+        sta cur_orient_ptr+1
+        jsr apply_view_to_tgt_and_orient
+        jsr compute_target_camera_position
+        lda cobra_off_screen
+        beq _ppso_project
+        rts
+
+_ppso_project:
+        jsr planet_project_center
+        bcs _ppso_radius
+        rts
+
+_ppso_radius:
+        jsr planet_compute_screen_radius
+        jsr planet_circle_visible_in_viewport
+        bcs _ppso_visible
+        rts
+
+_ppso_visible:
+        jsr planet_build_occlusion_bounds
+        lda #1
+        sta planet_occludes_stars
+.endif
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; render_planet - project the planet centre and draw a clipped, distance-scaled
 ; circle in the flight viewport. Called after stars and before ships.
 ;---------------------------------------------------------------------------------------
@@ -487,6 +556,40 @@ _rpl_project:
         rts
 
 _rpl_radius:
+        jsr planet_compute_screen_radius
+
+        ; Let the planet limb behave like upstream CIRCLE: the projected
+        ; radius may become huge, and normal viewport clipping turns that into
+        ; a horizon/limb arc. Avoid screen-space radius cutoffs here; the only
+        ; cap below is the original-style one-byte circle radius ceiling.
+        jsr planet_circle_visible_in_viewport
+        bcs _rpl_visible
+        rts
+_rpl_visible:
+
+        ; Clip planet pixels to the cockpit viewport. draw_circle plots via
+        ; plot_pixel, so the normal bitmap clip gate is enough here.
+        lda #1
+        sta plot_clip_enabled
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        jsr planet_draw_circle_outline
+
+        jsr planet_draw_details
+
+        lda #0
+        sta plot_clip_enabled
+        rts
+
+
+planet_compute_screen_radius:
         ; radius = PLANET_WORLD_RADIUS * 256 / z
         lda #0
         sta MULTINA
@@ -521,35 +624,88 @@ _rpl_radius_max:
         lda #PLANET_MAX_RADIUS
 _rpl_radius_store:
         sta planet_screen_r
-
-        ; Let the planet limb behave like upstream CIRCLE: the projected
-        ; radius may become huge, and normal viewport clipping turns that into
-        ; a horizon/limb arc. Avoid screen-space radius cutoffs here; the only
-        ; cap above is the original-style one-byte circle radius ceiling.
-        jsr planet_circle_visible_in_viewport
-        bcs _rpl_visible
         rts
-_rpl_visible:
 
-        ; Clip planet pixels to the cockpit viewport. draw_circle plots via
-        ; plot_pixel, so the normal bitmap clip gate is enough here.
-        lda #1
-        sta plot_clip_enabled
-        lda #COBRA_VP_TOP
-        sta plot_clip_top
-        lda #COBRA_VP_BOT
-        sta plot_clip_bot
-        lda #COBRA_VP_RIGHT_HI
-        sta plot_clip_right_hi
-        lda #COBRA_VP_RIGHT_LO
-        sta plot_clip_right_lo
 
-        jsr planet_draw_circle_outline
-
-        jsr planet_draw_details
-
+planet_build_occlusion_bounds:
+        ; xrad = r, doubled in 80-column mode to match planet drawing.
+        lda planet_screen_r
+        sta planet_occ_xrad_lo
         lda #0
-        sta plot_clip_enabled
+        sta planet_occ_xrad_hi
+        lda screen_mode
+        cmp #80
+        bne _pbob_xrad_ready
+        asl planet_occ_xrad_lo
+        rol planet_occ_xrad_hi
+_pbob_xrad_ready:
+        lda planet_screen_x_lo
+        sta planet_occ_cx_lo
+        lda planet_screen_x_hi
+        sta planet_occ_cx_hi
+        lda planet_screen_y
+        sta planet_occ_cy
+        lda planet_screen_y_hi
+        sta planet_occ_cy_hi
+        lda planet_screen_r
+        sta planet_occ_r
+
+        ; left = cx - xrad
+        sec
+        lda planet_screen_x_lo
+        sbc planet_occ_xrad_lo
+        sta planet_occ_left_lo
+        lda planet_screen_x_hi
+        sbc planet_occ_xrad_hi
+        sta planet_occ_left_hi
+
+        ; right = cx + xrad
+        clc
+        lda planet_screen_x_lo
+        adc planet_occ_xrad_lo
+        sta planet_occ_right_lo
+        lda planet_screen_x_hi
+        adc planet_occ_xrad_hi
+        sta planet_occ_right_hi
+
+        ; top/bottom are only useful to the 8-bit star screen if they land in
+        ; 0..199. Saturate off-screen extended centres to keep the hot path
+        ; simple and conservative.
+        sec
+        lda planet_screen_y
+        sbc planet_screen_r
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        sbc #0
+        bmi _pbob_top_zero
+        bne _pbob_top_max
+        lda planet_tmp_lo
+        bra _pbob_store_top
+_pbob_top_zero:
+        lda #0
+        bra _pbob_store_top
+_pbob_top_max:
+        lda #199
+_pbob_store_top:
+        sta planet_occ_top
+
+        clc
+        lda planet_screen_y
+        adc planet_screen_r
+        sta planet_tmp_lo
+        lda planet_screen_y_hi
+        adc #0
+        bmi _pbob_bot_zero
+        bne _pbob_bot_max
+        lda planet_tmp_lo
+        bra _pbob_store_bot
+_pbob_bot_zero:
+        lda #0
+        bra _pbob_store_bot
+_pbob_bot_max:
+        lda #199
+_pbob_store_bot:
+        sta planet_occ_bot
         rts
 
 
@@ -1074,6 +1230,8 @@ _pde_maybe_line:
         beq _pde_store_prev
         lda pde_curr_visible
         beq _pde_store_prev
+        jsr _pde_segment_is_safe
+        bcc _pde_store_prev
 
         lda pde_prev_x_lo
         sta line_x0
@@ -1107,6 +1265,51 @@ _pde_store_prev:
         sta pde_angle
         cmp #65
         bcc _pde_loop
+        rts
+
+
+; Reject great-circle segments that jump across the hidden-side split. The
+; planet detail points are sampled in small angular steps, so a valid segment is
+; always modest; a huge delta is a chord through the sphere, not a surface arc.
+_pde_segment_is_safe:
+        sec
+        lda pde_curr_x_lo
+        sbc pde_prev_x_lo
+        sta pde_delta_lo
+        lda pde_curr_x_hi
+        sbc pde_prev_x_hi
+        sta pde_delta_hi
+        bpl _pdess_abs_x_done
+
+        sec
+        lda #0
+        sbc pde_delta_lo
+        sta pde_delta_lo
+        lda #0
+        sbc pde_delta_hi
+        sta pde_delta_hi
+_pdess_abs_x_done:
+        lda pde_delta_hi
+        bne _pdess_unsafe
+        lda pde_delta_lo
+        cmp #PLANET_DETAIL_MAX_DX
+        bcs _pdess_unsafe
+
+        sec
+        lda pde_curr_y
+        sbc pde_prev_y
+        bpl _pdess_abs_y_done
+        eor #$ff
+        clc
+        adc #1
+_pdess_abs_y_done:
+        cmp #PLANET_DETAIL_MAX_DY
+        bcs _pdess_unsafe
+        sec
+        rts
+
+_pdess_unsafe:
+        clc
         rts
 
 
@@ -1463,6 +1666,20 @@ planet_screen_y:     .byte 0
 planet_screen_y_hi:  .byte 0
 planet_screen_r:     .byte 0
 planet_altitude_width: .byte PLANET_ALT_GAUGE_W
+planet_occludes_stars: .byte 0
+planet_occ_cx_lo:    .byte 0
+planet_occ_cx_hi:    .byte 0
+planet_occ_cy:       .byte 0
+planet_occ_cy_hi:    .byte 0
+planet_occ_r:        .byte 0
+planet_occ_xrad_lo:  .byte 0
+planet_occ_xrad_hi:  .byte 0
+planet_occ_left_lo:  .byte 0
+planet_occ_left_hi:  .byte 0
+planet_occ_right_lo: .byte 0
+planet_occ_right_hi: .byte 0
+planet_occ_top:      .byte 0
+planet_occ_bot:      .byte 0
 
 ppc_num_lo:          .byte 0
 ppc_num_hi:          .byte 0
@@ -1514,6 +1731,8 @@ pde_prev_x_lo:       .byte 0
 pde_prev_x_hi:       .byte 0
 pde_prev_y:          .byte 0
 pde_prev_visible:    .byte 0
+pde_delta_lo:        .byte 0
+pde_delta_hi:        .byte 0
 planet_saved_alpha_mag: .byte 0
 planet_saved_alpha_sgn: .byte 0
 planet_saved_beta_mag:  .byte 0

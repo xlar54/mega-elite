@@ -653,6 +653,7 @@ _ac_after_speed:
         lda #$00
         jsr clear_bitmap_viewport       ; partial clear so dashboard pixels survive
 .endif
+        jsr planet_prepare_star_occlusion
         jsr update_and_plot_stars       ; star field first
         jsr render_planet               ; system body background, before ships
         jsr render_station              ; launch station, visible in rear view
