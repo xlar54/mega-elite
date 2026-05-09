@@ -161,9 +161,17 @@ Suggested order:
    now shows data for the selected hyperspace target rather than always the
    current system; generated description text is still only correct for Lave.
 
-7. **Hyperspace jump (H)** -- consume `(distance / 10) ly` fuel, validate
-   range, swap current/hyperspace systems, witch-space transition,
-   re-seed bubble at the edge of safety. `CTRL-H` for galactic hyperdrive.
+7. [~] **Hyperspace jump (H)** -- first playable slice is wired. `H` works
+   while flying from the space view or either chart, rejects current-system
+   jumps, checks selected-system distance against `commander_fuel_tenths`,
+   runs a compact `HYPERSPACE - <system>` countdown, plays a dedicated
+   hyperspace sound row, draws an expanding ring tunnel in the cockpit
+   viewport, consumes fuel, commits the selected hyperspace system as the
+   current system, invalidates the station market cache, recalls the chart
+   cursor to the new current system, and rebuilds the flight bubble without
+   replaying the launch tunnel. Still TODO: exact upstream break-pattern
+   tunnel, misjump chance, post-jump station placement from `SOLAR` /
+   `NWSPS`, and `CTRL-H` galactic hyperdrive.
 
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
@@ -370,7 +378,9 @@ changes. Manual references in parentheses.
       from those in-flight pages to the cockpit. In-flight pages suppress live
       rendering and firing but keep MVEIT/collision checks running, so it is
       still possible to crash into a planet/station while reading a screen.
-- [ ] `H` Hyperspace.
+- [~] `H` Hyperspace -- first-pass jump is live from space/charts with a
+      compact countdown, ring tunnel, and sound. Original break-pattern,
+      countdown timing, and misjump path still TODO.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
       planet / sun (manual: alarm sound when blocked).

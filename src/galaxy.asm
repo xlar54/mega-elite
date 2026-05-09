@@ -214,6 +214,53 @@ _gcsth_loop:
         rts
 
 ;---------------------------------------------------------------------------------------
+; galaxy_commit_hyperspace_system
+; Make the currently selected hyperspace target the present system. This is the
+; first-pass equivalent of upstream hyp1+3 / TT111's seed commit: copy the
+; already-generated target record into the current-system fields, then callers
+; can recall the cursor to the new current position and recompute QQ8.
+;---------------------------------------------------------------------------------------
+galaxy_commit_hyperspace_system:
+        lda hyperspace_system_index
+        sta current_system_index
+        lda hyperspace_system_x
+        sta current_system_x
+        lda hyperspace_system_y
+        sta current_system_y
+
+        lda hyperspace_economy
+        sta current_economy
+        lda hyperspace_government
+        sta current_government
+        lda hyperspace_tech_level
+        sta current_tech_level
+        lda hyperspace_population
+        sta current_population
+        lda hyperspace_productivity_lo
+        sta current_productivity_lo
+        lda hyperspace_productivity_hi
+        sta current_productivity_hi
+        lda hyperspace_radius_lo
+        sta current_radius_lo
+        lda hyperspace_radius_hi
+        sta current_radius_hi
+
+        ldx #5
+_gchs_seed_loop:
+        lda hyperspace_system_seed,x
+        sta current_system_seed,x
+        dex
+        bpl _gchs_seed_loop
+
+        ldx #SYSTEM_NAME_BYTES-1
+_gchs_name_loop:
+        lda hyperspace_system_name,x
+        sta current_system_name,x
+        dex
+        bpl _gchs_name_loop
+        rts
+
+;---------------------------------------------------------------------------------------
 ; galaxy_select_system_by_index
 ; Input : A = system index in the current galaxy (0..255)
 ; Output: gal_selected_seed = seed for that system; gal_selected_* fields updated.

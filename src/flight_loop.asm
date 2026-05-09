@@ -1057,6 +1057,8 @@ dispatch_buffered_key:
         beq _dbk_done                   ; matrix scan owns held pitch now
         cmp #$44                        ; 'D' = chart distance to selected system
         beq _dbk_chart_distance
+        cmp #$48                        ; 'H' = hyperspace to selected system
+        beq _dbk_hyperspace
         cmp #$4F                        ; 'O' = recall chart cursor to current system
         beq _dbk_chart_origin
         ; unrecognised key -- discard, return
@@ -1164,6 +1166,9 @@ _dbk_chart_distance:
         jsr _dbk_require_chart
         bcc _dbk_done
         jmp draw_chart_distance
+
+_dbk_hyperspace:
+        jmp hyperspace_jump
 
 _dbk_require_chart:
         lda qq11
@@ -1582,6 +1587,338 @@ launch:
         lda #0
         sta $D610
         sta $D610
+        sta $D610
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; hyperspace_jump - first-pass upstream-shaped H key.
+;
+; Original Elite's hyp routine only starts hyperspace when the commander is in
+; space or on a chart, the selected system is not the current system, and QQ8
+; fits inside QQ14 fuel. This first pass keeps that gate, then runs a compact
+; countdown and ring-tunnel transition before committing the arrival.
+;---------------------------------------------------------------------------------------
+hyperspace_jump:
+        bit qq12
+        bmi _hj_done                    ; docked ships cannot hyperspace
+
+        lda qq11
+        beq _hj_view_ok                 ; space view
+        cmp #VIEW_GAL_CHART
+        beq _hj_view_ok
+        cmp #VIEW_LOCAL_CHART
+        beq _hj_view_ok
+        rts                             ; upstream hyp ignores other pages
+
+_hj_view_ok:
+        jsr galaxy_select_hyperspace_nearest_cursor
+
+        lda hyperspace_distance_lo
+        ora hyperspace_distance_hi
+        beq _hj_done                    ; selected current system
+
+        lda hyperspace_distance_hi
+        bne _hj_range_fail
+        lda commander_fuel_tenths
+        cmp hyperspace_distance_lo
+        bcc _hj_range_fail
+
+        jsr hyperspace_countdown_animation
+
+        sec
+        lda commander_fuel_tenths
+        sbc hyperspace_distance_lo
+        sta commander_fuel_tenths
+
+        jsr hyperspace_tunnel_animation
+
+        jsr galaxy_commit_hyperspace_system
+        lda #$ff
+        sta market_cached_system        ; force station market for the new system
+        jsr galaxy_cursor_recall_current
+
+        jsr hyperspace_arrive
+_hj_done:
+        rts
+
+_hj_range_fail:
+        lda #1                          ; short warning chirp for RANGE?
+        jsr audio_play
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; hyperspace_countdown_animation - first-pass QQ22-style countdown.
+;
+; Upstream starts the on-screen counter at 15, then TT102 ticks it down before
+; calling TT18. Keep this blocking version short and readable for now: print
+; "HYPERSPACE - <system>" on the current screen, tick the visible number from
+; 15 to 1, and keep SID updates alive while waiting.
+;---------------------------------------------------------------------------------------
+hyperspace_countdown_animation:
+        lda qq11
+        beq _hca_space_row
+        lda #23
+        bra _hca_store_row
+_hca_space_row:
+        lda #17
+_hca_store_row:
+        sta hyp_count_row
+
+        lda #15
+        sta hyp_countdown
+_hca_outer:
+        jsr hyperspace_draw_countdown
+        lda #5
+        sta hyp_delay
+_hca_delay:
+        jsr audio_update_frame
+        jsr wait_vblank
+        dec hyp_delay
+        bne _hca_delay
+        dec hyp_countdown
+        bne _hca_outer
+
+        lda #<hyperspace_blank_text
+        sta str_ptr
+        lda #>hyperspace_blank_text
+        sta str_ptr+1
+        lda hyp_count_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+
+hyperspace_draw_countdown:
+        lda #<hyperspace_blank_text
+        sta str_ptr
+        lda #>hyperspace_blank_text
+        sta str_ptr+1
+        lda hyp_count_row
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda #<hyperspace_label_text
+        sta str_ptr
+        lda #>hyperspace_label_text
+        sta str_ptr+1
+        lda hyp_count_row
+        sta str_row
+        lda #7
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda #<hyperspace_system_name
+        sta str_ptr
+        lda #>hyperspace_system_name
+        sta str_ptr+1
+        lda hyp_count_row
+        sta str_row
+        lda #20
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda hyp_countdown
+        cmp #10
+        bcc _hdc_one_digit
+        lda #'1'
+        bra _hdc_tens_ready
+_hdc_one_digit:
+        lda #' '
+_hdc_tens_ready:
+        ldx hyp_count_row
+        ldy #34
+        ldz #$01
+        jsr draw_petscii
+
+        lda hyp_countdown
+        cmp #10
+        bcc _hdc_have_ones
+        sec
+        sbc #10
+_hdc_have_ones:
+        clc
+        adc #'0'
+        ldx hyp_count_row
+        ldy #35
+        ldz #$01
+        jmp draw_petscii
+
+
+;---------------------------------------------------------------------------------------
+; hyperspace_tunnel_animation - compact LL164/HFS2-style ring tunnel.
+;
+; The exact break-pattern tunnel is still future work. This draws expanding
+; clipped rings in the cockpit viewport, with a dedicated hyperspace sound row
+; ticking underneath. It is intentionally small and uses draw_circle rather
+; than filled graphics so it remains cheap on the MEGA65.
+;---------------------------------------------------------------------------------------
+hyperspace_tunnel_animation:
+        jsr engine_stop
+        jsr setup_cockpit_chrome
+
+        lda #4
+        jsr audio_play
+
+        lda #0
+        sta hyp_tunnel_frame
+_hta_loop:
+        jsr cockpit_select_back_buffer
+
+        lda #0
+        jsr clear_bitmap_viewport
+
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_left_hi
+        sta plot_clip_left_lo
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        lda hyp_tunnel_frame
+        jsr hyperspace_draw_ring
+        lda hyp_tunnel_frame
+        clc
+        adc #26
+        jsr hyperspace_draw_ring
+        lda hyp_tunnel_frame
+        clc
+        adc #52
+        jsr hyperspace_draw_ring
+        lda hyp_tunnel_frame
+        clc
+        adc #78
+        jsr hyperspace_draw_ring
+
+        lda #0
+        sta plot_clip_enabled
+        jsr draw_cockpit_border
+        jsr redraw_sp_bar
+        jsr redraw_rl_bar
+        jsr redraw_dc_bar
+        jsr redraw_al_bar
+        jsr audio_update_frame
+        jsr wait_vblank
+        jsr cockpit_flip_buffers
+
+        clc
+        lda hyp_tunnel_frame
+        adc #5
+        sta hyp_tunnel_frame
+        cmp #130
+        bcc _hta_loop
+        rts
+
+
+hyperspace_draw_ring:
+        and #$7f
+        cmp #8
+        bcc _hdr_done
+        sta circ_r
+        lda #160
+        sta circ_cx
+        lda #0
+        sta circ_cx+1
+        lda #82
+        sta circ_cy
+        lda #$01
+        sta circ_col
+        clc
+        jsr draw_circle
+_hdr_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; hyperspace_arrive - rebuild the in-flight scene at the new system.
+;
+; Launch has its own station-mouth animation. Hyperspace arrival should restore
+; a clean front cockpit immediately, seed the normal test ships and planet, and
+; leave the station inactive until the fuller upstream SOLAR/NWSPS placement is
+; ported for arrivals.
+;---------------------------------------------------------------------------------------
+hyperspace_arrive:
+        lda #VIEW_SPACE
+        sta qq11
+        lda #COND_GREEN
+        sta commander_condition
+
+        jsr setup_cockpit_chrome
+
+        lda #0
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta ac_speed_tick
+        sta ac_kbd_row7
+        sta ac_kbd_row2
+        sta ac_kbd_row5
+        sta cb_visible_page
+        sta ac_roll_tick
+        sta ac_pitch_tick
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta cb_death_flash
+        sta cb_current_view
+        sta station_active
+        sta station_scan_visible
+        sta planet_occludes_stars
+
+        lda #COBRA_HP_MAX
+        sta cb_hp
+        lda #COBRA_COLOR
+        sta cb_color
+
+        lda #`CHAR_DATA_ALT
+        sta bitmap_draw_bank
+
+        lda #0
+        jsr set_view_label
+
+        ldx #0
+        jsr despawn_ship
+        ldx #1
+        jsr despawn_ship
+
+        ldx #0
+        lda #SHIP_TYPE_COBRA
+        jsr spawn_ship
+        ldx #1
+        lda #SHIP_TYPE_SIDEWINDER
+        jsr spawn_ship
+
+        jsr planet_init
+        lda #SHIP_TYPE_PLANET
+        sta FRIN+2
+        lda #0
+        sta FRIN+3
+        sta FRIN+4
+
+        lda #<COBRA_B_INIT_Z
+        sta cb_b_zdist
+        lda #>COBRA_B_INIT_Z
+        sta cb_b_zdist+1
+
+        lda #0
         sta $D610
         rts
 
@@ -2048,6 +2385,14 @@ lt_prev_right_hi:    .byte 0
 lt_prev_top:         .byte 0
 lt_prev_bottom:      .byte 0
 lt_saved_speed:      .byte 0
+hyp_countdown:       .byte 0
+hyp_count_row:       .byte 0
+hyp_delay:           .byte 0
+hyp_tunnel_frame:    .byte 0
+hyperspace_label_text:
+        .text "HYPERSPACE - ", $00
+hyperspace_blank_text:
+        .text "                                      ", $00
 
 
 ;---------------------------------------------------------------------------------------
