@@ -251,6 +251,13 @@ VIEW_LOCAL_CHART  = 128
 VIEW_LAUNCH       = 255
 GAME_EXIT_BASIC   = 0
 GAME_EXIT_TITLE   = 1
+KEY_CURSOR_UP     = $AF
+KEY_CURSOR_DOWN   = $11
+KEY_CURSOR_RIGHT  = $1D
+KEY_CURSOR_LEFT   = $5F
+KEY_CURSOR_UP_ALT    = $91              ; $D610 unshifted cursor up on MEGA65
+KEY_CURSOR_LEFT_ALT  = $9D              ; $D610 unshifted cursor left on MEGA65
+CHART_JOY_TICK_DIV = 4                  ; repeat chart cursor at ~12.5 Hz while held
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
@@ -311,6 +318,18 @@ _ac_loop:
         sta $DC00
         lda $DC01
         sta ac_kbd_row5
+
+        ; On chart screens the joystick steers the chart cursor instead of the
+        ; ship. Fire selects the nearest system, matching the keyboard "6"
+        ; route into the system-data screen.
+        lda qq11
+        cmp #VIEW_GAL_CHART
+        beq _ac_handle_chart_joy
+        cmp #VIEW_LOCAL_CHART
+        bne _ac_after_chart_joy
+_ac_handle_chart_joy:
+        jsr handle_chart_joystick
+_ac_after_chart_joy:
 
         ; Skip held flight inputs while docked or while a full-screen
         ; in-flight information page is up. Function keys return to
@@ -830,6 +849,101 @@ _ac_leave_loop:
 
 
 ;---------------------------------------------------------------------------------------
+; handle_chart_joystick
+; Move the galactic/local chart cursor from either joystick port. The joystick
+; is active-low in ac_joy_state:
+;   bit 0 up, bit 1 down, bit 2 left, bit 3 right, bit 4 fire.
+;
+; Fire selects the nearest cursor system by entering the system-data screen,
+; the same visible action as pressing "6" after steering the crosshair.
+;---------------------------------------------------------------------------------------
+handle_chart_joystick:
+        ; Fire button edge: select once per press.
+        lda ac_joy_state
+        and #$10
+        bne _hcj_fire_released
+        lda chart_joy_fire_latch
+        bne _hcj_after_fire
+        lda #1
+        sta chart_joy_fire_latch
+        jsr galaxy_select_hyperspace_nearest_cursor
+        lda #VIEW_DATA
+        sta qq11
+        jmp draw_system_data_screen
+
+_hcj_fire_released:
+        lda #0
+        sta chart_joy_fire_latch
+
+_hcj_after_fire:
+        ; No direction held? Prime the repeat counter so the next press moves
+        ; immediately, then returns to the slower held-repeat cadence.
+        lda ac_joy_state
+        and #$0F
+        cmp #$0F
+        bne _hcj_direction_held
+        lda #CHART_JOY_TICK_DIV-1
+        sta chart_joy_tick
+        rts
+
+_hcj_direction_held:
+        inc chart_joy_tick
+        lda chart_joy_tick
+        cmp #CHART_JOY_TICK_DIV
+        bcs _hcj_move
+        rts
+
+_hcj_move:
+        lda #0
+        sta chart_joy_tick
+        sta ac_input_flags              ; bit 0 = cursor moved this frame
+
+        lda ac_joy_state
+        and #$04                        ; left
+        bne _hcj_check_right
+        jsr galaxy_cursor_left
+        lda #1
+        sta ac_input_flags
+
+_hcj_check_right:
+        lda ac_joy_state
+        and #$08                        ; right
+        bne _hcj_check_up
+        jsr galaxy_cursor_right
+        lda #1
+        sta ac_input_flags
+
+_hcj_check_up:
+        lda ac_joy_state
+        and #$01                        ; up
+        bne _hcj_check_down
+        jsr galaxy_cursor_up
+        lda #1
+        sta ac_input_flags
+
+_hcj_check_down:
+        lda ac_joy_state
+        and #$02                        ; down
+        bne _hcj_maybe_redraw
+        jsr galaxy_cursor_down
+        lda #1
+        sta ac_input_flags
+
+_hcj_maybe_redraw:
+        lda ac_input_flags
+        beq _hcj_done
+        lda qq11
+        cmp #VIEW_LOCAL_CHART
+        beq _hcj_redraw_local
+        jsr draw_galactic_chart
+        bra _hcj_done
+_hcj_redraw_local:
+        jsr draw_local_chart
+_hcj_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; dispatch_buffered_key - upstream-shape key router (TT102 at
 ; elite-source.asm:30679). Reads at most one buffered key from the MEGA65
 ; ASCII queue at $D610, drains it, and dispatches.
@@ -905,6 +1019,18 @@ dispatch_buffered_key:
         beq _dbk_view_left
         cmp #$F7                        ; F7 = right
         beq _dbk_view_right
+        cmp #KEY_CURSOR_UP
+        beq _dbk_chart_up
+        cmp #KEY_CURSOR_UP_ALT
+        beq _dbk_chart_up
+        cmp #KEY_CURSOR_DOWN
+        beq _dbk_chart_down
+        cmp #KEY_CURSOR_LEFT
+        beq _dbk_chart_left
+        cmp #KEY_CURSOR_LEFT_ALT
+        beq _dbk_chart_left
+        cmp #KEY_CURSOR_RIGHT
+        beq _dbk_chart_right
         cmp #'1'                        ; Buy cargo while docked
         beq _dbk_buy
         cmp #'2'                        ; Sell cargo while docked
@@ -929,6 +1055,10 @@ dispatch_buffered_key:
         beq _dbk_done                   ; matrix scan owns held pitch now
         cmp #$58                        ; 'X'
         beq _dbk_done                   ; matrix scan owns held pitch now
+        cmp #$44                        ; 'D' = chart distance to selected system
+        beq _dbk_chart_distance
+        cmp #$4F                        ; 'O' = recall chart cursor to current system
+        beq _dbk_chart_origin
         ; unrecognised key -- discard, return
 _dbk_done:
         rts
@@ -999,6 +1129,61 @@ _dbk_equip:
         lda #VIEW_EQUIP
         sta qq11
         jmp draw_equip_screen
+
+_dbk_chart_up:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jsr galaxy_cursor_up
+        jmp _dbk_redraw_chart
+
+_dbk_chart_down:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jsr galaxy_cursor_down
+        jmp _dbk_redraw_chart
+
+_dbk_chart_left:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jsr galaxy_cursor_left
+        jmp _dbk_redraw_chart
+
+_dbk_chart_right:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jsr galaxy_cursor_right
+        jmp _dbk_redraw_chart
+
+_dbk_chart_origin:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jsr galaxy_cursor_recall_current
+        jmp _dbk_redraw_chart
+
+_dbk_chart_distance:
+        jsr _dbk_require_chart
+        bcc _dbk_done
+        jmp draw_chart_distance
+
+_dbk_require_chart:
+        lda qq11
+        cmp #VIEW_GAL_CHART
+        beq _drc_yes
+        cmp #VIEW_LOCAL_CHART
+        beq _drc_yes
+        clc
+        rts
+_drc_yes:
+        sec
+        rts
+
+_dbk_redraw_chart:
+        lda qq11
+        cmp #VIEW_LOCAL_CHART
+        beq _drc_local
+        jmp draw_galactic_chart
+_drc_local:
+        jmp draw_local_chart
 
 _dbk_view_right:
         bit qq12
@@ -2174,17 +2359,21 @@ LCS_Z_DIST = 466
 ;   3 -> ~33 deg/sec each      -> ~47 deg/sec compound
 ;   8 -> ~90 deg/sec each      -> ~127 deg/sec compound (matches pre-MVS5)
 ;
-; Bumped to 3 once TIDY was bypassed in the title loop (it was causing
-; visible matrix snaps every 16 frames). With drift-free per-frame MVS4
-; only, the perceived rotation rate is the actual rate, so we can pick
-; a rate from this table instead of one tuned to compensate for popping.
-LCS_TITLE_RATE = 3
+; The attract Cobra now rebuilds its orientation from two absolute angle
+; counters every frame instead of accumulating MVS4 deltas forever. These
+; fractional steps give roughly the same gentle compound tumble without
+; long-run matrix drift.
+LCS_TITLE_YAW_FRAC_STEP   = 176         ; 0.688 angle units/frame ~= 48 deg/sec
+LCS_TITLE_PITCH_FRAC_STEP = 132         ; 0.516 angle units/frame ~= 36 deg/sec
 
 load_commander_screen:
-        ; Reset title-loop frame counter so the first TIDY phase is
-        ; deterministic across re-entries.
+        ; Reset title-loop tumble angles so every re-entry starts from the
+        ; same pose.
         lda #0
-        sta lcs_tick
+        sta lcs_yaw_angle
+        sta lcs_yaw_frac
+        sta lcs_pitch_angle
+        sta lcs_pitch_frac
 
         ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
         lda #0
@@ -2281,7 +2470,9 @@ _lcs_loop:
         sta $DC00
         lda $DC01
         and #$80
-        beq _lcs_done
+        beq lcs_done
+        lda #$FF
+        sta $DC00                       ; release keyboard rows before reading $D610
 
         ; -------- $D610 buffer: Y/N exits the attract loop, others ignored --
         ; Process AT MOST ONE buffered key per frame, same drain-cap rule the
@@ -2294,18 +2485,18 @@ _lcs_loop:
         lda #0
         sta $D610
         lda cb_tmp
-        cmp #'Y'
-        beq _lcs_done
-        cmp #'y'
-        beq _lcs_done
-        cmp #$D9                        ; PETSCII shifted 'Y'
-        beq _lcs_done
-        cmp #'N'
-        beq _lcs_done
-        cmp #'n'
-        beq _lcs_done
-        cmp #$CE                        ; PETSCII shifted 'N'
-        beq _lcs_done
+        cmp #$D9                        ; shifted Y (64tass PETSCII form)
+        beq lcs_done
+        cmp #$59                        ; ASCII uppercase Y
+        beq lcs_done
+        cmp #$79                        ; ASCII lowercase y from $D610
+        beq lcs_done
+        cmp #$CE                        ; shifted N (64tass PETSCII form)
+        beq lcs_done
+        cmp #$4E                        ; ASCII uppercase N
+        beq lcs_done
+        cmp #$6E                        ; ASCII lowercase n from $D610
+        beq lcs_done
         ; ignore everything else -- fall through to render this frame
 
 _lcs_render:
@@ -2329,36 +2520,16 @@ _lcs_render:
         lda #>LCS_Z_DIST
         sta cb_a_zdist+1
 
-        ; Skip mveit_advance entirely -- it occasionally triggered a respawn
-        ; (likely a transient z_sgn flip from rotate_pos_pair_inplace's HW
-        ; multiplier path), snapping the cobra to COBRA_Z_MAX and making it
-        ; "jump" small/distant. For the attract scene we only need A's orient
-        ; vectors to tumble, not the full physics pass.
-        ;
-        ; The title Cobra uses MVS4 as a free-running attract-screen tumble.
-        ; Keep TIDY out of this attract path: the original game's title ship
-        ; is not a live MVEIT object, and the MEGA65 renderer displays the
-        ; fractional lo-byte motion that TIDY would periodically rewrite.
-_lcs_skip_tidy:
-
-        ; Step 4: MVS4 rate-based rotation (rotation amount proportional to
-        ; alpha/beta magnitude). MVS5 (fixed 1/16 rad step regardless of
-        ; magnitude) would give 3.6 deg/frame = 180 deg/sec on each axis,
-        ; an unwatchable spin; MVS4 with magnitude LCS_TITLE_RATE gives the
-        ; gentle tumble the pre-MVS5 build had.
-        lda #LCS_TITLE_RATE
-        sta mveit_alpha_mag
-        lda #0
-        sta mveit_alpha_sgn
-        lda #LCS_TITLE_RATE
-        sta mveit_beta_mag
-        lda #0
-        sta mveit_beta_sgn
+        ; The title Cobra is not a live MVEIT object. Rebuild its orientation
+        ; from absolute angles every frame so the attract loop can run forever
+        ; without the matrix drift that accumulates when TIDY is deliberately
+        ; kept out of this path.
+        jsr lcs_advance_title_angles
         lda #<cb_a_nosev
-        sta orient_vec_ptr              ; mveit_rotate_orient_block iterates here
+        sta cur_orient_ptr
         lda #>cb_a_nosev
-        sta orient_vec_ptr+1
-        jsr mveit_rotate_orient_block
+        sta cur_orient_ptr+1
+        jsr lcs_set_orientation_from_angles
 
         jsr cockpit_select_back_buffer
         lda #$00
@@ -2403,8 +2574,190 @@ _lcs_skip_tidy:
         jsr cockpit_flip_buffers
         jmp _lcs_loop
 
-_lcs_done:
+lcs_done:
         jsr title_music_stop
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; lcs_advance_title_angles / lcs_set_orientation_from_angles
+;
+; The attract-screen Cobra is deliberately not a live MVEIT object: we pin its
+; centre at a fixed z each frame and only need a pleasant title tumble. Earlier
+; builds accumulated MVS4 rotations without TIDY, which eventually let the basis
+; drift into a sheared matrix and the ship collapsed into long diagonal lines.
+;
+; Instead, keep two absolute angle counters and rebuild an orthonormal yaw+pitch
+; basis every frame:
+;   nosev = ( sin(yaw)*cos(pitch),  sin(pitch),  cos(yaw)*cos(pitch) )
+;   roofv = (-sin(yaw)*sin(pitch),  cos(pitch), -cos(yaw)*sin(pitch) )
+;   sidev = ( cos(yaw),             0,          -sin(yaw) )
+;
+; The resulting vectors are written in the same $6000-scale 16-bit
+; signed-magnitude layout as normal ship orientation blocks, so the renderer
+; remains unchanged.
+;---------------------------------------------------------------------------------------
+lcs_advance_title_angles:
+        lda lcs_yaw_frac
+        clc
+        adc #LCS_TITLE_YAW_FRAC_STEP
+        sta lcs_yaw_frac
+        bcc lcs_ata_pitch
+        inc lcs_yaw_angle
+lcs_ata_pitch:
+        lda lcs_pitch_frac
+        clc
+        adc #LCS_TITLE_PITCH_FRAC_STEP
+        sta lcs_pitch_frac
+        bcc lcs_ata_done
+        inc lcs_pitch_angle
+lcs_ata_done:
+        rts
+
+
+lcs_set_orientation_from_angles:
+        lda lcs_yaw_angle
+        jsr smooth_signed_sin
+        sta lcs_sin_y_mag
+        stx lcs_sin_y_sgn
+        lda lcs_yaw_angle
+        clc
+        adc #64                         ; cos(yaw) = sin(yaw + pi/2)
+        jsr smooth_signed_sin
+        sta lcs_cos_y_mag
+        stx lcs_cos_y_sgn
+
+        lda lcs_pitch_angle
+        jsr smooth_signed_sin
+        sta lcs_sin_p_mag
+        stx lcs_sin_p_sgn
+        lda lcs_pitch_angle
+        clc
+        adc #64                         ; cos(pitch) = sin(pitch + pi/2)
+        jsr smooth_signed_sin
+        sta lcs_cos_p_mag
+        stx lcs_cos_p_sgn
+
+        ldy #0
+
+        ; --- nosev = (sinY*cosP, sinP, cosY*cosP) ---
+        lda lcs_sin_y_sgn
+        eor lcs_cos_p_sgn
+        sta lcs_pack_sgn
+        lda lcs_sin_y_mag
+        sta lcs_mul_a
+        lda lcs_cos_p_mag
+        sta lcs_mul_b
+        jsr lcs_mul_trig_mags
+        jsr lcs_pack_axis
+
+        lda lcs_sin_p_sgn
+        sta lcs_pack_sgn
+        lda lcs_sin_p_mag
+        jsr lcs_pack_axis
+
+        lda lcs_cos_y_sgn
+        eor lcs_cos_p_sgn
+        sta lcs_pack_sgn
+        lda lcs_cos_y_mag
+        sta lcs_mul_a
+        lda lcs_cos_p_mag
+        sta lcs_mul_b
+        jsr lcs_mul_trig_mags
+        jsr lcs_pack_axis
+
+        ; --- roofv = (-sinY*sinP, cosP, -cosY*sinP) ---
+        lda lcs_sin_y_sgn
+        eor lcs_sin_p_sgn
+        eor #$80
+        sta lcs_pack_sgn
+        lda lcs_sin_y_mag
+        sta lcs_mul_a
+        lda lcs_sin_p_mag
+        sta lcs_mul_b
+        jsr lcs_mul_trig_mags
+        jsr lcs_pack_axis
+
+        lda lcs_cos_p_sgn
+        sta lcs_pack_sgn
+        lda lcs_cos_p_mag
+        jsr lcs_pack_axis
+
+        lda lcs_cos_y_sgn
+        eor lcs_sin_p_sgn
+        eor #$80
+        sta lcs_pack_sgn
+        lda lcs_cos_y_mag
+        sta lcs_mul_a
+        lda lcs_sin_p_mag
+        sta lcs_mul_b
+        jsr lcs_mul_trig_mags
+        jsr lcs_pack_axis
+
+        ; --- sidev = (cosY, 0, -sinY) ---
+        lda lcs_cos_y_sgn
+        sta lcs_pack_sgn
+        lda lcs_cos_y_mag
+        jsr lcs_pack_axis
+
+        jsr lcs_pack_zero
+
+        lda lcs_sin_y_sgn
+        eor #$80
+        sta lcs_pack_sgn
+        lda lcs_sin_y_mag
+        jsr lcs_pack_axis
+        rts
+
+
+; Multiply two 0..255 trig magnitudes and return the /256 product in A.
+lcs_mul_trig_mags:
+        lda lcs_mul_a
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda lcs_mul_b
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        rts
+
+
+; Convert magnitude A + sign lcs_pack_sgn into a $6000-scale orient component.
+lcs_pack_axis:
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #ORIENT_ONE_HI
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta (cur_orient_ptr),y
+        iny
+        lda MULTOUT+1
+        and #$7F
+        ora lcs_pack_sgn
+        sta (cur_orient_ptr),y
+        iny
+        rts
+
+
+lcs_pack_zero:
+        lda #0
+        sta (cur_orient_ptr),y
+        iny
+        sta (cur_orient_ptr),y
+        iny
         rts
 
 
@@ -2412,7 +2765,21 @@ _lcs_done:
 
 ac_key:              .byte 0
 ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
-lcs_tick:            .byte 0           ; title-loop frame counter for staggered TIDY
+lcs_yaw_angle:       .byte 0
+lcs_yaw_frac:        .byte 0
+lcs_pitch_angle:     .byte 0
+lcs_pitch_frac:      .byte 0
+lcs_sin_y_mag:       .byte 0
+lcs_sin_y_sgn:       .byte 0
+lcs_cos_y_mag:       .byte 0
+lcs_cos_y_sgn:       .byte 0
+lcs_sin_p_mag:       .byte 0
+lcs_sin_p_sgn:       .byte 0
+lcs_cos_p_mag:       .byte 0
+lcs_cos_p_sgn:       .byte 0
+lcs_mul_a:           .byte 0
+lcs_mul_b:           .byte 0
+lcs_pack_sgn:        .byte 0
 game_exit_reason:    .byte GAME_EXIT_BASIC
 death_timer:         .byte 0
 death_idx:           .byte 0
@@ -2437,6 +2804,8 @@ ac_kbd_row2:         .byte 0
 ac_kbd_row5:         .byte 0
 ac_kbd_row7:         .byte 0
 ac_joy_state:        .byte $ff         ; active-low U/D/L/R/fire across both ports
+chart_joy_tick:      .byte CHART_JOY_TICK_DIV-1
+chart_joy_fire_latch:.byte 0
 ac_input_flags:      .byte 0           ; bit0 = negative/left, bit1 = positive/right
 ac_speed_tick:       .byte 0
 ac_roll_tick:        .byte 0

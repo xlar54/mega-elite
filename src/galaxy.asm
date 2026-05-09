@@ -17,9 +17,64 @@
 ;=======================================================================================
 
 GAL_NAME_ZP = $FA                         ; 2-byte zero-page pointer, shared with text
+GAL_CURSOR_STEP_X = 4
+GAL_CURSOR_STEP_Y = 8
 
 galaxy_init_defaults:
         jsr galaxy_generate_current_system
+        lda current_system_x
+        sta chart_cursor_x
+        lda current_system_y
+        sta chart_cursor_y
+        jmp galaxy_select_hyperspace_nearest_cursor
+
+;---------------------------------------------------------------------------------------
+; Chart cursor movement (QQ9/QQ10 equivalent)
+; Cursor coordinates are galaxy-space bytes. The galactic chart plots X at 1:1
+; and Y at /2, so the Y step is twice the X step for roughly square on-screen
+; cursor movement.
+;---------------------------------------------------------------------------------------
+galaxy_cursor_left:
+        sec
+        lda chart_cursor_x
+        sbc #GAL_CURSOR_STEP_X
+        bcs _gcl_store
+        lda #0
+_gcl_store:
+        sta chart_cursor_x
+        jmp galaxy_select_hyperspace_nearest_cursor
+
+galaxy_cursor_right:
+        clc
+        lda chart_cursor_x
+        adc #GAL_CURSOR_STEP_X
+        bcc _gcr_store
+        lda #$FF
+_gcr_store:
+        sta chart_cursor_x
+        jmp galaxy_select_hyperspace_nearest_cursor
+
+galaxy_cursor_up:
+        sec
+        lda chart_cursor_y
+        sbc #GAL_CURSOR_STEP_Y
+        bcs _gcu_store
+        lda #0
+_gcu_store:
+        sta chart_cursor_y
+        jmp galaxy_select_hyperspace_nearest_cursor
+
+galaxy_cursor_down:
+        clc
+        lda chart_cursor_y
+        adc #GAL_CURSOR_STEP_Y
+        bcc _gcd_store
+        lda #$FF
+_gcd_store:
+        sta chart_cursor_y
+        jmp galaxy_select_hyperspace_nearest_cursor
+
+galaxy_cursor_recall_current:
         lda current_system_x
         sta chart_cursor_x
         lda current_system_y

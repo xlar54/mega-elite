@@ -13,6 +13,14 @@ DOCK_BOTTOM    = 188
 DOCK_HEADER_Y  = 31
 MARKET_ITEM_COUNT = 17
 MARKET_TONNE_ITEM_COUNT = 13
+LOCAL_CHART_CX = 104
+LOCAL_CHART_CY = 90
+LOCAL_CHART_SYSTEM_X_RANGE = 20
+LOCAL_CHART_SYSTEM_Y_RANGE = 38
+LOCAL_CHART_CURSOR_X_POS = 38
+LOCAL_CHART_CURSOR_X_NEG = 230
+LOCAL_CHART_CURSOR_Y_POS = 38
+LOCAL_CHART_CURSOR_Y_NEG = 220
 
 draw_docked_frame:
         jsr draw_docked_box
@@ -42,14 +50,13 @@ draw_local_chart:
         jsr draw_docked_frame
         DRAWSTR local_chart_title, 2, 8, $01
 
-        ; First-pass local chart matching the Lave neighbourhood reference.
-        ; The fuel circle is drawn at a fixed high-power chart centre, as in
-        ; upstream TT126.
-        lda #104
+        ; Upstream TT126: the local chart fuel circle is fixed at (104,90),
+        ; radius = fuel in tenths of a light year, with 16-pixel crosshairs.
+        lda #LOCAL_CHART_CX
         sta gal_chart_cx
         lda #0
         sta gal_chart_cx+1
-        lda #92
+        lda #LOCAL_CHART_CY
         sta gal_chart_cy
         lda commander_fuel_tenths
         sta gal_chart_radius
@@ -59,94 +66,263 @@ draw_local_chart:
         sta gal_chart_cross_size
         jsr gal_chart_draw_cross
 
-        DRAWSTR local_lave,     10, 15, $01
-        DRAWSTR local_diso,     11, 10, $01
-        DRAWSTR local_leesti,   13, 11, $01
-        DRAWSTR local_riedquat, 12,  5, $01
-        DRAWSTR local_orerve,   16, 11, $01
-        DRAWSTR local_uszaa,     6,  6, $01
-        DRAWSTR local_orvere,    4,  8, $01
-        DRAWSTR local_reorte,    6, 15, $01
-        DRAWSTR local_zaonce,   14, 24, $01
-        DRAWSTR local_tionisla, 15, 27, $01
-
-        lda #$01
-        sta plot_col
-        jsr local_plot_points
+        jsr local_chart_draw_systems
+        jsr local_chart_draw_cursor
         rts
 
-local_plot_points:
-        ; Small plus/dot markers near the labels.
-        lda #58
-        sta plot_x
+local_chart_draw_cursor:
+        ; Upstream TT105: draw the selected-system crosshair only when its
+        ; galactic QQ9/QQ10 position is inside the local chart window. Do not
+        ; clamp it to screen margins; outside the local window it is invisible.
+        lda chart_cursor_x
+        sec
+        sbc current_system_x
+        cmp #LOCAL_CHART_CURSOR_X_POS
+        bcc _lcd_x_visible
+        cmp #LOCAL_CHART_CURSOR_X_NEG
+        bcc _lcd_hidden
+_lcd_x_visible:
+        asl a
+        asl a
+        clc
+        adc #LOCAL_CHART_CX
+        sta gal_chart_cx
         lda #0
-        sta plot_x+1
-        lda #42
-        sta plot_y
-        jsr local_plot_big
+        sta gal_chart_cx+1
 
-        lda #86
-        sta plot_x
+        lda chart_cursor_y
+        sec
+        sbc current_system_y
+        cmp #LOCAL_CHART_CURSOR_Y_POS
+        bcc _lcd_y_visible
+        cmp #LOCAL_CHART_CURSOR_Y_NEG
+        bcc _lcd_hidden
+_lcd_y_visible:
+        asl a
+        clc
+        adc #LOCAL_CHART_CY
+        sta gal_chart_cy
+
+        lda #8
+        sta gal_chart_cross_size
+        jmp local_chart_draw_cross
+_lcd_hidden:
+        rts
+
+local_chart_draw_systems:
         lda #0
-        sta plot_x+1
-        lda #97
-        sta plot_y
-        jsr local_plot_big
+        ldx #24
+_lcds_clear_rows:
+        sta local_label_rows,x
+        dex
+        bpl _lcds_clear_rows
 
-        lda #94
-        sta plot_x
+        jsr galaxy_copy_seed0_to_selected
         lda #0
-        sta plot_x+1
-        lda #124
-        sta plot_y
-        jsr local_plot_plus
+        sta local_chart_counter
 
-        lda #180
-        sta plot_x
+_lcds_loop:
+        jsr local_chart_consider_system
+        jsr galaxy_twist4_selected
+        inc local_chart_counter
+        bne _lcds_loop
+        rts
+
+local_chart_consider_system:
+        lda gal_selected_seed+3
+        sec
+        sbc current_system_x
+        sta local_dx
+        bcs _lccs_x_abs_ready
+        eor #$FF
+        clc
+        adc #1
+_lccs_x_abs_ready:
+        cmp #LOCAL_CHART_SYSTEM_X_RANGE
+        bcs _lccs_done
+
+        lda gal_selected_seed+1
+        sec
+        sbc current_system_y
+        sta local_dy
+        bcs _lccs_y_abs_ready
+        eor #$FF
+        clc
+        adc #1
+_lccs_y_abs_ready:
+        cmp #LOCAL_CHART_SYSTEM_Y_RANGE
+        bcs _lccs_done
+
+        ; Screen position: x = 104 + signed_dx*4, y = 90 + signed_dy*2.
+        lda local_dx
+        asl a
+        asl a
+        clc
+        adc #LOCAL_CHART_CX
+        sta local_screen_x
+
+        lda local_dy
+        asl a
+        clc
+        adc #LOCAL_CHART_CY
+        sta local_screen_y
+
+        jsr local_chart_draw_body
+        jmp local_chart_maybe_label
+_lccs_done:
+        rts
+
+local_chart_draw_body:
+        lda local_screen_x
+        sta circ_cx
         lda #0
-        sta plot_x+1
-        lda #125
-        sta plot_y
-        jsr local_plot_plus
+        sta circ_cx+1
+        lda local_screen_y
+        sta circ_cy
 
-        lda #203
-        sta plot_x
+        ; Upstream TT23 derives a small body radius from seed bits and carry,
+        ; giving visible filled circles of roughly 2-4 pixels. Use two stable
+        ; seed bits and clamp the high case to 4.
+        lda gal_selected_seed+5
+        and #3
+        clc
+        adc #2
+        cmp #5
+        bcc +
+        lda #4
++
+        sta circ_r
+        lda #$01
+        sta circ_col
         lda #0
-        sta plot_x+1
-        lda #140
-        sta plot_y
-        jmp local_plot_big
+        sta circ_grad
+        sec
+        jmp draw_circle
 
-local_plot_big:
-        jsr plot_pixel
-        inc plot_x
-        jsr plot_pixel
-        inc plot_y
-        jsr plot_pixel
-        dec plot_x
-        jmp plot_pixel
+local_chart_maybe_label:
+        lda local_screen_y
+        lsr a
+        lsr a
+        lsr a
+        tay
+        cpy #3
+        bcc _lcml_done
+        cpy #25
+        bcs _lcml_done
 
-local_plot_plus:
-        jsr plot_pixel
-        inc plot_x
-        jsr plot_pixel
-        dec plot_x
-        dec plot_x
-        jsr plot_pixel
-        inc plot_x
-        inc plot_y
-        jsr plot_pixel
-        dec plot_y
-        dec plot_y
-        jmp plot_pixel
+        sty local_label_row
+        lda local_label_rows,y
+        beq _lcml_use_row
+
+        iny
+        cpy #25
+        bcs _lcml_try_above_from_bottom
+        lda local_label_rows,y
+        beq _lcml_use_row
+
+_lcml_try_above_from_bottom:
+        ldy local_label_row
+        dey
+        cpy #3
+        bcc _lcml_done
+        lda local_label_rows,y
+        bne _lcml_done
+
+_lcml_use_row:
+        lda #$FF
+        sta local_label_rows,y
+        sty local_label_row
+
+        lda #<local_chart_name_buf
+        sta GAL_NAME_ZP
+        lda #>local_chart_name_buf
+        sta GAL_NAME_ZP+1
+        jsr galaxy_build_selected_name
+
+        lda local_screen_x
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc #1
+        sta str_col
+        lda local_label_row
+        sta str_row
+        lda #<local_chart_name_buf
+        sta str_ptr
+        lda #>local_chart_name_buf
+        sta str_ptr+1
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+_lcml_done:
+        rts
+
+local_chart_draw_cross:
+        ; TT15 on the Short-range Chart uses zero indent and does not clamp to
+        ; the long-chart bottom line, so the cursor can reach the full local
+        ; chart window.
+        sec
+        lda gal_chart_cx
+        sbc gal_chart_cross_size
+        sta line_x0
+        lda gal_chart_cx+1
+        sbc #0
+        sta line_x0+1
+
+        clc
+        lda gal_chart_cx
+        adc gal_chart_cross_size
+        sta line_x1
+        lda gal_chart_cx+1
+        adc #0
+        sta line_x1+1
+
+        lda gal_chart_cy
+        sta line_y0
+        sta line_y1
+        lda #$01
+        sta line_col
+        jsr draw_line
+
+        lda gal_chart_cx
+        sta line_x0
+        sta line_x1
+        lda gal_chart_cx+1
+        sta line_x0+1
+        sta line_x1+1
+
+        sec
+        lda gal_chart_cy
+        sbc gal_chart_cross_size
+        bcs +
+        lda #0
++
+        sta line_y0
+
+        clc
+        lda gal_chart_cy
+        adc gal_chart_cross_size
+        bcc +
+        lda #199
++
+        cmp #200
+        bcc +
+        lda #199
++
+        sta line_y1
+        lda #$01
+        sta line_col
+        jmp draw_line
 
 ;---------------------------------------------------------------------------------------
 ; Key 6: System Data
 ;---------------------------------------------------------------------------------------
 draw_system_data_screen:
+        jsr galaxy_select_hyperspace_nearest_cursor
         jsr draw_docked_frame
         DRAWSTR data_title_prefix, 2, 11, $01
-        DRAWSTR current_system_name, 2, 19, $01
+        DRAWSTR hyperspace_system_name, 2, 19, $01
         DRAWSTR data_economy_label,       5,  3, $01
         jsr draw_data_economy
         DRAWSTR data_government_label,    7,  3, $01
@@ -160,13 +336,10 @@ draw_system_data_screen:
         jsr draw_data_productivity
         DRAWSTR data_radius_label,       17,  3, $01
         jsr draw_data_radius
-        DRAWSTR data_desc_1,       19,  3, $01
-        DRAWSTR data_desc_2,       20,  3, $01
-        DRAWSTR data_desc_3,       21,  3, $01
-        rts
+        jmp draw_data_description
 
 draw_data_economy:
-        ldx current_economy
+        ldx hyperspace_economy
         cpx #8
         bcc +
         ldx #0
@@ -184,7 +357,7 @@ draw_data_economy:
         jmp draw_petscii_string
 
 draw_data_government:
-        ldx current_government
+        ldx hyperspace_government
         cpx #8
         bcc +
         ldx #0
@@ -202,7 +375,7 @@ draw_data_government:
         jmp draw_petscii_string
 
 draw_data_tech:
-        lda current_tech_level
+        lda hyperspace_tech_level
         clc
         adc #1                         ; Elite stores tech level as 0..14, displays 1..15.
         sta data_u16_value_lo
@@ -215,7 +388,7 @@ draw_data_tech:
         jmp data_draw_u16_decimal
 
 draw_data_population:
-        lda current_population
+        lda hyperspace_population
         ldx #0
 _ddp_tens:
         cmp #10
@@ -252,7 +425,7 @@ _ddp_have_digits:
         rts
 
 draw_data_species:
-        lda current_system_seed+4
+        lda hyperspace_system_seed+4
         bmi _dds_alien
         DRAWSTR data_species_human, 13, 3, $01
         rts
@@ -261,9 +434,9 @@ _dds_alien:
         rts
 
 draw_data_productivity:
-        lda current_productivity_lo
+        lda hyperspace_productivity_lo
         sta data_u16_value_lo
-        lda current_productivity_hi
+        lda hyperspace_productivity_hi
         sta data_u16_value_hi
         lda #15
         sta data_u16_row
@@ -275,9 +448,9 @@ draw_data_productivity:
         jmp data_draw_suffix_at_cursor
 
 draw_data_radius:
-        lda current_radius_lo
+        lda hyperspace_radius_lo
         sta data_u16_value_lo
-        lda current_radius_hi
+        lda hyperspace_radius_hi
         sta data_u16_value_hi
         lda #17
         sta data_u16_row
@@ -287,6 +460,18 @@ draw_data_radius:
         lda #<data_km_suffix
         ldx #>data_km_suffix
         jmp data_draw_suffix_at_cursor
+
+draw_data_description:
+        lda hyperspace_system_index
+        cmp #7                          ; Lave's generated description is still fixed.
+        bne _ddd_pending
+        DRAWSTR data_desc_1, 19, 3, $01
+        DRAWSTR data_desc_2, 20, 3, $01
+        DRAWSTR data_desc_3, 21, 3, $01
+        rts
+_ddd_pending:
+        DRAWSTR data_desc_pending, 19, 3, $01
+        rts
 
 data_draw_suffix_at_cursor:
         sta str_ptr
@@ -1438,16 +1623,14 @@ draw_equip_screen:
         rts
 
 local_chart_title: .text "SHORT RANGE CHART", $00
-local_lave:        .text "Lave", $00
-local_diso:        .text "Diso", $00
-local_leesti:      .text "Leesti", $00
-local_riedquat:    .text "Riedquat", $00
-local_orerve:      .text "Orerve", $00
-local_uszaa:       .text "Uszaa", $00
-local_orvere:      .text "Orvere", $00
-local_reorte:      .text "Reorte", $00
-local_zaonce:      .text "Zaonce", $00
-local_tionisla:    .text "Tionisla", $00
+local_chart_name_buf: .fill SYSTEM_NAME_BYTES, 0
+local_label_rows: .fill 25, 0
+local_chart_counter:.byte 0
+local_dx:          .byte 0
+local_dy:          .byte 0
+local_screen_x:    .byte 0
+local_screen_y:    .byte 0
+local_label_row:   .byte 0
 
 data_title_prefix:       .text "DATA ON ", $00
 data_economy_label:      .text "Economy:", $00
@@ -1465,6 +1648,7 @@ data_species_alien:      .text "(Alien Species)", $00
 data_desc_1:             .text "Lave is most  famous  for  its", $00
 data_desc_2:             .text "vast  rain  forests  and  the", $00
 data_desc_3:             .text "Lavian tree grub.", $00
+data_desc_pending:       .text "Description generation pending.", $00
 
 data_economy_lo:   .byte <data_ec_0, <data_ec_1, <data_ec_2, <data_ec_3
                    .byte <data_ec_4, <data_ec_5, <data_ec_6, <data_ec_7

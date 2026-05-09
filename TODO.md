@@ -139,19 +139,27 @@ Suggested order:
    and `TT24`-style economy/government/tech/population/productivity/radius for
    a selected system. `TT111`-style cursor-nearest lookup now backs the
    hyperspace/selected target and computes QQ8-style current-to-target
-   distance. Lave is system index `7` in galaxy 0. Still TODO: chart plotting
-   over all 256 systems, cursor movement, generated descriptions/species, and
-   hyperspace jump execution.
+   distance. Lave is system index `7` in galaxy 0. Chart cursor movement now
+   updates that selected target. Still TODO: generated descriptions/species,
+   precise local-chart zoom labels, and hyperspace jump execution.
 
 5. [~] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
    Chart screen is wired on docked key `4`: full-screen frame, title band,
    256 generated systems plotted from galaxy seed, current-system crosshair,
-   fuel-range circle, and selected-system crosshair. Key `5` now lands on a
-   first-pass Short Range Chart page. Still TODO: cursor movement, `O` recall,
-   `D` distance, generated local labels, and local-chart zoom math.
+   fuel-range circle, and selected-system crosshair. Cursor keys move the
+   upstream-shaped QQ9/QQ10 cursor on chart pages, `O` recalls it to the
+   current system, and the nearest-system target feeds status/data screens.
+   Key `D` prints the selected-system distance on chart pages. Key `5` now
+   draws a generated Short Range Chart: systems within the upstream local
+   window are plotted as filled seed-sized circles, labels use a simple
+   row-occupancy pass, and the cursor uses the original TT105 visibility rule
+   instead of being clamped to artificial screen margins. Still TODO: precise
+   label-placement polish and hyperspace jump execution.
 
-6. **System data (key 6)** -- distance, economy, government, tech level,
-   population species + count, gross productivity, average radius.
+6. [~] **System data (key 6)** -- distance, economy, government, tech level,
+   population species + count, gross productivity, average radius. Key `6`
+   now shows data for the selected hyperspace target rather than always the
+   current system; generated description text is still only correct for Lave.
 
 7. **Hyperspace jump (H)** -- consume `(distance / 10) ly` fuel, validate
    range, swap current/hyperspace systems, witch-space transition,
@@ -247,9 +255,9 @@ changes. Manual references in parentheses.
 - [x] Plot 256 stars per galaxy at `(x, y)` from system seed.
 - [x] Render player position (large cross) and reachable circle (fuel range).
 - [x] Draw selected-system cursor crosshair from TT111-style nearest lookup.
-- [ ] Cursor (small cross) movable with arrow keys / joystick.
-- [ ] `6` shows planet data card for cursor's nearest system.
-- [ ] `O` recalls cursor to player position.
+- [x] Cursor target movable with MEGA65 arrow keys.
+- [x] `6` shows planet data card for cursor's nearest system.
+- [x] `O` recalls cursor to player position.
 - [ ] `4` toggles back from data card.
 
 ### Local Chart (key 5) -- p.15
@@ -258,18 +266,18 @@ changes. Manual references in parentheses.
       layout.
 - [ ] Generate nearby systems and labels from seed data instead of static Lave
       neighbourhood labels.
-- [ ] Same cursor model + `D` distance + `6` data shortcut.
+- [~] Same cursor target model + `6` data shortcut + `D` distance. Still TODO:
+      visible local cursor/zoom math.
 
 ### System Data (key 6) -- p.14
 
 - [x] First-pass Lave data page layout.
 - [x] Economy, Government, Tech Level, Population count, Gross Productivity,
-      and Average Radius draw from generated `galaxy.asm` current-system
+      and Average Radius draw from generated `galaxy.asm` selected-system
       fields.
 - [~] Species draws from the system seed for Human/Alien; full upstream alien
       adjective/species phrase generation still needs porting.
-- [ ] Distance to selected chart cursor target once chart cursor movement and
-      key-6 chart shortcut are wired.
+- [x] Distance to selected chart cursor target shown from the chart `D` key.
 - [ ] Description string built from system seed (manual mentions the
       "Black Fat Felines" style flavour text).
 

@@ -115,18 +115,37 @@ gal_chart_draw_current:
         jmp gal_chart_draw_cross
 
 gal_chart_draw_selected:
-        lda hyperspace_system_x
+        lda chart_cursor_x
         jsr gal_chart_coord_x_to_line
         sta gal_chart_cx
         stx gal_chart_cx+1
 
-        lda hyperspace_system_y
+        lda chart_cursor_y
         jsr gal_chart_coord_y_to_screen
         sta gal_chart_cy
 
         lda #4
         sta gal_chart_cross_size
         jmp gal_chart_draw_cross
+
+draw_chart_distance:
+        jsr galaxy_select_hyperspace_nearest_cursor
+
+        DRAWSTR hyperspace_system_name, 20, 3, $01
+        DRAWSTR gal_chart_distance_label, 21, 3, $01
+
+        lda hyperspace_distance_lo
+        sta market_tenths_lo
+        lda hyperspace_distance_hi
+        sta market_tenths_hi
+        lda #21
+        sta market_price_row
+        lda #13
+        sta market_price_col
+        jsr market_draw_tenths
+
+        DRAWSTR status_light_years_suffix, 21, 19, $01
+        rts
 
 gal_chart_draw_fuel_circle:
         lda gal_chart_cx
@@ -212,6 +231,7 @@ gal_chart_coord_y_to_screen:
         rts
 
 gal_chart_title:       .text "GALACTIC CHART   1", $00
+gal_chart_distance_label:.text "Distance:", $00
 
 gal_chart_counter:     .byte 0
 gal_chart_cx:          .word 0
