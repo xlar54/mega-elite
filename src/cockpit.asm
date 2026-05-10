@@ -1684,6 +1684,8 @@ scan_dash_idx:  .byte 0
 COMPASS_CX = 229
 COMPASS_CY = 151
 COMPASS_R  = 10
+COMPASS_HATCH_COL = $06                 ; blue compass graticule
+STATION_SAFE_S_COL = $0e                ; purple/lavender station-safe-zone S
 
 draw_compass:
         ; --- Erase last frame's dot (2x2 black) ---
@@ -1720,6 +1722,11 @@ draw_compass:
         sta line_x1+1
         jsr draw_line
 
+        lda dco_prev_station_s
+        beq _dco_skip_station_s_erase
+        jsr draw_compass_clear_station_s
+_dco_skip_station_s_erase:
+
         ; --- Yellow ring (always redrawn so the moving dot can't erode it) ---
         lda #<COMPASS_CX
         sta elip_cx
@@ -1734,6 +1741,7 @@ draw_compass:
         sta elip_col
         clc
         jsr draw_ellipse
+        jsr draw_compass_hatch
 
         ; --- Dot offset from the planet/station compass target ---
         ; First clamp each axis into a small signed-screen offset, then clamp
@@ -1857,6 +1865,132 @@ _dco_done:
         sta dco_prev_dot_x
         lda dco_dot_y
         sta dco_prev_dot_y
+        jsr draw_compass_station_s
+        lda compass_target_is_station
+        sta dco_prev_station_s
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_compass_hatch - C64-style blue compass graticule.
+;---------------------------------------------------------------------------------------
+draw_compass_hatch:
+        lda #COMPASS_HATCH_COL
+        sta line_col
+
+        ; central vertical
+        lda #COMPASS_CX
+        sta line_x0
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #144
+        sta line_y0
+        lda #158
+        sta line_y1
+        jsr draw_line
+
+        ; horizontal hatch bars
+        lda #224
+        sta line_x0
+        lda #234
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #146
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        lda #150
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        lda #154
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        lda #158
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; draw_compass_station_s - station-safe-zone cue below the compass.
+;
+; Upstream COMPAS switches from planet to station once SSPR is active. The
+; target dot already switches colour/position via compass_target_*. C64 Elite
+; also shows a purple S below the compass when the station safe-zone flag is
+; active, so draw a chunky line-glyph in the same dashboard corner.
+;---------------------------------------------------------------------------------------
+draw_compass_station_s:
+        lda compass_target_is_station
+        beq dcss_done
+        lda #STATION_SAFE_S_COL
+        bra dcss_draw
+
+draw_compass_clear_station_s:
+        lda #$00
+dcss_draw:
+        sta line_col
+
+        ; top bar, 1px high. Keep the original lower-left anchor but make
+        ; the marker roughly half the previous width/height.
+        lda #230
+        sta line_x0
+        lda #237
+        sta line_x1
+        lda #0
+        sta line_x0+1
+        sta line_x1+1
+        lda #184
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+
+        ; upper-left vertical
+        lda #230
+        sta line_x0
+        sta line_x1
+        lda #185
+        sta line_y0
+        lda #187
+        sta line_y1
+        jsr draw_line
+
+        ; middle bar
+        lda #230
+        sta line_x0
+        lda #237
+        sta line_x1
+        lda #187
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+
+        ; lower-right vertical
+        lda #237
+        sta line_x0
+        sta line_x1
+        lda #188
+        sta line_y0
+        lda #190
+        sta line_y1
+        jsr draw_line
+
+        ; bottom bar
+        lda #230
+        sta line_x0
+        lda #237
+        sta line_x1
+        lda #191
+        sta line_y0
+        sta line_y1
+        jsr draw_line
+dcss_done:
         rts
 
 dco_dx:        .byte 0
@@ -1867,6 +2001,7 @@ dco_dot_y:     .byte 0
 ; over the spot where the new dot is about to land.
 dco_prev_dot_x: .byte COMPASS_CX
 dco_prev_dot_y: .byte COMPASS_CY
+dco_prev_station_s: .byte 0
 dco_sq_plus1:
         .byte 1, 4, 9, 16, 25, 36, 49, 64, 81
 

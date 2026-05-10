@@ -85,7 +85,13 @@ Last updated: 2026-05-09
       position/orientation data now live in reserved K% slots 2 and 3. FRIN
       carries negative type markers for those slots, and the current ship-only
       walkers skip them while their specialised update/render routines remain
-      in `celestial.asm` until full planet/station dispatch is ported.
+      in `celestial.asm` until full planet/station dispatch is ported. After
+      hyperspace the station is no longer spawned immediately; the planet lane
+      now triggers an SSPR/NWSPS-shaped safe-zone spawn, the compass switches
+      from planet to station while that safe zone is active, and systems with
+      tech level 10+ select a Dodo station instead of a Coriolis. The station
+      is removed again at the upstream `FAROF` limit (any high-byte axis >
+      224), which clears the scanner contact and purple station-safe `S`.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -190,17 +196,20 @@ Suggested order:
    viewport, consumes fuel, commits the selected hyperspace system as the
    current system, invalidates the station market cache, recalls the chart
    cursor to the new current system, and rebuilds the flight bubble without
-   replaying the launch tunnel. Hyperspace arrival now seeds a first-pass
-   Coriolis near the new planet so every system has a station. Still TODO:
-   exact upstream break-pattern tunnel, misjump chance, exact `SOLAR` /
-   `NWSPS` safe-zone station spawn, and `CTRL-H` galactic hyperdrive.
+   replaying the launch tunnel. Hyperspace arrival now starts stationless,
+   then the planet approach triggers an SSPR/NWSPS-shaped station spawn;
+   tech level 10+ systems use a Dodo station, lower-tech systems use Coriolis.
+   Still TODO: exact upstream break-pattern tunnel, misjump chance, exact
+   planet-centre-plus-2*nosev station placement, and `CTRL-H` galactic
+   hyperdrive.
 
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
    (police), pirates around feudal/anarchy, occasional Thargoid. Use NEWB
-   flags (trader/pirate/docking/innocent/police) for behaviour. Migrate the
-   first-pass station object into a real FRIN/K% station slot when docking and
-   scanner-safe-zone logic are ported.
+   flags (trader/pirate/docking/innocent/police) for behaviour. Station and
+   planet already occupy reserved FRIN/K% celestial slots, but the generic
+   FRIN dispatcher still skips negative type IDs; full mixed-object dispatch
+   remains pending.
 
 9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
    upstream ISDK shape: active station, in-front/close/centred approach, and

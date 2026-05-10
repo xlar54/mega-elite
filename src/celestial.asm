@@ -40,6 +40,14 @@ PLANET_STAR_OCCLUSION_ENABLED = 1
 STATION_INIT_Z      = 256
 STATION_HYPER_Z_OFFSET_HI = 32
 STATION_HYPER_X_OFFSET_HI = 16
+; Original Elite does not place the post-hyperspace station immediately.
+; The main loop sets SSPR and calls NWSPS once the planet is close enough to
+; count as the station safe zone. These high-byte thresholds are the current
+; 16-bit-world analogue of upstream's "all hi bytes < 192" test, tuned so the
+; station appears after flying toward the planet instead of right on arrival.
+STATION_SAFE_ZONE_Z_HI  = 96
+STATION_SAFE_ZONE_XY_HI = 112
+STATION_FAROF_HI        = 224           ; upstream FAROF removes ships beyond this
 STATION_COLOR       = $0d
 STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
@@ -267,6 +275,7 @@ _pu_skip_tidy:
         sta mveit_beta_sgn
 
         jsr planet_update_instruments
+        jsr station_maybe_spawn
         jmp station_update
 
 
@@ -277,6 +286,8 @@ _pu_skip_tidy:
 station_init:
         lda #1
         sta station_active
+        sta station_safe_zone
+        jsr station_select_blueprint
         jsr clear_station_slot
 
         lda #0
@@ -305,16 +316,17 @@ station_init:
 
 
 ;---------------------------------------------------------------------------------------
-; station_init_hyperspace - seed the system's Coriolis after hyperspace arrival.
+; station_init_hyperspace - seed the system station after entering safe zone.
 ;
 ; Launch uses the special TT110/NWSPS placement behind the player. A normal
-; system bubble needs its main station in front, near the planet. This is still
-; a first-pass stand-in for upstream's later safe-zone/station spawn, but it
-; keeps every populated system from being stationless after a jump.
+; system bubble gets its main station only after the planet is close enough to
+; trigger the upstream SSPR/NWSPS safe-zone path.
 ;---------------------------------------------------------------------------------------
 station_init_hyperspace:
         lda #1
         sta station_active
+        sta station_safe_zone
+        jsr station_select_blueprint
         jsr clear_station_slot
 
         lda #0
@@ -363,6 +375,68 @@ _sih_store_z:
         sta cur_orient_ptr+1
         lda #0
         jsr set_orientation_from_yaw
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_select_blueprint - choose Coriolis vs Dodo by system tech level.
+;
+; Upstream NWSPS uses a Coriolis station below tech level 10 and a Dodo station
+; at tech level 10+. Diso/Lave remain Coriolis; higher-tech systems get Dodo.
+;---------------------------------------------------------------------------------------
+station_select_blueprint:
+        lda current_tech_level
+        cmp #10
+        bcc _ssb_coriolis
+        lda #<dodo_blueprint
+        sta station_blueprint_lo
+        lda #>dodo_blueprint
+        sta station_blueprint_hi
+        rts
+_ssb_coriolis:
+        lda #<station_blueprint
+        sta station_blueprint_lo
+        lda #>station_blueprint
+        sta station_blueprint_hi
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_maybe_spawn - upstream-shaped station safe-zone trigger.
+;
+; Elite checks periodically whether the planet is close enough, then spawns
+; the station and sets SSPR. Keep that flow: after hyperspace there is no
+; station contact until the player approaches the planet lane.
+;---------------------------------------------------------------------------------------
+station_maybe_spawn:
+        lda station_active
+        bne _sms_done
+        lda planet_active
+        beq _sms_done
+        lda mcnt
+        and #31
+        bne _sms_done
+
+        ; Only create the station while the planet is in front of us.
+        lda planet_z_sgn
+        bmi _sms_done
+
+        lda planet_z_hi
+        cmp #STATION_SAFE_ZONE_Z_HI
+        bcs _sms_done
+        lda planet_x_hi
+        cmp #STATION_SAFE_ZONE_XY_HI
+        bcs _sms_done
+        lda planet_y_hi
+        cmp #STATION_SAFE_ZONE_XY_HI
+        bcs _sms_done
+
+        jsr station_init_hyperspace
+        lda #SHIP_TYPE_STATION
+        sta FRIN+3
+        lda #0
+        sta FRIN+4
+_sms_done:
         rts
 
 
@@ -442,6 +516,10 @@ _su_skip_tidy:
         sta station_z_hi
         lda ca_out_sgn
         sta station_z_sgn
+        jsr station_remove_if_far
+        bcc _su_still_near
+        rts
+_su_still_near:
 
         ; Match MVEIT Step 4 for normal ships: the universe rotates around
         ; the player, so the station's orientation basis must rotate with its
@@ -455,7 +533,7 @@ _su_skip_tidy:
         inc station_spin_tick
         lda station_spin_tick
         cmp #STATION_ROLL_TICK_DIV
-        bcc _su_done
+        bcc _su_after_spin
         lda #0
         sta station_spin_tick
 
@@ -469,8 +547,75 @@ _su_skip_tidy:
         lda #0
         sta mveit_beta_mag
         sta mveit_beta_sgn
-        jmp mveit_rotate_self_block
-_su_done:
+        jsr mveit_rotate_self_block
+_su_after_spin:
+        jsr station_update_instruments
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_update_instruments - let SSPR-style station state own the compass.
+;
+; COMPAS points at the planet until SSPR is active, then switches to the
+; station. planet_update_instruments always refreshes the planet target first;
+; this routine runs afterwards and overwrites it while the station is live.
+;---------------------------------------------------------------------------------------
+station_update_instruments:
+        lda station_safe_zone
+        beq _sui_done
+        lda station_active
+        beq _sui_done
+
+        lda station_x_hi
+        sta compass_target_x_hi
+        lda station_x_sgn
+        sta compass_target_x_sgn
+        lda station_y_hi
+        sta compass_target_y_hi
+        lda station_y_sgn
+        sta compass_target_y_sgn
+        lda station_z_hi
+        sta compass_target_z_hi
+        lda station_z_sgn
+        sta compass_target_z_sgn
+        lda #1
+        sta compass_target_is_station
+_sui_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_remove_if_far - clear SSPR/station when it leaves the local bubble.
+;
+; Upstream calls FAROF for normal ships and removes them when any high byte is
+; greater than 224. Removing an SST routes through KS4, which clears SSPR and
+; toggles the dashboard S off. We do the same state cleanup here for the
+; specialised celestial station slot.
+;
+; Returns: C=1 if removed, C=0 if still near enough.
+;---------------------------------------------------------------------------------------
+station_remove_if_far:
+        lda station_x_hi
+        cmp #STATION_FAROF_HI+1
+        bcs _srf_remove
+        lda station_y_hi
+        cmp #STATION_FAROF_HI+1
+        bcs _srf_remove
+        lda station_z_hi
+        cmp #STATION_FAROF_HI+1
+        bcs _srf_remove
+        clc
+        rts
+
+_srf_remove:
+        lda #0
+        sta station_active
+        sta station_safe_zone
+        sta station_scan_visible
+        sta compass_target_is_station
+        sta FRIN+3
+        sta FRIN+4
+        sec
         rts
 
 
@@ -491,6 +636,7 @@ planet_update_instruments:
         lda planet_active
         bne _pui_active
         lda #0
+        sta compass_target_is_station
         sta compass_target_x_hi
         sta compass_target_x_sgn
         sta compass_target_y_hi
@@ -502,6 +648,8 @@ planet_update_instruments:
         rts
 
 _pui_active:
+        lda #0
+        sta compass_target_is_station
         lda planet_x_hi
         sta compass_target_x_hi
         lda planet_x_sgn
@@ -1653,9 +1801,9 @@ _rst_active:
         beq _rst_draw
         rts
 _rst_draw:
-        lda #<station_blueprint
+        lda station_blueprint_lo
         sta cur_blueprint_ptr
-        lda #>station_blueprint
+        lda station_blueprint_hi
         sta cur_blueprint_ptr+1
         lda #STATION_COLOR
         sta cb_color
@@ -1898,7 +2046,10 @@ planet_saved_beta_mag:  .byte 0
 planet_saved_beta_sgn:  .byte 0
 
 station_active:      .byte 0
+station_safe_zone:   .byte 0
 station_spin_tick:   .byte 0
+station_blueprint_lo:.byte <station_blueprint
+station_blueprint_hi:.byte >station_blueprint
 station_x_lo         = STATION_SLOT + INWK_X_LO
 station_x_hi         = STATION_SLOT + INWK_X_HI
 station_x_sgn        = STATION_SLOT + INWK_X_SGN
@@ -1922,3 +2073,4 @@ compass_target_y_hi:  .byte 0
 compass_target_y_sgn: .byte 0
 compass_target_z_hi:  .byte 0
 compass_target_z_sgn: .byte 0
+compass_target_is_station: .byte 0

@@ -1865,6 +1865,15 @@ station_blueprint:
 
 
 ;---------------------------------------------------------------------------------------
+; Dodecahedron station blueprint (352 bytes from SHIPS.bin offset 7725).
+;   24 vertices, 34 edges, 12 faces
+; Type #DOD in upstream Elite. NWSPS uses Dodo stations for tech level 10+.
+;---------------------------------------------------------------------------------------
+dodo_blueprint:
+        .binary "../target/SHIPS.bin", 7725, 352
+
+
+;---------------------------------------------------------------------------------------
 ; render_one_ship - draw a single ship from its slot index, with per-frame
 ; setup (target world position, blueprint pointer, camera-frame cache for
 ; the radar) all derived from the ship_* LUTs. Mirrors the per-ship

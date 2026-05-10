@@ -1746,12 +1746,17 @@ hyperspace_arrive:
         jsr spawn_ship
 
         jsr planet_init_hyperspace
-        jsr station_init_hyperspace
+        ; Match upstream's SSPR flow after hyperspace: there is no station
+        ; until the player reaches the planet safe zone, where celestial.asm
+        ; will call the NWSPS-shaped station spawn.
+        lda #0
+        sta station_active
+        sta station_safe_zone
+        sta station_scan_visible
         lda #SHIP_TYPE_PLANET
         sta FRIN+2
-        lda #SHIP_TYPE_STATION
-        sta FRIN+3
         lda #0
+        sta FRIN+3
         sta FRIN+4
 
         lda #<COBRA_B_INIT_Z
@@ -2251,6 +2256,8 @@ player_dock_sequence:
         sta cb_fire_flash
         sta planet_active
         sta station_active
+        sta station_safe_zone
+        sta compass_target_is_station
 
         ; Clear the active FRIN list; launch will rebuild the bubble.
         sta FRIN
@@ -2368,6 +2375,8 @@ death_setup_scene:
         sta cb_fire_flash
         sta planet_active
         sta station_active
+        sta station_safe_zone
+        sta compass_target_is_station
         sta planet_occludes_stars
         sta mcnt
 
