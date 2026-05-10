@@ -909,7 +909,7 @@ handle_chart_joystick:
         jsr galaxy_select_hyperspace_nearest_cursor
         lda #VIEW_DATA
         sta qq11
-        jmp show_system_data_screen
+        jmp draw_system_data_screen
 
 _hcj_fire_released:
         lda #0
@@ -978,7 +978,7 @@ _hcj_maybe_redraw:
         jsr draw_galactic_chart
         bra _hcj_done
 _hcj_redraw_local:
-        jsr show_local_chart
+        jsr draw_local_chart
 _hcj_done:
         rts
 
@@ -1124,7 +1124,7 @@ _dbk_f1_launch:
 _dbk_status:
         lda #VIEW_STATUS
         sta qq11
-        jmp show_status_screen          ; tail call
+        jmp draw_status_screen          ; tail call
 
 _dbk_gal_chart:
         lda #VIEW_GAL_CHART
@@ -1134,43 +1134,43 @@ _dbk_gal_chart:
 _dbk_local_chart:
         lda #VIEW_LOCAL_CHART
         sta qq11
-        jmp show_local_chart
+        jmp draw_local_chart
 
 _dbk_data:
         lda #VIEW_DATA
         sta qq11
-        jmp show_system_data_screen
+        jmp draw_system_data_screen
 
 _dbk_market:
         lda #VIEW_MARKET
         sta qq11
-        jmp show_market_screen
+        jmp draw_market_screen
 
 _dbk_inventory:
         lda #VIEW_STATUS
         sta qq11
-        jmp show_inventory_screen
+        jmp draw_inventory_screen
 
 _dbk_buy:
         bit qq12
         bpl _dbk_done
         lda #VIEW_BUY
         sta qq11
-        jmp show_buy_screen
+        jmp draw_buy_screen
 
 _dbk_sell:
         bit qq12
         bpl _dbk_done
         lda #VIEW_SELL
         sta qq11
-        jmp show_sell_screen
+        jmp draw_sell_screen
 
 _dbk_equip:
         bit qq12
         bpl _dbk_done
         lda #VIEW_EQUIP
         sta qq11
-        jmp show_equip_screen
+        jmp draw_equip_screen
 
 _dbk_chart_up:
         jsr _dbk_require_chart
@@ -1228,7 +1228,7 @@ _dbk_redraw_chart:
         beq _drc_local
         jmp draw_galactic_chart
 _drc_local:
-        jmp show_local_chart
+        jmp draw_local_chart
 
 _dbk_view_right:
         bit qq12
@@ -1287,7 +1287,7 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
 
-        jmp show_status_screen
+        jmp draw_status_screen
 
 
 view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text

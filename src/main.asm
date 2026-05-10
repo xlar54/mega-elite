@@ -300,7 +300,6 @@ act_table:
         .include "galaxy.asm"
         .include "cockpit.asm"
         .include "galactic_chart.asm"
-        .include "docked_screen_stubs.asm"
         .include "status_screen.asm"
         .include "docked_screens.asm"
         .include "flight_loop.asm"
