@@ -916,9 +916,10 @@ _pci_hit:
 ;   * close, failed, speed >= 5             -> C=1, A=STATION_DOCK_RESULT_CRASH
 ;   * close, failed, speed < 5              -> C=0, A=0 and speed is knocked to 1
 ;
-; The planet cone is currently an integer high-byte approximation of SPS1:
-; planet z must be positive and at least about 2.5x the larger lateral axis,
-; matching the original "normalised z >= 89" safe-cone intent.
+; The planet cone follows the original SPS1/TAS2/NORM shape: scale the current
+; planet vector into an 8-bit signed vector, normalise it on the $60 = 1.0
+; scale, then accept if z >= 89. The C64 build deliberately omits the sign
+; check, so a negative z byte also passes because bit 7 makes it >= 89.
 ;---------------------------------------------------------------------------------------
 station_check_dock:
         lda station_active
@@ -995,31 +996,150 @@ _scd_no:
 station_check_planet_cone:
         lda planet_active
         beq _scpc_no
-        lda planet_z_sgn
-        bmi _scpc_no
+
+        ; Copy the current 16-bit sign-magnitude planet vector. This port's
+        ; coordinates only have 16 magnitude bits, while upstream SPS3 builds a
+        ; 16-bit vector from the top two bytes of the original 24-bit position.
+        ; From here onward the TAS2/NORM scaling shape is the same.
+        lda planet_x_lo
+        sta scd_x_lo
+        lda planet_x_hi
+        sta scd_x_hi
+        lda planet_x_sgn
+        sta scd_x_sgn
+
+        lda planet_y_lo
+        sta scd_y_lo
+        lda planet_y_hi
+        sta scd_y_hi
+        lda planet_y_sgn
+        sta scd_y_sgn
+
+        lda planet_z_lo
+        sta scd_z_lo
         lda planet_z_hi
+        sta scd_z_hi
+        lda planet_z_sgn
+        sta scd_z_sgn
+
+        lda scd_x_lo
+        ora scd_x_hi
+        ora scd_y_lo
+        ora scd_y_hi
+        ora scd_z_lo
+        ora scd_z_hi
         beq _scpc_no
 
-        lda planet_x_hi
-        cmp planet_y_hi
-        bcs _scpc_have_lateral
-        lda planet_y_hi
-_scpc_have_lateral:
-        sta scd_lateral_hi
-        beq _scpc_yes
+        ; TAS2: shift the 16-bit vector left until at least one high byte has
+        ; bit 7 set, then use high>>1 as the 8-bit vector magnitude.
+_scpc_tas2_loop:
+        lda scd_x_hi
+        ora scd_y_hi
+        ora scd_z_hi
+        bmi _scpc_scaled
 
-        ; safe if max(|x|,|y|) * 2.5 <= z
-        asl
-        bcs _scpc_no
-        sta scd_scaled_lateral
-        lda scd_lateral_hi
+        asl scd_x_lo
+        rol scd_x_hi
+        asl scd_y_lo
+        rol scd_y_hi
+        asl scd_z_lo
+        rol scd_z_hi
+        bra _scpc_tas2_loop
+
+_scpc_scaled:
+        lda scd_x_hi
         lsr
+        sta scd_x_comp
+        lda scd_y_hi
+        lsr
+        sta scd_y_comp
+        lda scd_z_hi
+        lsr
+        sta scd_z_comp
+
+        ; NORM: length = sqrt(x^2 + y^2 + z^2), using the same 8-bit square
+        ; and LL5 path as upstream. Signs are irrelevant for the length.
+        lda scd_x_comp
+        jsr elite_squa
+        sta em_R
+        lda em_P
+        sta em_Q
+
+        lda scd_y_comp
+        jsr elite_squa
+        sta scd_t
         clc
-        adc scd_scaled_lateral
-        bcs _scpc_no
-        cmp planet_z_hi
-        beq _scpc_yes
-        bcs _scpc_no
+        lda em_P
+        adc em_Q
+        sta em_Q
+        lda scd_t
+        adc em_R
+        sta em_R
+
+        lda scd_z_comp
+        jsr elite_squa
+        sta scd_t
+        clc
+        lda em_P
+        adc em_Q
+        sta em_Q
+        lda scd_t
+        adc em_R
+        sta em_R
+
+        jsr elite_ll5
+        lda em_Q
+        beq _scpc_no
+        sta scd_divisor
+
+        ; TIS2 for the z component: z_norm = z * 96 / |v|. If the original
+        ; z sign is negative, the C64's omitted sign check makes the later
+        ; CMP #89 pass automatically, so mirror that behaviour directly.
+        lda scd_z_sgn
+        bmi _scpc_yes
+
+        lda scd_z_comp
+        sta MULTINA
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        lda #96
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+
+        lda MULTOUT
+        sta scd_num_lo
+        lda MULTOUT+1
+        sta scd_num_hi
+
+        lda scd_num_lo
+        sta MULTINA
+        lda scd_num_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda scd_divisor
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+_scpc_div_wait:
+        bit DIVBUSY
+        bmi _scpc_div_wait
+
+        lda DIVOUT+5
+        ora DIVOUT+6
+        ora DIVOUT+7
+        bne _scpc_yes
+        lda DIVOUT+4
+        cmp #89
+        bcc _scpc_no
 _scpc_yes:
         sec
         rts
@@ -2317,8 +2437,22 @@ spn_delta_sgn:      .byte 0
 spn_out_lo:         .byte 0
 spn_out_hi:         .byte 0
 spn_out_sgn:        .byte 0
-scd_lateral_hi:     .byte 0
-scd_scaled_lateral: .byte 0
+scd_x_lo:           .byte 0
+scd_x_hi:           .byte 0
+scd_x_sgn:          .byte 0
+scd_y_lo:           .byte 0
+scd_y_hi:           .byte 0
+scd_y_sgn:          .byte 0
+scd_z_lo:           .byte 0
+scd_z_hi:           .byte 0
+scd_z_sgn:          .byte 0
+scd_x_comp:         .byte 0
+scd_y_comp:         .byte 0
+scd_z_comp:         .byte 0
+scd_t:              .byte 0
+scd_divisor:        .byte 0
+scd_num_lo:         .byte 0
+scd_num_hi:         .byte 0
 
 ; Current compass target. Planet owns this normally; the station overwrites it
 ; while SSPR/safe-zone state is active.
