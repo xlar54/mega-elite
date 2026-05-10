@@ -139,20 +139,20 @@ COBRA_DEBUG_DETAIL_COLOR = $01
 ;---------------------------------------------------------------------------------------
 ; Roll rate (alpha) and pitch rate (beta) follow Elite's ALPHA/BETA model:
 ; each frame the rate value is applied directly as a small-angle rotation to
-; every ship's position and orientation vectors (mveit_advance). Tapping
-; <,>/S,X nudges the rate by INC; the rate persists until the player taps
-; the opposite direction. cb_pitch_rate is 16-bit so we can ramp through a
-; wider range than ALPHA's 8-bit ALP1/ALP2.
-RATE_MAX        = 8                     ; max alpha (per-frame roll, signed)
-RATE_MIN        = $F8                   ; -8 in 2's complement
-ROLL_TICK_DIV   = 2                     ; frames per roll acceleration/deceleration step
+; every ship's position and orientation vectors (mveit_advance). Upstream
+; converts JSTX/JSTY to effective caps of ALP1 ~= 31 and BET1 ~= 8; keep the
+; live caps aligned with that so docking rotation rates stay in the same band.
+RATE_MAX        = 31                    ; max alpha (per-frame roll, signed)
+RATE_MIN        = $E1                   ; -31 in 2's complement
+ROLL_TICK_DIV   = 1                     ; frames per roll acceleration/deceleration step
+ROLL_RATE_STEP  = 4                     ; held-roll ramp; approximates Elite's JSTX += 14 curve
 
 ; Throttle model: A increments player_speed (capped at MAX_SPEED), Z decrements
 ; (capped at MIN_SPEED). Each frame, target positions move opposite the current
 ; camera-forward vector, so after pitching/rolling the flight path follows the
 ; ship's nose instead of staying pinned to old world-Z.
 SPEED_MAX       = 40                    ; matches Elite DELTA's 1..40 range
-SPEED_MIN       = 0                     ; (Elite has 1, we allow 0 for full stop)
+SPEED_MIN       = 1
 ; Z_MIN must keep the cobra fully on-screen. Worst case rotated extent is
 ; sqrt(128^2 + 90^2) ~= 156 in xz and 94 in y. With Z_MIN=250 -> world_z
 ; >= 94 -> max delta_x = 156*255/94 = 423; in practice the cobra stays
@@ -188,25 +188,25 @@ COBRA_VP_RIGHT_LO = 64
 ; the rate up so tap-vs-hold has a real ramp instead of binary on/off.
 ;
 ; PITCH_RATE_MAX picks the top angular velocity at full ramp:
-;   max_pitch_units_per_frame = MAX/256 ~= 12 at MAX=3280
-;   per_frame_angle = beta/256 of a radian ~= 2.7deg max
+;   max_pitch_units_per_frame = MAX/256 = 8 at MAX=2048
+;   per_frame_angle = beta/256 of a radian ~= 1.8deg max
 ; INC is the per-tap acceleration/deceleration step, including the first tap
 ; from rest. That keeps startup easing symmetrical with the nice gradual
 ; slowdown from opposite-direction input.
-PITCH_RATE_MAX       = 3280
-PITCH_RATE_MIN       = -3280
-PITCH_RATE_INC       = 128
+PITCH_RATE_MAX       = 2048
+PITCH_RATE_MIN       = -2048
+PITCH_RATE_INC       = 256
 PITCH_TICK_DIV       = 1
 ; Deadzone: when |cb_pitch_rate| < this, snap to 0. Without it, decelerating
 ; with the opposite key can leave a tiny residual rate that keeps the world
 ; slowly drifting after the player has stopped tapping. Keep this equal to
 ; INC so the first pitch step survives the snap-to-zero test.
-PITCH_RATE_DEADZONE  = 128
+PITCH_RATE_DEADZONE  = 256
 
 
 ; Throttle tick divider: A/Z keys nudge speed once every SPEED_TICK_DIV frames
 ; while held. With 50fps and DIV=4, that's 12.5 speed changes/sec, so going
-; from 0 to SPEED_MAX=40 takes about 3.2 sec while holding A.
+; from SPEED_MIN=1 to SPEED_MAX=40 takes just over 3 sec while holding A.
 SPEED_TICK_DIV  = 4
 
 ;---------------------------------------------------------------------------------------
@@ -363,7 +363,9 @@ _ac_check_z:
         and #$10                        ; bit 4 = Z col
         bne _ac_after_throttle
         lda player_speed
+        cmp #SPEED_MIN
         beq _ac_after_throttle
+        bcc _ac_after_throttle
         sec
         sbc #1
         sta player_speed
@@ -418,19 +420,41 @@ _ac_roll_dispatch:
 
 _ac_roll_left:
         lda cb_roll_rate
-        cmp #RATE_MIN
-        beq _ac_after_roll_input
+        bmi _ac_roll_left_neg
         sec
-        sbc #1
+        sbc #ROLL_RATE_STEP
+        bra _ac_roll_left_store
+_ac_roll_left_neg:
+        cmp #(RATE_MIN + ROLL_RATE_STEP)
+        bcs _ac_roll_left_sub
+        lda #RATE_MIN
+        bra _ac_roll_left_store
+_ac_roll_left_sub:
+        sec
+        sbc #ROLL_RATE_STEP
+_ac_roll_left_store:
         sta cb_roll_rate
         bra _ac_after_roll_input
 
 _ac_roll_right:
         lda cb_roll_rate
-        cmp #RATE_MAX
-        beq _ac_after_roll_input
+        bmi _ac_roll_right_neg
+        cmp #(RATE_MAX - ROLL_RATE_STEP + 1)
+        bcc _ac_roll_right_add
+        lda #RATE_MAX
+        bra _ac_roll_right_store
+_ac_roll_right_neg:
         clc
-        adc #1
+        adc #ROLL_RATE_STEP
+        bmi _ac_roll_right_store
+        cmp #(RATE_MAX + 1)
+        bcc _ac_roll_right_store
+        lda #RATE_MAX
+        bra _ac_roll_right_store
+_ac_roll_right_add:
+        clc
+        adc #ROLL_RATE_STEP
+_ac_roll_right_store:
         sta cb_roll_rate
         bra _ac_after_roll_input
 

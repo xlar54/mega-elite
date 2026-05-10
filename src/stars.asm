@@ -35,7 +35,7 @@ STAR_Z_RESPAWN  = 144                   ; respawn z_hi at least this deep
 STAR_SPEED_SCALE = 64
 ; ASR shift count for cb_pitch_rate -> per-frame star parallax shift. Higher
 ; means stars shift less per pitch unit. With 16-bit cb_pitch_rate at MAX
-; 6560, ldy #8 gives ~25 px/frame at top pitch.
+; 2048, ldy #8 gives 8 px/frame at top pitch.
 STAR_PITCH_SHIFT = 8
 
 
@@ -659,10 +659,8 @@ _us_do_linear_pitch:
         ; ============== Step 8: y_hi -= beta (linear pitch shift) ==============
         ; beta is cb_pitch_rate scaled to per-frame pixel units. cb_pitch_rate
         ; is now 16-bit signed (low byte cb_pitch_rate, high byte
-        ; cb_pitch_rate_hi) capping at +-1024; we shift the 16-bit value right
-        ; 5 times (signed) to get a per-frame pixel shift in the +-32 range,
-        ; matching the cobra's on-screen translation rate. Without scaling the
-        ; stars would zip across at 40x the cobra's apparent speed.
+        ; cb_pitch_rate_hi). Shift by STAR_PITCH_SHIFT so the starfield's
+        ; visible pitch drift stays in the same band as the MVEIT beta value.
         ldx st_idx
         lda cb_pitch_rate_hi
         sta us_pitch_scaled+1

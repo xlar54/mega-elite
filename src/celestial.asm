@@ -661,6 +661,7 @@ _su_skip_tidy:
         bcc _su_still_near
         rts
 _su_still_near:
+        jsr station_update_safe_zone
 
         ; Match MVEIT Step 4 for normal ships: the universe rotates around
         ; the player, so the station's orientation basis must rotate with its
@@ -691,6 +692,36 @@ _su_still_near:
         jsr mveit_rotate_self_block
 _su_after_spin:
         jsr station_update_instruments
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_update_safe_zone - keep the dashboard S tied to current distance.
+;
+; Spawning the station and being inside the station safe zone are related but
+; not identical. The station can remain visible after the player has left the
+; safe-zone cube, so recompute the SSPR-style flag from the same hi-byte cube
+; test used to create the station instead of leaving it latched until FAROF.
+;---------------------------------------------------------------------------------------
+station_update_safe_zone:
+        lda station_x_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _susz_clear
+        lda station_y_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _susz_clear
+        lda station_z_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _susz_clear
+
+        lda #1
+        sta station_safe_zone
+        rts
+
+_susz_clear:
+        lda #0
+        sta station_safe_zone
+        sta compass_target_is_station
         rts
 
 

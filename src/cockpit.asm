@@ -645,7 +645,8 @@ _rab_width_ok:
 ; draw_rl_bar_base - static roll-rate gauge rails.
 ; redraw_rl_bar    - live roll-rate marker only.
 ;
-; cb_roll_rate is signed -8..+8. Map that range to the 50px right-panel gauge:
+; cb_roll_rate is signed -31..+31, matching Elite's effective ALP1 range.
+; Compress that range back to the 17 marker slots across the 50px gauge:
 ; left roll puts the 2px marker at the left edge, no roll centres it, right
 ; roll puts it at the right edge.
 ;---------------------------------------------------------------------------------------
@@ -736,11 +737,36 @@ redraw_rl_bar:
         sta line_y1
         jsr draw_line
 
-        ; Draw current marker.
+        ; Draw current marker. Convert signed -31..+31 to the shared
+        ; marker index 0..16, rounded in groups of four alpha units.
         lda cb_roll_rate
+        beq _rrb_center
+        bmi _rrb_negative
         clc
-        adc #8                          ; -8..+8 -> table index 0..16
+        adc #2
+        lsr
+        lsr
+        clc
+        adc #8
         tax
+        bra _rrb_have_index
+_rrb_negative:
+        eor #$FF
+        clc
+        adc #1
+        clc
+        adc #2
+        lsr
+        lsr
+        sta cb_tmp
+        lda #8
+        sec
+        sbc cb_tmp
+        tax
+        bra _rrb_have_index
+_rrb_center:
+        ldx #8
+_rrb_have_index:
         lda rl_marker_x_lo_tbl,x
         sta rl_marker_x_lo
         sta rl_prev_marker_x_lo
