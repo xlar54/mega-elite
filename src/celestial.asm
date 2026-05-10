@@ -49,10 +49,14 @@ STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
 STATION_ROLL_SIGN   = $80
 STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll untouched
-STATION_DOCK_X_MAX  = 72
-STATION_DOCK_Y_MAX  = 72
-STATION_DOCK_Z_MAX  = 96
+STATION_DOCK_X_MAX  = 127              ; original close cube: all lo bytes < 128
+STATION_DOCK_Y_MAX  = 127
+STATION_DOCK_Z_MAX  = 127
+STATION_DOCK_NOSE_MIN = 86             ; original nosev_z >= 214 => |z| >= 86
 STATION_DOCK_ROOF_MIN = 80             ; original uses |roofv_x_hi| >= 80
+STATION_DOCK_CRASH_SPEED = 5           ; original MA62: DELTA >= 5 -> DEATH
+STATION_DOCK_RESULT_DOCK  = 1
+STATION_DOCK_RESULT_CRASH = 2
 
 ; Reserve real K% slots for celestial bodies. FRIN carries negative type
 ; markers for these slots, while current ship-only walkers skip them and the
@@ -899,61 +903,127 @@ _pci_hit:
 
 
 ;---------------------------------------------------------------------------------------
-; station_check_dock - C=1 when the player has made a valid first-pass dock.
+; station_check_dock - process station docking/collision at close range.
 ;
 ; Upstream ISDK only runs once the station is close (all high bytes clear and
-; low bytes under 128), then checks station hostility, the slot approach cone,
-; and |roofv_x_hi| >= 80 so the entrance is nearly horizontal. We do not yet
-; have hostile station state or the exact SPS1 normalised vector test, so this
-; first pass keeps the same practical shape:
+; low bytes under 128), then checks station hostility, the station nose vector,
+; the SPS1 planet-vector approach cone, and |roofv_x_hi| >= 80 so the entrance
+; is nearly horizontal. We still do not have hostile station state or shield
+; damage, but this keeps the original decision shape:
 ;
-;   * station active
-;   * station is in front of the current flight frame
-;   * x/y/z are all close and centred
-;   * Coriolis roll puts the slot close to horizontal
+;   * not close enough                    -> C=0, A=0
+;   * close, aligned, safe cone, level slot -> C=1, A=STATION_DOCK_RESULT_DOCK
+;   * close, failed, speed >= 5             -> C=1, A=STATION_DOCK_RESULT_CRASH
+;   * close, failed, speed < 5              -> C=0, A=0 and speed is knocked to 1
 ;
-; Failed close approaches are ignored for now; later collision work should
-; route high-speed failed docking to DEATH and low-speed failures to shield
-; damage, matching MA62/MA67.
+; The planet cone is currently an integer high-byte approximation of SPS1:
+; planet z must be positive and at least about 2.5x the larger lateral axis,
+; matching the original "normalised z >= 89" safe-cone intent.
 ;---------------------------------------------------------------------------------------
 station_check_dock:
         lda station_active
         beq _scd_no
 
-        ; Only dock with the station in front of the player.
-        lda station_z_sgn
+        ; Original pre-ISDK proximity gate: all high bytes clear and every
+        ; low byte below 128. If outside this cube there is no docking/collision.
+        lda station_x_hi
+        ora station_y_hi
+        ora station_z_hi
+        bne _scd_no
+        lda station_x_lo
+        ora station_y_lo
+        ora station_z_lo
         bmi _scd_no
 
-        ; z must be within the close docking window.
-        lda station_z_hi
-        bne _scd_no
+        ; Only a station in front of the current flight frame can dock.
+        lda station_z_sgn
+        bmi _scd_failed_close
+
+        lda station_x_lo
+        cmp #STATION_DOCK_X_MAX+1
+        bcs _scd_no
+        lda station_y_lo
+        cmp #STATION_DOCK_Y_MAX+1
+        bcs _scd_no
         lda station_z_lo
         cmp #STATION_DOCK_Z_MAX+1
         bcs _scd_no
 
-        ; x/y must be close to the centreline.
-        lda station_x_hi
-        bne _scd_no
-        lda station_x_lo
-        cmp #STATION_DOCK_X_MAX+1
-        bcs _scd_no
+        ; ISDK check 2: station nose must point along the view axis. Upstream
+        ; tests signed -z; this port uses +z-forward, so accept the magnitude
+        ; and leave the side-of-station rejection to the z/front + planet-cone
+        ; checks around it.
+        lda STATION_SLOT + INWK_NOSEV_Z_HI
+        and #$7f
+        cmp #STATION_DOCK_NOSE_MIN
+        bcc _scd_failed_close
 
-        lda station_y_hi
-        bne _scd_no
-        lda station_y_lo
-        cmp #STATION_DOCK_Y_MAX+1
-        bcs _scd_no
+        ; ISDK check 4: SPS1 planet-vector safe cone.
+        jsr station_check_planet_cone
+        bcc _scd_failed_close
 
-        ; Slot roughly horizontal: use the station roof vector x component,
-        ; same orientation test as upstream check 5, on our $6000 basis.
+        ; ISDK check 5: slot roughly horizontal.
         lda STATION_SLOT + INWK_ROOFV_X_HI
         and #$7f
         cmp #STATION_DOCK_ROOF_MIN
-        bcc _scd_no
+        bcc _scd_failed_close
 
+        lda #STATION_DOCK_RESULT_DOCK
         sec
         rts
+
+_scd_failed_close:
+        lda player_speed
+        cmp #STATION_DOCK_CRASH_SPEED
+        bcs _scd_crash
+        lda #1
+        sta player_speed
+        clc
+        lda #0
+        rts
+_scd_crash:
+        lda #STATION_DOCK_RESULT_CRASH
+        sec
+        rts
+
 _scd_no:
+        clc
+        lda #0
+        rts
+
+
+station_check_planet_cone:
+        lda planet_active
+        beq _scpc_no
+        lda planet_z_sgn
+        bmi _scpc_no
+        lda planet_z_hi
+        beq _scpc_no
+
+        lda planet_x_hi
+        cmp planet_y_hi
+        bcs _scpc_have_lateral
+        lda planet_y_hi
+_scpc_have_lateral:
+        sta scd_lateral_hi
+        beq _scpc_yes
+
+        ; safe if max(|x|,|y|) * 2.5 <= z
+        asl
+        bcs _scpc_no
+        sta scd_scaled_lateral
+        lda scd_lateral_hi
+        lsr
+        clc
+        adc scd_scaled_lateral
+        bcs _scpc_no
+        cmp planet_z_hi
+        beq _scpc_yes
+        bcs _scpc_no
+_scpc_yes:
+        sec
+        rts
+_scpc_no:
         clc
         rts
 
@@ -2247,6 +2317,8 @@ spn_delta_sgn:      .byte 0
 spn_out_lo:         .byte 0
 spn_out_hi:         .byte 0
 spn_out_sgn:        .byte 0
+scd_lateral_hi:     .byte 0
+scd_scaled_lateral: .byte 0
 
 ; Current compass target. Planet owns this normally; the station overwrites it
 ; while SSPR/safe-zone state is active.

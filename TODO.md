@@ -212,16 +212,18 @@ Suggested order:
    FRIN dispatcher still skips negative type IDs; full mixed-object dispatch
    remains pending.
 
-9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
-   upstream ISDK shape: active station, in-front/close/centred approach, and
-   `|roofv_x_hi| >= 80` so the slot is roughly horizontal. Successful docking
-   stops the engine, clears flight state, empties FRIN, and routes through
-   `bay_init` to the full-screen Status page. First-pass LAUN-style launch
-   tunnel now reuses the cockpit and expands the station mouth before exposing
-   normal flight. Still TODO: exact SPS1
-   approach-cone vector check, hostile-station rejection, low-speed
-   collision/damage, high-speed crash-to-DEATH, and the original LAUN
-   break-pattern details.
+9. [~] **Docking** -- first pass wired. `station_check_dock` now follows the
+   upstream ISDK shape more closely: original close cube (all high bytes clear,
+   all low bytes < 128), station nose alignment, an SPS1-style planet safe-cone
+   approximation, and `|roofv_x_hi| >= 80` so the slot is roughly horizontal.
+   Successful docking stops the engine, clears flight state, empties FRIN, and
+   routes through `bay_init` to the full-screen Status page; failed close
+   approaches at speed >= 5 route through the player death sequence, while
+   slow failures knock speed down to 1 until proper shield damage exists.
+   First-pass LAUN-style launch tunnel now reuses the cockpit and expands the
+   station mouth before exposing normal flight. Still TODO: exact SPS1
+   normalisation, hostile-station rejection, low-speed shield/cargo damage,
+   and the original LAUN break-pattern details.
 
 10. [~] **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
     per manual at p.39 (Food..Alien Items). Use upstream's GVL / TT151 /

@@ -776,6 +776,11 @@ _ac_tac_done:
         jsr mveit_advance
         jsr station_check_dock
         bcc _ac_check_planet_impact
+        cmp #STATION_DOCK_RESULT_DOCK
+        beq _ac_dock_success
+        jsr player_death_sequence
+        jmp _ac_leave_loop
+_ac_dock_success:
         jsr player_dock_sequence
         jmp _ac_loop
 _ac_check_planet_impact:
