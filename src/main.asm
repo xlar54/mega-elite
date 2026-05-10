@@ -143,6 +143,8 @@ main_entry:
         jsr set_screen_mode
 
 _main_title:
+        jsr reset_new_commander_state
+
         ; --- Attract screen: cockpit chrome + ELITE banner + Load Commander
         ;     prompt. The Cobra slowly tumbles in the centre until the player
         ;     presses Y. Same chrome as the in-game cockpit so the transition
@@ -158,7 +160,6 @@ _main_title:
         ;     page, then route through bay_init so animate_cobra opens on
         ;     the full-screen docked Commander Status page. launch (called
         ;     via F1) rebuilds the cockpit chrome for flight.
-        jsr galaxy_init_defaults
         jsr setup_cockpit_chrome
         jsr bay_init
         jsr animate_cobra

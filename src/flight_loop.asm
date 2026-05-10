@@ -2728,6 +2728,93 @@ death_debris_beta:    .byte $05, $84, $07, $82, $04
 
 
 ;---------------------------------------------------------------------------------------
+; reset_new_commander_state - upstream-shaped new Commander reinitialisation.
+;
+; Death returns through the title/load-commander path, so the title entry is
+; the right place to restore the default Jameson state: Lave selected/current,
+; full fuel, clean legal status, empty hold, healthy shields/energy, no live
+; flight bubble, and a black border. Otherwise damage and hyperspace state from
+; the previous run leak into the next "new commander" session.
+;---------------------------------------------------------------------------------------
+reset_new_commander_state:
+        lda #0
+        sta current_galaxy
+        lda #7                          ; Lave in galaxy 0
+        sta current_system_index
+        sta hyperspace_system_index
+        lda #20
+        sta current_system_x
+        sta hyperspace_system_x
+        sta chart_cursor_x
+        lda #173
+        sta current_system_y
+        sta hyperspace_system_y
+        sta chart_cursor_y
+
+        lda #COND_DOCKED
+        sta commander_condition
+        lda #70                         ; 7.0 light years
+        sta commander_fuel_tenths
+        lda #<1000                      ; 100.0 Cr, stored in tenths
+        sta commander_cash_tenths
+        lda #>1000
+        sta commander_cash_tenths+1
+        lda #20
+        sta commander_cargo_capacity
+        lda #LEGAL_CLEAN
+        sta commander_legal_status
+        lda #RATING_HARMLESS
+        sta commander_rating
+        lda #EQUIP_FRONT_PULSE
+        sta commander_equipment_flags
+
+        lda #0
+        ldx #COMMANDER_CARGO_SLOTS-1
+_rncs_clear_cargo:
+        sta commander_cargo,x
+        dex
+        bpl _rncs_clear_cargo
+
+        lda #$FF
+        sta market_cached_system        ; force market regeneration on first visit
+
+        lda #0
+        sta qq12
+        lda #VIEW_TITLE
+        sta qq11
+        lda #GAME_EXIT_BASIC
+        sta game_exit_reason
+        lda #0
+        sta player_speed
+        sta cb_roll_rate
+        sta cb_pitch_rate
+        sta cb_pitch_rate_hi
+        sta cb_current_view
+        sta cb_fire_cd
+        sta cb_fire_flash
+        sta cb_death_flash
+        sta station_bump_cooldown
+        sta damage_border_flash
+        sta BORDERCOL
+        sta BACKCOL
+        sta planet_active
+        sta station_active
+        sta station_safe_zone
+        sta station_scan_visible
+        sta compass_target_is_station
+        sta planet_occludes_stars
+        sta mcnt
+        sta FRIN
+        sta FRIN+1
+        sta FRIN+2
+        sta FRIN+3
+        sta FRIN+4
+
+        jsr reset_dashboard_state
+        jmp galaxy_init_defaults
+
+
+;---------------------------------------------------------------------------------------
 ; load_commander_screen - attract loop. Caller has already drawn the cockpit
 ; chrome + ELITE banner + "Load New Commander (Y/N)?" prompt. This routine
 ; centres a tumbling Cobra in the viewport and waits for Y. Returns when Y

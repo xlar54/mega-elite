@@ -2847,11 +2847,37 @@ draw_cockpit_border:
         rts
 
 
-; Static gauge fill levels (px width 0..50). FS/AS healthy, FU mid, CT/LT cool,
-; AL mid. Right panel: SP starts at 0 (overwritten by redraw_sp_bar each
-; in-game frame), RL/DC are zero-centred indicators, energy banks 1..4 nearly
-; full.
-dash_left_levels:   .byte 50, 50, 36, 12,  8, 30      ; FS AS FU CT LT AL
+; Resettable gauge fill levels (px width 0..50). Station bumps and other
+; damage mutate FS/energy in place, so a new Commander path must restore
+; these before setup_cockpit_chrome draws the title/dashboard.
+reset_dashboard_state:
+        ldx #0
+_rds_left_loop:
+        lda dash_left_defaults,x
+        sta dash_left_levels,x
+        inx
+        cpx #6
+        bne _rds_left_loop
+
+        ldx #0
+_rds_right_loop:
+        lda dash_right_defaults,x
+        sta dash_right_levels,x
+        inx
+        cpx #7
+        bne _rds_right_loop
+
+        lda #PLANET_ALT_GAUGE_W
+        sta planet_altitude_width
+        rts
+
+; Static gauge fill defaults. FS/AS healthy, FU mid, CT/LT cool, AL full
+; when no planet is active. Right panel: SP starts at 0 (overwritten by
+; redraw_sp_bar each in-game frame), RL/DC are zero-centred indicators,
+; energy banks 1..4 nearly full.
+dash_left_defaults: .byte 50, 50, 36, 12,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
+dash_right_defaults:.byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
+dash_left_levels:   .byte 50, 50, 36, 12,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
 dash_right_levels:  .byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
 
 ; Per-slot colour: left panel is purple shields / brown fuel-temp /
