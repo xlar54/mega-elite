@@ -112,11 +112,11 @@ COBRA_NUM_VERTS = 28
 COBRA_NUM_EDGES = 38
 COBRA_NUM_FACES = 13
 
-; Camera near plane. Vertices behind/near this plane are marked unsafe during
-; projection; the edge walker clips a single unsafe endpoint back onto this
-; plane before drawing, so close fly-bys keep their partial silhouettes instead
-; of popping whole edges off.
-COBRA_NEAR_Z    = 32
+; Camera near plane. Original Elite clamps per-vertex z to 4 before projection
+; (LL9/LL140), then lets the 2D line clipper handle oversized projected lines.
+; We keep the same threshold for close station mouths and ship fly-bys; the
+; renderer still clips one unsafe endpoint back onto this plane when needed.
+COBRA_NEAR_Z    = 4
 
 ; Diagnostic: leave the bitmap viewport uncleared between frames. This should
 ; make any successfully plotted ship pixels accumulate/trail on screen.
@@ -259,7 +259,11 @@ CHART_JOY_TICK_DIV = 4                  ; repeat chart cursor at ~12.5 Hz while 
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
+DOCK_TUNNEL_START_FRAME = 0            ; docking plays the full tunnel sequence
 HYPERSPACE_COUNTDOWN_DELAY = 15         ; vblanks per visible countdown number
+DAMAGE_BORDER_FLASH_FRAMES = 4
+DAMAGE_BORDER_COLOR = $0b              ; dark grey C64 palette entry
+STATION_BUMP_DAMAGE = 5                ; original MA67/OOPS small station dent
 
 animate_cobra:
         ; main_entry now routes through bay_init before this main loop, so
@@ -270,6 +274,7 @@ animate_cobra:
 
 _ac_loop:
         jsr wait_vblank                 ; frame-lock to ~50 Hz
+        jsr update_damage_border_flash
 
         ; -------- Joystick scan (both C64 ports, active-low) --------
         ; Port 1 lives on CIA1 PRB ($DC01), which is already input. Port 2
@@ -778,11 +783,18 @@ _ac_tac_done:
         bcc _ac_check_planet_impact
         cmp #STATION_DOCK_RESULT_DOCK
         beq _ac_dock_success
+        cmp #STATION_DOCK_RESULT_BUMP
+        beq _ac_station_bump
         jsr player_death_sequence
         jmp _ac_leave_loop
 _ac_dock_success:
         jsr player_dock_sequence
         jmp _ac_loop
+_ac_station_bump:
+        jsr player_station_bump_sequence
+        bcc _ac_check_planet_impact
+        jsr player_death_sequence
+        jmp _ac_leave_loop
 _ac_check_planet_impact:
         jsr planet_check_impact
         bcc _ac_after_speed
@@ -1363,6 +1375,9 @@ launch:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
+        sta station_bump_cooldown
+        sta damage_border_flash
+        sta BORDERCOL
 
         lda #COBRA_HP_MAX
         sta cb_hp
@@ -1747,6 +1762,9 @@ hyperspace_arrive:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
+        sta station_bump_cooldown
+        sta damage_border_flash
+        sta BORDERCOL
         sta cb_current_view
         sta station_scan_visible
         sta planet_occludes_stars
@@ -1810,7 +1828,28 @@ hyperspace_arrive:
 ; front reticle and engine drone stay live during launch.
 ;---------------------------------------------------------------------------------------
 launch_tunnel_animation:
+        lda #1
+        sta launch_tunnel_show_stars
         lda #0
+        sta launch_tunnel_start_frame
+        bra launch_tunnel_animation_core
+
+
+;---------------------------------------------------------------------------------------
+; dock_tunnel_animation - reuse the LAUN-style station tunnel when docking.
+;
+; The original successful dock calls LAUN before entering BAY. During docking
+; the player is moving into the station, so suppress the static star aperture
+; used by launch and draw only the station-mouth geometry.
+;---------------------------------------------------------------------------------------
+dock_tunnel_animation:
+        lda #0
+        sta launch_tunnel_show_stars
+        lda #DOCK_TUNNEL_START_FRAME
+        sta launch_tunnel_start_frame
+
+launch_tunnel_animation_core:
+        lda launch_tunnel_start_frame
         sta launch_tunnel_frame
 _lta_loop:
         jsr cockpit_select_back_buffer
@@ -1833,7 +1872,10 @@ _lta_loop:
         sta plot_clip_right_lo
 
         jsr launch_tunnel_draw_frame
+        lda launch_tunnel_show_stars
+        beq _lta_skip_static_stars
         jsr launch_tunnel_plot_static_stars
+_lta_skip_static_stars:
         jsr launch_tunnel_set_viewport_clip
         jsr launch_tunnel_draw_frame     ; restroke the bay frame above stars
         jsr draw_crosshair
@@ -2239,6 +2281,8 @@ lt_draw_line:
 
 
 launch_tunnel_frame: .byte 0
+launch_tunnel_show_stars: .byte 1
+launch_tunnel_start_frame:.byte 0
 lt_xexp:             .byte 0
 lt_yexp:             .byte 0
 lt_base_left_lo:     .byte 0
@@ -2265,15 +2309,140 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
+station_bump_cooldown:.byte 0
+damage_border_flash:.byte 0
+psb_damage:          .byte 0
+psb_tmp:             .byte 0
+
+;---------------------------------------------------------------------------------------
+; update_damage_border_flash - hardware-border feedback for real damage only.
+;
+; The station bump path sets damage_border_flash only on the frame that drains
+; the front shield. Cooldown scrape frames leave it untouched, so this is a
+; damage indicator rather than a generic contact indicator.
+;---------------------------------------------------------------------------------------
+update_damage_border_flash:
+        lda damage_border_flash
+        beq _udbf_black
+        dec damage_border_flash
+        lda #DAMAGE_BORDER_COLOR
+        sta BORDERCOL
+        rts
+_udbf_black:
+        lda #0
+        sta BORDERCOL
+        rts
+
+;---------------------------------------------------------------------------------------
+; player_station_bump_sequence - low-speed bad station contact.
+;
+; Original Elite routes slow failed docking contact through OOPS and EXNO3:
+; knock speed down, make a collision noise, and apply shield damage instead
+; of immediately killing the player. OOPS drains the forward shield first;
+; any leftover damage spills into the energy banks, and an energy underflow
+; jumps to DEATH. This routine returns C=1 when that death handoff is needed.
+;---------------------------------------------------------------------------------------
+player_station_bump_sequence:
+        lda station_bump_cooldown
+        beq _psb_apply
+        dec station_bump_cooldown
+        clc
+        rts
+
+_psb_apply:
+        lda #12
+        sta station_bump_cooldown
+        lda #DAMAGE_BORDER_FLASH_FRAMES
+        sta damage_border_flash
+
+        lda #1                          ; shield/collision screech
+        jsr audio_play
+
+        lda #STATION_BUMP_DAMAGE
+        sta psb_damage
+        lda dash_left_levels            ; FS bar
+        cmp psb_damage
+        bcc _psb_spill_to_energy
+        sec
+        sbc psb_damage
+        sta dash_left_levels
+        jsr redraw_fs_bar
+        clc
+        rts
+
+_psb_spill_to_energy:
+        sta psb_tmp                     ; remaining damage = damage - old FS
+        lda #0
+        sta dash_left_levels
+        jsr redraw_fs_bar
+        sec
+        lda psb_damage
+        sbc psb_tmp
+        sta psb_damage
+        jsr player_apply_energy_damage
+        rts
+
+;---------------------------------------------------------------------------------------
+; player_apply_energy_damage - drain right-panel energy banks bottom-up.
+;
+; This mirrors the visible effect of original ENERGY draining after shields
+; fail: energy is drawn as four banks, so the bottom bank is consumed first.
+; Input: psb_damage = overflow damage after the shield reached zero.
+; Output: C=0 survived, C=1 all energy banks exhausted.
+;---------------------------------------------------------------------------------------
+player_apply_energy_damage:
+        ldx #6                          ; bank 4, the bottom visible energy row
+_paed_loop:
+        lda psb_damage
+        beq _paed_survived
+        lda dash_right_levels,x
+        beq _paed_next_bank
+        cmp psb_damage
+        bcs _paed_bank_absorbs
+        sta psb_tmp
+        lda #0
+        sta dash_right_levels,x
+        sec
+        lda psb_damage
+        sbc psb_tmp
+        sta psb_damage
+_paed_next_bank:
+        dex
+        cpx #2
+        bne _paed_loop
+        jsr redraw_energy_bars
+        sec
+        rts
+
+_paed_bank_absorbs:
+        sec
+        sbc psb_damage
+        sta dash_right_levels,x
+        lda #0
+        sta psb_damage
+        lda dash_right_levels,x
+        bne _paed_survived
+        cpx #3
+        bne _paed_survived
+        jsr redraw_energy_bars
+        sec
+        rts
+_paed_survived:
+        jsr redraw_energy_bars
+        clc
+        rts
+
 ;---------------------------------------------------------------------------------------
 ; player_dock_sequence - first-pass DOENTRY/BAY transition after a valid dock.
 ;
 ; Upstream successful docking enters GOIN -> DOENTRY -> BAY: stop docking music,
-; reset flight state, show the docking tunnel animation, recharge, then fake an
-; F8 Status keypress. We do the non-animated gameplay transition here and leave
-; LAUN's tunnel/break-pattern for the next pass.
+; reset flight state, show LAUN's docking tunnel, recharge, then fake an F8
+; Status keypress. DOENTRY calls the same LAUN tunnel used by launch, so this
+; port reuses the tunnel geometry before clearing the flight bubble. The
+; docking variant hides stars because the view is now inside the station mouth.
 ;---------------------------------------------------------------------------------------
 player_dock_sequence:
+        jsr dock_tunnel_animation
         jsr engine_stop
 
         lda #0

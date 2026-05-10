@@ -51,12 +51,13 @@ STATION_ROLL_SIGN   = $80
 STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll untouched
 STATION_DOCK_X_MAX  = 127              ; original close cube: all lo bytes < 128
 STATION_DOCK_Y_MAX  = 127
-STATION_DOCK_Z_MAX  = 127
+STATION_DOCK_Z_MAX  = 160              ; slot face is one station radius from centre
 STATION_DOCK_NOSE_MIN = 86             ; original nosev_z >= 214 => |z| >= 86
 STATION_DOCK_ROOF_MIN = 80             ; original uses |roofv_x_hi| >= 80
 STATION_DOCK_CRASH_SPEED = 5           ; original MA62: DELTA >= 5 -> DEATH
 STATION_DOCK_RESULT_DOCK  = 1
 STATION_DOCK_RESULT_CRASH = 2
+STATION_DOCK_RESULT_BUMP  = 3
 
 ; Reserve real K% slots for celestial bodies. FRIN carries negative type
 ; markers for these slots, while current ship-only walkers skip them and the
@@ -305,6 +306,7 @@ station_init:
         lda #0
         sta station_scan_visible
         sta station_spin_tick
+        sta station_dock_blocked
 
         lda #<station_nosev
         sta cur_orient_ptr
@@ -332,6 +334,7 @@ station_init_hyperspace:
         lda #0
         sta station_scan_visible
         sta station_spin_tick
+        sta station_dock_blocked
 
         jsr station_place_from_planet_nosev
         jsr station_copy_planet_orient_for_spawn
@@ -802,11 +805,9 @@ _srf_remove:
 ; negative FRIN slots), but COMPAS points at the planet until the station safe
 ; zone takes over, and ALTIT drives the AL gauge as the player approaches the
 ; surface. We keep that shape here: copy the planet's current camera-frame
-; vector into the shared compass target and derive a conservative first-pass
-; altitude-bar width from the dominant high byte.
-;
-; TODO: replace the dominant-axis approximation with the original squared
-; distance / planet-radius test when planet crash/docking safety is wired.
+; vector into the shared compass target and derive ALTIT from the same
+; squared-distance form as upstream's MAS3/LL5 path. This keeps the AL gauge
+; tied to actual range, so pitching/rolling in place does not change altitude.
 ;---------------------------------------------------------------------------------------
 planet_update_instruments:
         lda planet_active
@@ -839,17 +840,12 @@ _pui_active:
         lda planet_z_sgn
         sta compass_target_z_sgn
 
-        ; max_hi = max(|x|, |y|, |z|). Sign-magnitude stores the magnitude
-        ; in the hi byte, so the sign bytes are irrelevant here.
-        lda planet_x_hi
-        cmp planet_y_hi
-        bcs _pui_have_xy
-        lda planet_y_hi
-_pui_have_xy:
-        cmp planet_z_hi
-        bcs _pui_have_max
-        lda planet_z_hi
-_pui_have_max:
+        jsr planet_distance_hi
+        bcc _pui_have_dist
+        lda #PLANET_ALT_GAUGE_W
+        bra _pui_store_alt
+
+_pui_have_dist:
         ; Treat the planet radius as the zero-altitude floor. Each high-byte
         ; step above the surface is two dashboard pixels, saturated at the
         ; 50px gauge width.
@@ -874,24 +870,15 @@ _pui_store_alt:
 ;---------------------------------------------------------------------------------------
 ; planet_check_impact - C=1 when the player has crossed the planet surface.
 ;
-; This is the first upstream-shaped death trigger: the AL gauge is driven by
-; the same dominant-axis distance approximation above, so use that same value
-; for the initial collision threshold. Later we can replace both with the full
-; squared-distance radius check from the original planet/sun path.
+; This follows the same squared-distance value that feeds the AL gauge above.
+; Overflow means the planet is far away, so the player is safe.
 ;---------------------------------------------------------------------------------------
 planet_check_impact:
         lda planet_active
         beq _pci_safe
 
-        lda planet_x_hi
-        cmp planet_y_hi
-        bcs _pci_have_xy
-        lda planet_y_hi
-_pci_have_xy:
-        cmp planet_z_hi
-        bcs _pci_have_max
-        lda planet_z_hi
-_pci_have_max:
+        jsr planet_distance_hi
+        bcs _pci_safe
         cmp #PLANET_IMPACT_RADIUS_HI+1
         bcc _pci_hit
 _pci_safe:
@@ -899,6 +886,81 @@ _pci_safe:
         rts
 _pci_hit:
         sec
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; planet_distance_hi - A = floor(sqrt(x_hi^2 + y_hi^2 + z_hi^2)).
+;
+; Original Elite's MAS3 calculates this in the planet's K% slot before LL5
+; turns it into ALTIT. Our planet coordinates are already stored as positive
+; magnitudes in the *_hi bytes, with signs in separate *_sgn bytes, so the
+; signs are irrelevant here.
+;
+; Do not call elite_squa here: SQUA masks bit 7 because upstream packed sign
+; into the byte being squared. Our hi bytes are full 0..255 magnitudes, and
+; masking them makes a far hyperspace planet at z_hi >= $80 look dangerously
+; close when the player is aimed at it.
+;
+; Returns C=0 with A = distance high byte, or C=1 with A=$FF if the sum
+; overflowed 16 bits, which is safely "far away" for altitude/collision.
+;---------------------------------------------------------------------------------------
+planet_distance_hi:
+        lda planet_x_hi
+        jsr planet_square_unsigned_hi
+        sta em_R
+        lda em_P
+        sta em_Q
+
+        lda planet_y_hi
+        jsr planet_square_unsigned_hi
+        sta planet_tmp_hi
+        lda em_Q
+        clc
+        adc em_P
+        sta em_Q
+        lda em_R
+        adc planet_tmp_hi
+        bcs _pdh_overflow
+        sta em_R
+
+        lda planet_z_hi
+        jsr planet_square_unsigned_hi
+        sta planet_tmp_hi
+        lda em_Q
+        clc
+        adc em_P
+        sta em_Q
+        lda em_R
+        adc planet_tmp_hi
+        bcs _pdh_overflow
+        sta em_R
+
+        jsr elite_ll5
+        lda em_Q
+        clc
+        rts
+
+_pdh_overflow:
+        lda #$FF
+        sec
+        rts
+
+
+planet_square_unsigned_hi:
+        sta MULTINA
+        sta MULTINB
+        lda #0
+        sta MULTINA+1
+        sta MULTINA+2
+        sta MULTINA+3
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT
+        sta em_P
+        lda MULTOUT+1
+        clc
         rts
 
 
@@ -914,7 +976,8 @@ _pci_hit:
 ;   * not close enough                    -> C=0, A=0
 ;   * close, aligned, safe cone, level slot -> C=1, A=STATION_DOCK_RESULT_DOCK
 ;   * close, failed, speed >= 5             -> C=1, A=STATION_DOCK_RESULT_CRASH
-;   * close, failed, speed < 5              -> C=0, A=0 and speed is knocked to 1
+;   * close, failed, speed < 5              -> C=1, A=STATION_DOCK_RESULT_BUMP
+;                                              and speed is knocked to 1
 ;
 ; The planet cone follows the original SPS1/TAS2/NORM shape: scale the current
 ; planet vector into an 8-bit signed vector, normalise it on the $60 = 1.0
@@ -925,15 +988,18 @@ station_check_dock:
         lda station_active
         beq _scd_no
 
-        ; Original pre-ISDK proximity gate: all high bytes clear and every
-        ; low byte below 128. If outside this cube there is no docking/collision.
+        ; Original pre-ISDK proximity gate: all high bytes clear and x/y low
+        ; bytes below 128. The C64's coarse cube runs ISDK once the station is
+        ; close; here the z threshold is the Coriolis slot face distance so the
+        ; full tunnel starts as the player crosses the visible mouth, not after
+        ; the station centre has moved inside the player.
         lda station_x_hi
         ora station_y_hi
         ora station_z_hi
         bne _scd_no
         lda station_x_lo
-        ora station_y_lo
-        ora station_z_lo
+        bmi _scd_no
+        lda station_y_lo
         bmi _scd_no
 
         ; Only a station in front of the current flight frame can dock.
@@ -949,6 +1015,13 @@ station_check_dock:
         lda station_z_lo
         cmp #STATION_DOCK_Z_MAX+1
         bcs _scd_no
+
+        ; If this approach has already made bad low-speed hull contact, stay
+        ; in the collision path until the player backs out of the contact
+        ; volume. Otherwise station rotation can turn a side scrape into a
+        ; valid tunnel entry a few frames later.
+        lda station_dock_blocked
+        bne _scd_failed_close
 
         ; ISDK check 2: station nose must point along the view axis. Upstream
         ; tests signed -z; this port uses +z-forward, so accept the magnitude
@@ -969,6 +1042,8 @@ station_check_dock:
         cmp #STATION_DOCK_ROOF_MIN
         bcc _scd_failed_close
 
+        lda #0
+        sta station_dock_blocked
         lda #STATION_DOCK_RESULT_DOCK
         sec
         rts
@@ -978,9 +1053,11 @@ _scd_failed_close:
         cmp #STATION_DOCK_CRASH_SPEED
         bcs _scd_crash
         lda #1
+        sta station_dock_blocked
+        lda #1
         sta player_speed
-        clc
-        lda #0
+        lda #STATION_DOCK_RESULT_BUMP
+        sec
         rts
 _scd_crash:
         lda #STATION_DOCK_RESULT_CRASH
@@ -988,6 +1065,8 @@ _scd_crash:
         rts
 
 _scd_no:
+        lda #0
+        sta station_dock_blocked
         clc
         lda #0
         rts
@@ -2410,6 +2489,7 @@ planet_saved_beta_sgn:  .byte 0
 station_active:      .byte 0
 station_safe_zone:   .byte 0
 station_spin_tick:   .byte 0
+station_dock_blocked:.byte 0
 station_blueprint_lo:.byte <station_blueprint
 station_blueprint_hi:.byte >station_blueprint
 station_x_lo         = STATION_SLOT + INWK_X_LO

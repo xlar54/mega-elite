@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-09
+Last updated: 2026-05-10
 
 ## Current Baseline
 
@@ -219,12 +219,20 @@ Suggested order:
    z-sign rejection preserved), and `|roofv_x_hi| >= 80` so the slot is roughly
    horizontal.
    Successful docking stops the engine, clears flight state, empties FRIN, and
-   routes through `bay_init` to the full-screen Status page; failed close
-   approaches at speed >= 5 route through the player death sequence, while
-   slow failures knock speed down to 1 until proper shield damage exists.
-   First-pass LAUN-style launch tunnel now reuses the cockpit and expands the
-   station mouth before exposing normal flight. Still TODO: hostile-station
-   rejection, low-speed shield/cargo damage, exact high-byte sign convention
+   routes through `bay_init` to the full-screen Status page after replaying the
+   same LAUN-style tunnel geometry used on launch, but with stars hidden while
+   entering the station; docking entry starts partway through the tunnel so the
+   station mouth is visible immediately. Failed close approaches at speed >= 5
+   route through the player death sequence, while slow failures match the
+   original MA67/OOPS shape: knock speed down to 1, play a rate-limited
+   collision/shield screech, apply 5 damage to the forward shield, spill any
+   leftover into the visible energy banks, and route to the death sequence if
+   the energy banks reach zero. A failed low-speed hull contact now latches
+   until the player backs out of the close station volume, so station rotation
+   cannot turn a side scrape into a successful dock on a later frame. First-pass
+   LAUN-style launch tunnel now reuses the cockpit and expands the station
+   mouth before exposing normal flight. Still TODO: hostile-station
+   rejection, full OOPS cargo/equipment damage chance, exact high-byte sign convention
    verification against real docking playtests, and the original LAUN
    break-pattern details.
 

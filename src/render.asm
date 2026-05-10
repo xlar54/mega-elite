@@ -683,37 +683,36 @@ _pr_xdone:
 _pr_ywait:
         bit DIVBUSY
         bmi _pr_ywait
-        lda DIVOUT+5
-        beq _pr_yq_ok
-        bit vertex_cam_y_sgn,x
-        bmi _pr_yoverflow_down
-        lda #0                          ; above viewport
-        jmp _pr_ystore
-_pr_yoverflow_down:
-        lda #255                        ; below viewport
-        jmp _pr_ystore
-_pr_yq_ok:
         lda DIVOUT+4
-        sta cb_tmp
+        sta _pr_ylo
+        lda DIVOUT+5
+        sta _pr_yhi
         bit vertex_cam_y_sgn,x
         bmi _pr_yneg
         ; positive camera-y -> screen_y = CY - q
         sec
         lda #COBRA_CY
-        sbc cb_tmp
-        bcs _pr_ystore
+        sbc _pr_ylo
+        sta _pr_ylo
         lda #0
+        sbc _pr_yhi
+        sta _pr_yhi
         jmp _pr_ystore
 _pr_yneg:
         ; negative camera-y -> screen_y = CY + q
         clc
         lda #COBRA_CY
-        adc cb_tmp
-        bcc _pr_ystore
-        lda #255
+        adc _pr_ylo
+        sta _pr_ylo
+        lda #0
+        adc _pr_yhi
+        sta _pr_yhi
 _pr_ystore:
         ldx cb_idx
+        lda _pr_ylo
         sta vertex_screen_y,x
+        lda _pr_yhi
+        sta vertex_screen_y_hi,x
         lda _pr_xlo
         sta vertex_screen_x_lo,x
         lda _pr_xhi
@@ -731,12 +730,16 @@ _pr_invalid:
         lda #255
         sta vertex_screen_y,x
         lda #0
+        sta vertex_screen_y_hi,x
+        lda #0
         sta vertex_screen_valid,x
         rts
 
 _pr_xlo:    .byte 0
 _pr_xhi:    .byte 0
 _pr_cx_sgn: .byte 0
+_pr_ylo:    .byte 0
+_pr_yhi:    .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1382,7 +1385,9 @@ prepare_clipped_edge_line:
         lda vertex_screen_x_hi,x
         sta line_x0+1
         lda vertex_screen_y,x
-        sta line_y0
+        sta cply_y0_lo
+        lda vertex_screen_y_hi,x
+        sta cply_y0_hi
 
         ldx edge_v1_idx
         lda vertex_screen_x_lo,x
@@ -1390,9 +1395,10 @@ prepare_clipped_edge_line:
         lda vertex_screen_x_hi,x
         sta line_x1+1
         lda vertex_screen_y,x
-        sta line_y1
-        lda #1
-        rts
+        sta cply_y1_lo
+        lda vertex_screen_y_hi,x
+        sta cply_y1_hi
+        jmp clip_projected_line_y
 
 _pec_clip_v0:
         lda edge_v1_idx
@@ -1407,7 +1413,9 @@ _pec_clip_v0:
         lda clip_screen_x_hi
         sta line_x0+1
         lda clip_screen_y
-        sta line_y0
+        sta cply_y0_lo
+        lda clip_screen_y_hi
+        sta cply_y0_hi
 
         ldx edge_v1_idx
         lda vertex_screen_x_lo,x
@@ -1415,9 +1423,10 @@ _pec_clip_v0:
         lda vertex_screen_x_hi,x
         sta line_x1+1
         lda vertex_screen_y,x
-        sta line_y1
-        lda #1
-        rts
+        sta cply_y1_lo
+        lda vertex_screen_y_hi,x
+        sta cply_y1_hi
+        jmp clip_projected_line_y
 
 _pec_clip_v1:
         ldx edge_v0_idx
@@ -1426,7 +1435,9 @@ _pec_clip_v1:
         lda vertex_screen_x_hi,x
         sta line_x0+1
         lda vertex_screen_y,x
-        sta line_y0
+        sta cply_y0_lo
+        lda vertex_screen_y_hi,x
+        sta cply_y0_hi
 
         lda edge_v0_idx
         sta clip_valid_idx
@@ -1440,12 +1451,327 @@ _pec_clip_v1:
         lda clip_screen_x_hi
         sta line_x1+1
         lda clip_screen_y
+        sta cply_y1_lo
+        lda clip_screen_y_hi
+        sta cply_y1_hi
+        jmp clip_projected_line_y
+
+_pec_skip:
+        lda #0
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; clip_projected_line_y - clip a projected edge against the flight viewport's
+; top/bottom before Bresenham sees byte-sized Y endpoints.
+;
+; The original LL145 line clipper works with off-screen endpoints. Our earlier
+; renderer collapsed projected Y to 0/255 and relied on plot-time clipping,
+; which pulls close, tall shapes inward. A Coriolis face at diamond rotation
+; exposes that immediately: the top/bottom diamond points are off-screen, so
+; clamping them rather than intersecting the viewport makes the station look
+; wider than it should. Keep X as the existing signed 16-bit screen coordinate,
+; clip only Y here, and let plot_pixel continue to reject horizontal overflow.
+;
+; Inputs:  line_x0/line_x1, cply_y0_lo/hi, cply_y1_lo/hi
+; Outputs: line_x0/line_x1 possibly adjusted, line_y0/line_y1 byte endpoints
+; Returns: A=1 draw, A=0 skip
+;---------------------------------------------------------------------------------------
+clip_projected_line_y:
+        jsr cply_y0_is_above
+        bcc _cply_y0_not_above
+        jsr cply_y1_is_above
+        bcs _cply_skip
+        lda #COBRA_VP_TOP
+        jsr cply_clip_y0
+        beq _cply_skip
+        bra _cply_check_y1
+
+_cply_y0_not_above:
+        jsr cply_y0_is_below
+        bcc _cply_check_y1
+        jsr cply_y1_is_below
+        bcs _cply_skip
+        lda #COBRA_VP_BOT-1
+        jsr cply_clip_y0
+        beq _cply_skip
+
+_cply_check_y1:
+        jsr cply_y1_is_above
+        bcc _cply_y1_not_above
+        lda #COBRA_VP_TOP
+        jsr cply_clip_y1
+        beq _cply_skip
+        bra _cply_store
+
+_cply_y1_not_above:
+        jsr cply_y1_is_below
+        bcc _cply_store
+        lda #COBRA_VP_BOT-1
+        jsr cply_clip_y1
+        beq _cply_skip
+
+_cply_store:
+        lda cply_y0_lo
+        sta line_y0
+        lda cply_y1_lo
         sta line_y1
         lda #1
         rts
 
-_pec_skip:
+_cply_skip:
         lda #0
+        rts
+
+cply_y0_is_above:
+        lda cply_y0_hi
+        bmi cply_yes
+        bne cply_no
+        lda cply_y0_lo
+        cmp #COBRA_VP_TOP
+        bcc cply_yes
+        bra cply_no
+
+cply_y1_is_above:
+        lda cply_y1_hi
+        bmi cply_yes
+        bne cply_no
+        lda cply_y1_lo
+        cmp #COBRA_VP_TOP
+        bcc cply_yes
+        bra cply_no
+
+cply_y0_is_below:
+        lda cply_y0_hi
+        bmi cply_no
+        bne cply_yes
+        lda cply_y0_lo
+        cmp #COBRA_VP_BOT
+        bcs cply_yes
+        bra cply_no
+
+cply_y1_is_below:
+        lda cply_y1_hi
+        bmi cply_no
+        bne cply_yes
+        lda cply_y1_lo
+        cmp #COBRA_VP_BOT
+        bcs cply_yes
+cply_no:
+        clc
+        rts
+cply_yes:
+        sec
+        rts
+
+cply_clip_y0:
+        sta cply_bound
+        lda line_x0
+        sta cply_ax_lo
+        lda line_x0+1
+        sta cply_ax_hi
+        lda line_x1
+        sta cply_bx_lo
+        lda line_x1+1
+        sta cply_bx_hi
+        lda cply_y0_lo
+        sta cply_ay_lo
+        lda cply_y0_hi
+        sta cply_ay_hi
+        lda cply_y1_lo
+        sta cply_by_lo
+        lda cply_y1_hi
+        sta cply_by_hi
+        jsr cply_clip_endpoint
+        beq _cply_clip_y0_fail
+        lda cply_out_x_lo
+        sta line_x0
+        lda cply_out_x_hi
+        sta line_x0+1
+        lda cply_bound
+        sta cply_y0_lo
+        lda #0
+        sta cply_y0_hi
+        lda #1
+_cply_clip_y0_fail:
+        rts
+
+cply_clip_y1:
+        sta cply_bound
+        lda line_x1
+        sta cply_ax_lo
+        lda line_x1+1
+        sta cply_ax_hi
+        lda line_x0
+        sta cply_bx_lo
+        lda line_x0+1
+        sta cply_bx_hi
+        lda cply_y1_lo
+        sta cply_ay_lo
+        lda cply_y1_hi
+        sta cply_ay_hi
+        lda cply_y0_lo
+        sta cply_by_lo
+        lda cply_y0_hi
+        sta cply_by_hi
+        jsr cply_clip_endpoint
+        beq _cply_clip_y1_fail
+        lda cply_out_x_lo
+        sta line_x1
+        lda cply_out_x_hi
+        sta line_x1+1
+        lda cply_bound
+        sta cply_y1_lo
+        lda #0
+        sta cply_y1_hi
+        lda #1
+_cply_clip_y1_fail:
+        rts
+
+cply_clip_endpoint:
+        ; num = bound - ay
+        sec
+        lda cply_bound
+        sbc cply_ay_lo
+        sta cply_num_lo
+        lda #0
+        sbc cply_ay_hi
+        sta cply_num_hi
+        jsr cply_abs_num
+
+        ; den = by - ay
+        sec
+        lda cply_by_lo
+        sbc cply_ay_lo
+        sta cply_den_lo
+        lda cply_by_hi
+        sbc cply_ay_hi
+        sta cply_den_hi
+        lda cply_den_lo
+        ora cply_den_hi
+        beq _cply_clip_fail
+        jsr cply_abs_den
+
+        ; ratio = abs(num) / abs(den), as an 8.8 fractional byte.
+        lda #0
+        sta MULTINA
+        lda cply_num_lo
+        sta MULTINA+1
+        lda cply_num_hi
+        sta MULTINA+2
+        lda #0
+        sta MULTINA+3
+        lda cply_den_lo
+        sta MULTINB
+        lda cply_den_hi
+        sta MULTINB+1
+        lda #0
+        sta MULTINB+2
+        sta MULTINB+3
+_cply_ratio_wait:
+        bit DIVBUSY
+        bmi _cply_ratio_wait
+        lda DIVOUT+5
+        beq _cply_ratio_ok
+        lda #255
+        bra _cply_have_ratio
+_cply_ratio_ok:
+        lda DIVOUT+4
+_cply_have_ratio:
+        sta cply_ratio
+
+        ; dx = bx - ax, preserve sign while multiplying magnitude.
+        sec
+        lda cply_bx_lo
+        sbc cply_ax_lo
+        sta cply_dx_lo
+        lda cply_bx_hi
+        sbc cply_ax_hi
+        sta cply_dx_hi
+        lda #0
+        sta cply_dx_sgn
+        lda cply_dx_hi
+        bpl _cply_dx_abs
+        lda #$80
+        sta cply_dx_sgn
+        sec
+        lda #0
+        sbc cply_dx_lo
+        sta cply_dx_lo
+        lda #0
+        sbc cply_dx_hi
+        sta cply_dx_hi
+
+_cply_dx_abs:
+        lda cply_dx_lo
+        sta MULTINA
+        lda cply_dx_hi
+        sta MULTINA+1
+        lda #0
+        sta MULTINA+2
+        sta MULTINA+3
+        lda cply_ratio
+        sta MULTINB
+        lda #0
+        sta MULTINB+1
+        sta MULTINB+2
+        sta MULTINB+3
+        lda MULTOUT+1
+        sta cply_step_lo
+        lda MULTOUT+2
+        sta cply_step_hi
+
+        lda cply_dx_sgn
+        bmi _cply_sub_step
+        clc
+        lda cply_ax_lo
+        adc cply_step_lo
+        sta cply_out_x_lo
+        lda cply_ax_hi
+        adc cply_step_hi
+        sta cply_out_x_hi
+        lda #1
+        rts
+
+_cply_sub_step:
+        sec
+        lda cply_ax_lo
+        sbc cply_step_lo
+        sta cply_out_x_lo
+        lda cply_ax_hi
+        sbc cply_step_hi
+        sta cply_out_x_hi
+        lda #1
+        rts
+
+_cply_clip_fail:
+        lda #0
+        rts
+
+cply_abs_num:
+        lda cply_num_hi
+        bpl _cply_abs_num_done
+        sec
+        lda #0
+        sbc cply_num_lo
+        sta cply_num_lo
+        lda #0
+        sbc cply_num_hi
+        sta cply_num_hi
+_cply_abs_num_done:
+        rts
+
+cply_abs_den:
+        lda cply_den_hi
+        bpl _cply_abs_den_done
+        sec
+        lda #0
+        sbc cply_den_lo
+        sta cply_den_lo
+        lda #0
+        sbc cply_den_hi
+        sta cply_den_hi
+_cply_abs_den_done:
         rts
 
 
@@ -1734,36 +2060,29 @@ _pce_xdone:
 _pce_ywait:
         bit DIVBUSY
         bmi _pce_ywait
-        lda DIVOUT+5
-        beq _pce_yq_ok
-        bit clip_y_sgn
-        bmi _pce_yoverflow_down
-        lda #0
-        sta clip_screen_y
-        rts
-_pce_yoverflow_down:
-        lda #255
-        sta clip_screen_y
-        rts
-_pce_yq_ok:
         lda DIVOUT+4
-        sta cb_tmp
+        sta clip_screen_y
+        lda DIVOUT+5
+        sta clip_screen_y_hi
         bit clip_y_sgn
         bmi _pce_yneg
         sec
         lda #COBRA_CY
-        sbc cb_tmp
-        bcs _pce_ystore
+        sbc clip_screen_y
+        sta clip_screen_y
         lda #0
+        sbc clip_screen_y_hi
+        sta clip_screen_y_hi
         bra _pce_ystore
 _pce_yneg:
         clc
         lda #COBRA_CY
-        adc cb_tmp
-        bcc _pce_ystore
-        lda #255
-_pce_ystore:
+        adc clip_screen_y
         sta clip_screen_y
+        lda #0
+        adc clip_screen_y_hi
+        sta clip_screen_y_hi
+_pce_ystore:
         rts
 
 
@@ -1788,6 +2107,33 @@ clip_y_sgn:        .byte 0
 clip_screen_x_lo:  .byte 0
 clip_screen_x_hi:  .byte 0
 clip_screen_y:     .byte 0
+clip_screen_y_hi:  .byte 0
+
+cply_y0_lo:        .byte 0
+cply_y0_hi:        .byte 0
+cply_y1_lo:        .byte 0
+cply_y1_hi:        .byte 0
+cply_bound:        .byte 0
+cply_ax_lo:        .byte 0
+cply_ax_hi:        .byte 0
+cply_bx_lo:        .byte 0
+cply_bx_hi:        .byte 0
+cply_ay_lo:        .byte 0
+cply_ay_hi:        .byte 0
+cply_by_lo:        .byte 0
+cply_by_hi:        .byte 0
+cply_num_lo:       .byte 0
+cply_num_hi:       .byte 0
+cply_den_lo:       .byte 0
+cply_den_hi:       .byte 0
+cply_ratio:        .byte 0
+cply_dx_lo:        .byte 0
+cply_dx_hi:        .byte 0
+cply_dx_sgn:       .byte 0
+cply_step_lo:      .byte 0
+cply_step_hi:      .byte 0
+cply_out_x_lo:     .byte 0
+cply_out_x_hi:     .byte 0
 
 
 cobra_tmp:  .byte 0
@@ -1795,6 +2141,7 @@ cobra_tmp:  .byte 0
 vertex_screen_x_lo:  .fill 28, 0
 vertex_screen_x_hi:  .fill 28, 0
 vertex_screen_y:     .fill 28, 0
+vertex_screen_y_hi:  .fill 28, 0
 vertex_screen_valid: .fill 28, 0
 
 ; Camera-space vertices mirror the projected arrays above. They let the edge

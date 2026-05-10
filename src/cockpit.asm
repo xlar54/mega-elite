@@ -591,6 +591,120 @@ _rsb_have_col:
 
 
 ;---------------------------------------------------------------------------------------
+; redraw_fs_bar - repaint the front-shield gauge after collision damage.
+;
+; FS is normally part of the static dashboard, unlike SP/RL/DC/AL which are
+; refreshed every flight frame. Station bumps can change dash_left_levels[0]
+; mid-flight, so erase and redraw just that row when damage is actually applied.
+;---------------------------------------------------------------------------------------
+redraw_fs_bar:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ; Erase the FS bar at max width.
+        lda #DASH_LBAR_X
+        sta rect_x
+        lda #0
+        sta rect_x+1
+        lda #DASH_BAR_Y0
+        sta rect_y
+        lda #DASH_GAUGE_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_BAR_H
+        sta rect_h
+        lda #$00
+        sta rect_col
+        sec
+        jsr draw_rect
+
+        ; Draw current front-shield fill.
+        lda dash_left_levels
+        cmp #DASH_GAUGE_W+1
+        bcc _rfs_width_ok
+        lda #DASH_GAUGE_W
+_rfs_width_ok:
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_SHIELD_COL
+        sta rect_col
+        sec
+        jsr draw_rect
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; redraw_energy_bars - repaint the four energy banks after OOPS-style damage.
+;
+; Original Elite stores ENERGY as one 0..255 value and the dashboard draws it
+; across four banks. This port stores the visible bank widths directly in
+; dash_right_levels[3..6], so damage that spills past the shields repaints
+; those four rows only.
+;---------------------------------------------------------------------------------------
+redraw_energy_bars:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ldx #3                          ; right rows 3..6 are energy banks 1..4
+_reb_loop:
+        stx dd_idx
+        txa
+        asl
+        asl
+        asl
+        clc
+        adc #DASH_RBAR_Y0
+        sta rect_y
+
+        lda #<DASH_RBAR_X
+        sta rect_x
+        lda #>DASH_RBAR_X
+        sta rect_x+1
+        lda #DASH_GAUGE_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_BAR_H
+        sta rect_h
+        lda #$00
+        sta rect_col
+        sec
+        jsr draw_rect
+
+        ldx dd_idx
+        lda dash_right_levels,x
+        cmp #DASH_GAUGE_W+1
+        bcc _reb_width_ok
+        lda #DASH_GAUGE_W
+_reb_width_ok:
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_E_COL
+        sta rect_col
+        sec
+        jsr draw_rect
+
+        ldx dd_idx
+        inx
+        cpx #7
+        bne _reb_loop
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; redraw_al_bar - keep the dashboard's AL gauge in sync with planet altitude.
 ;
 ; Upstream Elite updates ALTIT from the planet distance and feeds it through
