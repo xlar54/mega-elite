@@ -1249,15 +1249,6 @@ bay_init:
         jmp show_status_screen
 
 
-; View name strings + LUT, indexed by cb_current_view (0=front, 1=right,
-; 2=rear, 3=left). All strings padded to 10 chars so they overwrite each
-; other cleanly at row 1 col 15.
-front_view_text:     .text "Front View", $00
-right_view_text:     .text "Right View", $00
-rear_view_text:      .text "Rear View ", $00
-left_view_text:      .text "Left View ", $00
-death_game_over_text:.text "GAME OVER", $00
-
 view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text
 view_name_hi:        .byte >front_view_text, >right_view_text, >rear_view_text, >left_view_text
 
@@ -1279,7 +1270,7 @@ set_view_label:
         sta str_col
         lda #$0d                        ; light green
         sta str_color
-        jmp draw_petscii_string         ; tail call
+        jmp draw_c000_petscii_string    ; tail call
 
 
 ;---------------------------------------------------------------------------------------
@@ -1488,7 +1479,7 @@ hyperspace_countdown_animation:
         lda #23
         bra _hca_store_label_row
 _hca_space_label_row:
-        lda #17
+        lda #16
 _hca_store_label_row:
         sta hyp_label_row
 
@@ -1516,7 +1507,7 @@ _hca_delay:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda #<hyperspace_count_blank_text
         sta str_ptr
@@ -1528,7 +1519,7 @@ _hca_delay:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 
 hyperspace_draw_countdown:
@@ -1542,7 +1533,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda #<hyperspace_count_blank_text
         sta str_ptr
@@ -1554,7 +1545,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda #<hyperspace_label_text
         sta str_ptr
@@ -1566,7 +1557,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda #<hyperspace_system_name
         sta str_ptr
@@ -1578,7 +1569,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda hyp_countdown
         cmp #10
@@ -1702,9 +1693,8 @@ _hdr_done:
 ; hyperspace_arrive - rebuild the in-flight scene at the new system.
 ;
 ; Launch has its own station-mouth animation. Hyperspace arrival should restore
-; a clean front cockpit immediately, seed the normal test ships and planet, and
-; leave the station inactive until the fuller upstream SOLAR/NWSPS placement is
-; ported for arrivals.
+; a clean front cockpit immediately, seed the normal test ships, planet, and the
+; system's first-pass Coriolis station.
 ;---------------------------------------------------------------------------------------
 hyperspace_arrive:
         lda #VIEW_SPACE
@@ -1729,7 +1719,6 @@ hyperspace_arrive:
         sta cb_fire_flash
         sta cb_death_flash
         sta cb_current_view
-        sta station_active
         sta station_scan_visible
         sta planet_occludes_stars
 
@@ -1757,10 +1746,12 @@ hyperspace_arrive:
         jsr spawn_ship
 
         jsr planet_init_hyperspace
+        jsr station_init_hyperspace
         lda #SHIP_TYPE_PLANET
         sta FRIN+2
-        lda #0
+        lda #SHIP_TYPE_STATION
         sta FRIN+3
+        lda #0
         sta FRIN+4
 
         lda #<COBRA_B_INIT_Z
@@ -2240,14 +2231,6 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
-hyperspace_label_text:
-        .text "HYPERSPACE -", $00
-hyperspace_count_blank_text:
-        .text "   ", $00
-hyperspace_blank_text:
-        .text "                                     ", $00
-
-
 ;---------------------------------------------------------------------------------------
 ; player_dock_sequence - first-pass DOENTRY/BAY transition after a valid dock.
 ;

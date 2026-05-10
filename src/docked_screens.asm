@@ -252,7 +252,7 @@ _lcml_use_row:
         sta str_ptr+1
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 _lcml_done:
         rts
 
@@ -352,7 +352,7 @@ draw_data_economy:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_data_government:
         ldx hyperspace_government
@@ -370,7 +370,7 @@ draw_data_government:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_data_tech:
         lda hyperspace_tech_level
@@ -480,7 +480,7 @@ data_draw_suffix_at_cursor:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 data_draw_u16_decimal:
         lda #0
@@ -707,7 +707,7 @@ market_draw_one_row:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         ldx market_draw_index
         txa
@@ -938,7 +938,7 @@ draw_inventory_cash:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_inventory_cargo:
         lda #0
@@ -974,7 +974,7 @@ draw_inventory_cargo_row:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         ldx inventory_cargo_index
         lda commander_cargo,x
@@ -1156,15 +1156,8 @@ trade_draw_item_name_at_prompt:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
-        ldy #0
-_tdin_len:
-        lda (STR_ZP),y
-        beq _tdin_have_len
-        iny
-        jmp _tdin_len
-_tdin_have_len:
-        tya
+        jsr draw_c000_petscii_string
+        jsr c000_strlen
         clc
         adc #15
         sta trade_prompt_unit_col
@@ -1182,7 +1175,7 @@ trade_draw_item_name_at_sell_prompt:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 trade_load_item_unit:
         ldx trade_item_index
@@ -1409,7 +1402,7 @@ trade_show_input_error:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
         jsr trade_delay_error
         DRAWSTR trade_blank_line, 21, 3, $01
         lda #0
@@ -1435,7 +1428,7 @@ trade_show_buy_cash:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 
         lda commander_cash_tenths
         sta market_tenths_lo
@@ -1461,7 +1454,7 @@ trade_show_buy_cash:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 trade_clear_buy_footer:
         DRAWSTR trade_blank_line, 20, 3, $01
@@ -1620,7 +1613,6 @@ draw_equip_screen:
         DRAWSTR equip_prompt, 20,  3, $01
         rts
 
-local_chart_title: .text "SHORT RANGE CHART", $00
 local_chart_name_buf: .fill SYSTEM_NAME_BYTES, 0
 local_label_rows: .fill 25, 0
 local_chart_counter:.byte 0
@@ -1630,24 +1622,6 @@ local_screen_x:    .byte 0
 local_screen_y:    .byte 0
 local_label_row:   .byte 0
 
-data_title_prefix:       .text "DATA ON ", $00
-data_economy_label:      .text "Economy:", $00
-data_government_label:   .text "Government:", $00
-data_tech_label:         .text "Tech.Level:", $00
-data_population_label:   .text "Population:", $00
-data_productivity_label: .text "Gross Productivity: ", $00
-data_radius_label:       .text "Average Radius: ", $00
-data_billion_suffix:     .text "Billion", $00
-data_m_cr_suffix:        .text " M CR", $00
-data_cr_suffix:          .text " Cr", $00
-data_km_suffix:          .text " km", $00
-data_species_human:      .text "(Human Colonials)", $00
-data_species_alien:      .text "(Alien Species)", $00
-data_desc_1:             .text "Lave is most  famous  for  its", $00
-data_desc_2:             .text "vast  rain  forests  and  the", $00
-data_desc_3:             .text "Lavian tree grub.", $00
-data_desc_pending:       .text "Description generation pending.", $00
-
 data_economy_lo:   .byte <data_ec_0, <data_ec_1, <data_ec_2, <data_ec_3
                    .byte <data_ec_4, <data_ec_5, <data_ec_6, <data_ec_7
 data_economy_hi:   .byte >data_ec_0, >data_ec_1, >data_ec_2, >data_ec_3
@@ -1656,32 +1630,6 @@ data_government_lo:.byte <data_gov_0, <data_gov_1, <data_gov_2, <data_gov_3
                    .byte <data_gov_4, <data_gov_5, <data_gov_6, <data_gov_7
 data_government_hi:.byte >data_gov_0, >data_gov_1, >data_gov_2, >data_gov_3
                    .byte >data_gov_4, >data_gov_5, >data_gov_6, >data_gov_7
-
-data_ec_0:  .text "Rich Industrial", $00
-data_ec_1:  .text "Average Industrial", $00
-data_ec_2:  .text "Poor Industrial", $00
-data_ec_3:  .text "Mainly Industrial", $00
-data_ec_4:  .text "Mainly Agricultural", $00
-data_ec_5:  .text "Rich Agricultural", $00
-data_ec_6:  .text "Average Agricultural", $00
-data_ec_7:  .text "Poor Agricultural", $00
-
-data_gov_0: .text "Anarchy", $00
-data_gov_1: .text "Feudal", $00
-data_gov_2: .text "Multi-Government", $00
-data_gov_3: .text "Dictatorship", $00
-data_gov_4: .text "Communist", $00
-data_gov_5: .text "Confederacy", $00
-data_gov_6: .text "Democracy", $00
-data_gov_7: .text "Corporate State", $00
-
-market_title_prefix: .text "Lave", $00
-market_title_suffix: .text " MARKET PRICES", $00
-market_header_product:  .text "PRODUCT", $00
-market_header_unit:     .text "UNIT", $00
-market_header_price:    .text "PRICE", $00
-market_header_quantity: .text "QUANTITY", $00
-market_header_for_sale: .text "FOR SALE", $00
 
 market_name_lo: .byte <market_name_food, <market_name_textiles, <market_name_radio
                 .byte <market_name_slaves, <market_name_liquor, <market_name_lux
@@ -1695,24 +1643,6 @@ market_name_hi: .byte >market_name_food, >market_name_textiles, >market_name_rad
                 .byte >market_name_alloys, >market_name_fire, >market_name_furs
                 .byte >market_name_mineral, >market_name_gold, >market_name_plat
                 .byte >market_name_gems, >market_name_alien
-
-market_name_food:     .text "Food", $00
-market_name_textiles: .text "Textiles", $00
-market_name_radio:    .text "Radioactives", $00
-market_name_slaves:   .text "Slaves", $00
-market_name_liquor:   .text "Liquor/Wines", $00
-market_name_lux:      .text "Luxuries", $00
-market_name_narc:     .text "Narcotics", $00
-market_name_comp:     .text "Computers", $00
-market_name_mach:     .text "Machinery", $00
-market_name_alloys:   .text "Alloys", $00
-market_name_fire:     .text "Firearms", $00
-market_name_furs:     .text "Furs", $00
-market_name_mineral:  .text "Minerals", $00
-market_name_gold:     .text "Gold", $00
-market_name_plat:     .text "Platinum", $00
-market_name_gems:     .text "Gem-Stones", $00
-market_name_alien:    .text "Alien Items", $00
 
 ; QQ23-shaped market table: base price, signed factor/unit, base quantity, mask.
 ; Unit bits match upstream: %00=t, %01=kg, %10=g; bit 7 signs the factor.
@@ -1734,31 +1664,6 @@ market_table:
         .byte 171, 162,  55, %00011111  ; Platinum
         .byte 45,  193, 250, %00001111  ; Gem-Stones
         .byte 53,   15, 192, %00000111  ; Alien Items
-
-inventory_title:     .text "INVENTORY", $00
-inv_fuel_label:      .text "Fuel:", $00
-inv_cash_label:      .text "Cash:", $00
-
-buy_prompt_prefix:   .text "Quantity Of ", $00
-
-sell_title:          .text "SELL CARGO", $00
-sell_no_cargo:       .text "No Cargo", $00
-sell_prompt_prefix:  .text "Sell ", $00
-sell_prompt_suffix:  .text "? Y/N", $00
-trade_blank_line:    .text "                                  ", $00
-trade_quantity_error:.text "Quantity?", $00
-trade_cargo_error:   .text "Cargo?", $00
-trade_cash_error:    .text "Cash?", $00
-
-equip_title:         .text "EQUIP SHIP", $00
-equip_row_1:         .text "1 Fuel                    0.0", $00
-equip_row_2:         .text "2 Missile                30.0", $00
-equip_row_3:         .text "3 Large Cargo Bay       400.0", $00
-equip_row_4:         .text "4 E.C.M.System          600.0", $00
-equip_row_5:         .text "5 Extra Pulse Lasers    400.0", $00
-equip_row_6:         .text "6 Extra Beam Lasers    1000.0", $00
-equip_row_7:         .text "7 Fuel Scoops           525.0", $00
-equip_prompt:        .text "Item?", $00
 
 data_u16_value_lo:   .byte 0
 data_u16_value_hi:   .byte 0

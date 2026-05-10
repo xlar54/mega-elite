@@ -38,6 +38,8 @@ PLANET_STAR_OCCLUSION_ENABLED = 1
 ; that is simply z = -256, so looking rear immediately after launch shows a
 ; large station receding behind us.
 STATION_INIT_Z      = 256
+STATION_HYPER_Z_OFFSET_HI = 32
+STATION_HYPER_X_OFFSET_HI = 16
 STATION_COLOR       = $0d
 STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
@@ -292,6 +294,68 @@ station_init:
         lda #0
         sta station_scan_visible
         sta station_spin_tick
+
+        lda #<station_nosev
+        sta cur_orient_ptr
+        lda #>station_nosev
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_init_hyperspace - seed the system's Coriolis after hyperspace arrival.
+;
+; Launch uses the special TT110/NWSPS placement behind the player. A normal
+; system bubble needs its main station in front, near the planet. This is still
+; a first-pass stand-in for upstream's later safe-zone/station spawn, but it
+; keeps every populated system from being stationless after a jump.
+;---------------------------------------------------------------------------------------
+station_init_hyperspace:
+        lda #1
+        sta station_active
+        jsr clear_station_slot
+
+        lda #0
+        sta station_x_lo
+        sta station_y_lo
+        sta station_z_lo
+        sta station_z_sgn
+        sta station_scan_visible
+        sta station_spin_tick
+
+        ; Place the station on the planet approach lane, but closer and with
+        ; a small seeded lateral offset so its wireframe does not overlap the
+        ; planet disc immediately after arrival.
+        lda planet_x_hi
+        lsr
+        clc
+        adc #STATION_HYPER_X_OFFSET_HI
+        sta station_x_hi
+        lda current_system_seed+3
+        and #$01
+        beq _sih_right
+        lda #$80
+        bra _sih_store_x_sign
+_sih_right:
+        lda #0
+_sih_store_x_sign:
+        sta station_x_sgn
+
+        lda planet_y_hi
+        lsr
+        sta station_y_hi
+        lda planet_y_sgn
+        sta station_y_sgn
+
+        lda planet_z_hi
+        sec
+        sbc #STATION_HYPER_Z_OFFSET_HI
+        bcs _sih_store_z
+        lda #STATION_HYPER_Z_OFFSET_HI
+_sih_store_z:
+        sta station_z_hi
 
         lda #<station_nosev
         sta cur_orient_ptr

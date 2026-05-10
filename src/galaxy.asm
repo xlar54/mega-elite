@@ -557,6 +557,7 @@ _gbn_copy:
         lda #0
         sta gal_name_pos
 
+        jsr c000_map_in                 ; gal_name_pairs lives in the mapped bank.
 _gbn_loop:
         lda gal_name_seed+5
         and #%00011111
@@ -573,7 +574,7 @@ _gbn_skip_pair:
         jsr galaxy_twist_name_seed
         dec gal_name_count
         bne _gbn_loop
-        rts
+        jmp c000_map_out
 
 galaxy_append_name_char:
         cmp #$3f                         ; '?' marks a suppressed second char
@@ -630,9 +631,6 @@ galaxy_twist_name_seed:
 ; Galaxy 0, system 0 (Tibedied), copied from upstream QQ21 defaults.
 galaxy_seed0:
         .byte $4a, $5a, $48, $02, $53, $b7
-
-gal_name_pairs:
-        .text "ALLEXEGEZACEBISOUSESARMAINDIREA?ERATENBERALAVETIEDORQUANTEISRION"
 
 gal_selected_seed:            .fill 6, 0
 gal_name_seed:                .fill 6, 0

@@ -1,6 +1,7 @@
 *.lbl
 *.lst
 target/
+todelete/
 temp_c64_elite/
 src/generated/
 __pycache__/

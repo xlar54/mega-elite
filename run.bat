@@ -8,16 +8,12 @@ del target\OVL* 2>nul
 .\64tass.exe --cbm-prg -a src\main.asm -l target\main.lbl -L target\main.lst -o target\mega-elite
 if errorlevel 1 exit /b 1
 
-.\64tass.exe --cbm-prg -a src\overlays\ovl_test.asm -o target\OVLTEST
-if errorlevel 1 exit /b 1
-
-.\64tass.exe --cbm-prg -a src\overlays\ovl_docked.asm -l target\ovl_docked.lbl -L target\ovl_docked.lst -o target\OVLDOCK
-if errorlevel 1 exit /b 1
+rem Overlay PRGs are disabled for the resident-memory experiment.  The docked
+rem screen bodies are linked into MEGA-ELITE directly while we test using RAM
+rem above the old ROM boundary instead of swapping code from disk.
 
 cd target
 ..\c1541.exe -format "mega-elite,01" d81 mega-elite.d81
 ..\c1541.exe -attach mega-elite.d81 -write mega-elite mega-elite
-..\c1541.exe -attach mega-elite.d81 -write OVLTEST OVLTEST
-..\c1541.exe -attach mega-elite.d81 -write OVLDOCK OVLDOCK
 cd ..
 C:\Emulation\Mega65\xmega65.exe -8 C:\Users\scott\repos\mega-elite\target\mega-elite.d81 -hdosvirt true -autoload true

@@ -1192,8 +1192,9 @@ DASH_RBAR_X     = 244                   ; col 30 -- 4px past DASH_RDIV
 
 ;---------------------------------------------------------------------------------------
 ; dashboard_setup_labels - call once, before animate_cobra. Walks dash_label_table
-; (4 bytes per entry: ptr_lo, ptr_hi, row, col) and renders each via
-; draw_petscii_string. Labels go into screen RAM so they outlive clear_bitmap.
+; (4 bytes per entry: ptr_lo, ptr_hi, row, col) and renders each via the
+; mapped-safe string wrapper. Labels go into screen RAM so they outlive
+; clear_bitmap.
 ;
 ; The first 6 entries are the left panel, the next 7 are the right panel,
 ; and the final entry is the scanner title.
@@ -1227,7 +1228,7 @@ _dsl_white:
 _dsl_have_color:
         sta str_color
         stx _dsl_idx
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
         ldx _dsl_idx
         txa
         clc
@@ -2584,22 +2585,6 @@ dash_right_levels:  .byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
 dash_left_colors:   .byte DASH_SHIELD_COL, DASH_SHIELD_COL, DASH_FUEL_COL, DASH_FUEL_COL, DASH_FUEL_COL, DASH_AL_COL
 dash_right_colors:  .byte DASH_SP_COL, DASH_RC_COL, DASH_RC_COL, DASH_E_COL, DASH_E_COL, DASH_E_COL, DASH_E_COL
 
-
-; Label strings (PETSCII, terminated 0). Two-char codes mirroring C64 Elite gauges.
-fs_lbl: .text "FS", $00
-as_lbl: .text "AS", $00
-fu_lbl: .text "FU", $00
-ct_lbl: .text "CT", $00
-lt_lbl: .text "LT", $00
-al_lbl: .text "AL", $00
-sp_lbl: .text "SP", $00
-rl_lbl: .text "RL", $00
-dc_lbl: .text "DC", $00
-e1_lbl: .text "1", $00
-e2_lbl: .text "2", $00
-e3_lbl: .text "3", $00
-e4_lbl: .text "4", $00
-elite_dash_lbl: .text "ELITE", $00
 
 DASH_RLBL_COL   = 37                    ; right-panel label column (x = 296)
 

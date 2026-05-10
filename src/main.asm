@@ -71,7 +71,8 @@ MODE_NCM40              = 5
 MODE_NCM80              = 6
 
 ;---------------------------------------------------------------------------------------
-; DRAWSTR <label>, <row>, <col>, <color> -- shorthand for a draw_petscii_string call.
+; DRAWSTR <label>, <row>, <col>, <color> -- shorthand for a mapped-safe
+; draw_petscii_string call. Labels can live in normal RAM or the $C000 bank.
 ;---------------------------------------------------------------------------------------
 DRAWSTR .macro label, row, col, color
         lda #<\label
@@ -84,7 +85,7 @@ DRAWSTR .macro label, row, col, color
         sta str_col
         lda #\color
         sta str_color
-        jsr draw_petscii_string
+        jsr draw_c000_petscii_string
 .endm
 
 ;=======================================================================================
@@ -107,12 +108,19 @@ DRAWSTR .macro label, row, col, color
 ; (Y/N)?") -> cockpit game loop -> back to BASIC.
 ;=======================================================================================
 main_entry:
+        sei
         cld
 
         ; MEGA65 boots in C64-compat mode at 3.5MHz; switch to native 40MHz so the
         ; rotation/projection math actually keeps up with a 320x200 frame.
         lda #65
         sta $00
+
+        ; Probe whether code/data loaded under the old ROM area can execute.
+        ; MEGA65 MAP works in 8K blocks, so this briefly maps $C000-$DFFF as
+        ; RAM, calls a tiny routine at $C100, then immediately restores the
+        ; normal map before any VIC/CIA/SID access in $D000-$DFFF.
+        jsr c000_call_canary
 
         ; Pin CIA1 port directions for keyboard scan: PRA = output (we write
         ; row-select bytes to $DC00), PRB = input (we read column states from
@@ -157,6 +165,8 @@ _main_title:
         lda game_exit_reason
         cmp #GAME_EXIT_TITLE
         beq _main_title
+        lda #$37                        ; restore BASIC+KERNAL before returning
+        sta $01
         cli
 
         lda #MODE_BASIC
@@ -214,13 +224,7 @@ _wv2:
         bpl _wv2
         rts
 
-;---------------------------------------------------------------------------------------
-; PETSCII text strings (null-terminated) used by the cockpit screens.
-;---------------------------------------------------------------------------------------
-elite_banner:      .text "---- E L I T E ----", $00                     ; 19
-load_cmdr_text:    .text "Load New Commander (Y/N)?", $00               ; 25
-copyright_text:    .text "(C) D.Braben & I.Bell 1985", $00              ; 26
-cobra_header:      .text "Front View", $00                              ; 10
+c000_canary_result:.byte $00
 
 ;---------------------------------------------------------------------------------------
 ; SNE - Elite's 32-byte sine lookup table, sliced straight from upstream LODATA.bin.
@@ -269,16 +273,15 @@ act_table:
 ;                  + respawn_ship.
 ;   celestial    - planet/station-sized world objects that use the same
 ;                  camera-frame position model as ships.
-;   overlay      - disk-loaded overlay manager.  The first pass loads PRG
-;                  modules directly from unit 8 into the fixed $A000-$BFFF
-;                  window; real callers land after resident code is moved
-;                  below $A000.
+;   c000_bank    - mapped resident code/data above the old ROM boundary.
+;                  MEGA65 MAP exposes $C000-$DFFF as RAM only while wrappers
+;                  are running; code there must not touch $D000 I/O.
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
 ;                  explosion, gauges, scanner, compass); scanner_update
 ;                  iterates the slot list via _su_undraw_one /
 ;                  _su_redraw_one helpers.
-;   docked stubs - resident wrappers that load OVLDOCK and dispatch to the
-;                  requested docked/status/chart page.
+;   docked stubs - stable show_* entry points for status/chart/trade pages.
+;                  They currently jump to resident screen bodies directly.
 ;   flight_loop  - animate_cobra (the per-frame in-cockpit loop) and
 ;                  load_commander_screen (the title/attract loop).
 ;   tactics      - per-ship "turn toward player" AI (tactics_update,
@@ -294,10 +297,11 @@ act_table:
         .include "celestial.asm"
         .include "commander.asm"
         .include "galaxy.asm"
-        .include "overlay.asm"
         .include "cockpit.asm"
         .include "galactic_chart.asm"
-        .include "docked_overlay_stubs.asm"
+        .include "docked_screen_stubs.asm"
+        .include "status_screen.asm"
+        .include "docked_screens.asm"
         .include "flight_loop.asm"
         .include "tactics.asm"
         .include "stars.asm"
@@ -307,12 +311,10 @@ act_table:
 ; Graphics library (copied from m65-fcm; do not edit in place - re-sync from upstream).
 ;=======================================================================================
         .include "graphics/fcm.asm"
-;        .include "graphics/ncm_scroll.asm"
         .include "graphics/text.asm"
         .include "graphics/bitmap.asm"
 fill_hline = draw_line
         .include "graphics/rectangle.asm"
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
-;        .include "graphics/polygon.asm"
-;        .include "graphics/floodfill.asm"
+        .include "c000_bank.asm"

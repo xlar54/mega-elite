@@ -72,7 +72,7 @@ draw_status_condition:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_status_fuel:
         lda commander_fuel_tenths
@@ -134,7 +134,7 @@ draw_status_cash:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_status_legal:
         ldx commander_legal_status
@@ -152,7 +152,7 @@ draw_status_legal:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_status_rating:
         ldx commander_rating
@@ -170,7 +170,7 @@ draw_status_rating:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_petscii_string
+        jmp draw_c000_petscii_string
 
 draw_status_equipment:
         lda commander_equipment_flags

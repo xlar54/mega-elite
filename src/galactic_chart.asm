@@ -358,9 +358,6 @@ _gcdup_print:
 _gcdup_skip:
         rts
 
-gal_chart_title:       .text "GALACTIC CHART   1", $00
-gal_chart_distance_label:.text "Distance:", $00
-
 gal_chart_counter:     .byte 0
 gal_chart_cx:          .word 0
 gal_chart_cy:          .byte 0

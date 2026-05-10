@@ -73,31 +73,6 @@ commander_legal_status:    .byte LEGAL_CLEAN
 commander_rating:          .byte RATING_HARMLESS
 commander_equipment_flags: .byte EQUIP_FRONT_PULSE
 
-status_title_prefix:       .text "COMMANDER ", $00
-status_colon_text:         .text ":", $00
-status_present_label:      .text "Present System", $00
-status_hyper_label:        .text "Hyperspace System", $00
-status_condition_label:    .text "Condition", $00
-status_fuel_label:         .text "Fuel:", $00
-status_light_years_suffix: .text " Light Years", $00
-status_cash_label:         .text "Cash:     ", $00
-status_legal_label:        .text "Legal Status: ", $00
-status_rating_label:       .text "Rating: ", $00
-status_equipment_text:     .text "EQUIPMENT:", $00
-
-condition_docked_text:     .text "Docked", $00
-condition_green_text:      .text "Green", $00
-condition_yellow_text:     .text "Yellow", $00
-condition_red_text:        .text "Red", $00
-
-legal_clean_text:          .text "Clean", $00
-legal_offender_text:       .text "Offender", $00
-legal_fugitive_text:       .text "Fugitive", $00
-
-rating_harmless_text:      .text "Harmless", $00
-
-equip_front_pulse_text:    .text "Front Pulse Laser", $00
-
 condition_text_lo:         .byte <condition_docked_text, <condition_green_text
                            .byte <condition_yellow_text, <condition_red_text
 condition_text_hi:         .byte >condition_docked_text, >condition_green_text

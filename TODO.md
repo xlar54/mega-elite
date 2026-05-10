@@ -91,13 +91,29 @@ Last updated: 2026-05-09
       `get_pixel` were removed from the linked build. The game keeps only
       bitmap40 setup, PETSCII string drawing, plotting/lines, flat rectangles,
       circles, and ellipses.
+- [x] Unlinked graphics source modules parked under
+      `todelete/graphics_unused/` (`polygon`, `floodfill`, NCM scroll, NCM,
+      gradient, gradfill); stale commented includes removed from `main.asm`.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
-- [ ] Overlay infrastructure in progress on branch `overlay`: reserve a fixed
-      `$A000-$BFFF` overlay window, load overlay PRG files directly from unit 8
-      via KERNAL LOAD, and keep persistent game state resident. `overlay.asm`
-      and `OVLTEST` are in place; `OVLDOCK` now owns the docked/status screen
-      bodies while resident code calls small `show_*` wrappers.
+- [~] Mapped resident high-memory bank in progress on branch `overlay`:
+      disk overlays are disabled for now. The main PRG can load code/data under
+      the old ROM window, proven by a `$C100` canary. `src/c000_bank.asm`
+      contains resident wrappers that briefly MAP `$C000-$DFFF` as RAM, call
+      pure high-bank code/data, then unmap so `$D000-$DFFF` is I/O again.
+      Static title, cockpit, flight-view, hyperspace, status, chart, market,
+      inventory, buy/sell, data, equipment strings, and the galaxy name digram
+      table now live in the mapped bank; low-bank pointer tables and mutable
+      state stay resident. Current build map: low resident code/data ends at
+      `$AF22`, leaving `$AF23-$C0FF` clear, while the mapped bank uses
+      `$C100-$C74A`. Future candidates are
+      pure lookup tables and helpers that do not touch hardware; rendering,
+      input, audio, raster waits, and MEGA65 `$D7xx` math-register code must
+      stay below `$C000` or run only while unmapped.
+- [x] Removed obsolete disk-overlay experiment sources from the active tree:
+      `src/overlay.asm` and `src/overlays/*.asm` are parked under
+      `todelete/overlay_experiment/`. The live docked screen wrappers are now
+      `src/docked_screen_stubs.asm`.
 
 ## Path To A Minimum Playable Elite
 
@@ -174,9 +190,10 @@ Suggested order:
    viewport, consumes fuel, commits the selected hyperspace system as the
    current system, invalidates the station market cache, recalls the chart
    cursor to the new current system, and rebuilds the flight bubble without
-   replaying the launch tunnel. Still TODO: exact upstream break-pattern
-   tunnel, misjump chance, post-jump station placement from `SOLAR` /
-   `NWSPS`, and `CTRL-H` galactic hyperdrive.
+   replaying the launch tunnel. Hyperspace arrival now seeds a first-pass
+   Coriolis near the new planet so every system has a station. Still TODO:
+   exact upstream break-pattern tunnel, misjump chance, exact `SOLAR` /
+   `NWSPS` safe-zone station spawn, and `CTRL-H` galactic hyperdrive.
 
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
@@ -455,11 +472,12 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
 - [ ] Asteroids: spawn occasionally; mineable with mining laser + scoops.
 - [~] Coriolis station: first-pass launch station renders behind the player
-      and appears as a green scanner contact. It now mirrors the ship path for
-      player-frame orient rotation plus periodic TIDY cleanup, but still TODO:
-      sphere-trigger safety zone, entry tunnel collision, "S" indicator on
-      compass/scanner when in range, and migration into a real FRIN/K% station
-      slot.
+      and appears as a green scanner contact. Hyperspace arrivals now seed a
+      Coriolis near the current system's planet and register it in FRIN. It
+      mirrors the ship path for player-frame orient rotation plus periodic
+      TIDY cleanup, but still TODO: exact `SOLAR` / `NWSPS` station-safe-zone
+      placement, entry tunnel collision, "S" indicator on compass/scanner when
+      in range, and final migration through the generic INWK ship walker.
 - [ ] Dodec ("Dodo") station variant for advanced systems.
 
 ## Universe / Galaxy
