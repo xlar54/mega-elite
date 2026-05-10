@@ -86,12 +86,14 @@ Last updated: 2026-05-09
       carries negative type markers for those slots, and the current ship-only
       walkers skip them while their specialised update/render routines remain
       in `celestial.asm` until full planet/station dispatch is ported. After
-      hyperspace the station is no longer spawned immediately; the planet lane
-      now triggers an SSPR/NWSPS-shaped safe-zone spawn, the compass switches
-      from planet to station while that safe zone is active, and systems with
-      tech level 10+ select a Dodo station instead of a Coriolis. The station
-      is removed again at the upstream `FAROF` limit (any high-byte axis >
-      224), which clears the scanner contact and purple station-safe `S`.
+      hyperspace the station is no longer spawned immediately; an
+      SSPR/NWSPS-shaped safe-zone test computes the station candidate from the
+      planet vector plus the planet nose vector (adjusted for this port's +z
+      convention), the compass switches from planet to station while that safe
+      zone is active, and systems with tech level 10+ select a Dodo station
+      instead of a Coriolis. The station is removed again at the upstream
+      `FAROF` limit (any high-byte axis > 224), which clears the scanner
+      contact and purple station-safe `S`.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -199,9 +201,8 @@ Suggested order:
    replaying the launch tunnel. Hyperspace arrival now starts stationless,
    then the planet approach triggers an SSPR/NWSPS-shaped station spawn;
    tech level 10+ systems use a Dodo station, lower-tech systems use Coriolis.
-   Still TODO: exact upstream break-pattern tunnel, misjump chance, exact
-   planet-centre-plus-2*nosev station placement, and `CTRL-H` galactic
-   hyperdrive.
+   Still TODO: exact upstream break-pattern tunnel, misjump chance, and
+   `CTRL-H` galactic hyperdrive.
 
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
@@ -480,14 +481,15 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
 - [ ] Asteroids: spawn occasionally; mineable with mining laser + scoops.
-- [~] Coriolis station: first-pass launch station renders behind the player
-      and appears as a green scanner contact. Hyperspace arrivals now seed a
-      Coriolis near the current system's planet and register it in FRIN. It
+- [~] Coriolis/Dodo station: first-pass launch station renders behind the
+      player and appears as a green scanner contact. Hyperspace arrivals now
+      start stationless; the `SOLAR` / `NWSPS`-shaped safe-zone path computes
+      the station candidate from the planet vector plus nose vector, registers
+      it in FRIN when all high bytes are in range, selects Dodo for tech level
+      10+, and drives the compass/safe-zone `S` indicator while active. It
       mirrors the ship path for player-frame orient rotation plus periodic
-      TIDY cleanup, but still TODO: exact `SOLAR` / `NWSPS` station-safe-zone
-      placement, entry tunnel collision, "S" indicator on compass/scanner when
-      in range, and final migration through the generic INWK ship walker.
-- [ ] Dodec ("Dodo") station variant for advanced systems.
+      TIDY cleanup, but still TODO: entry tunnel collision and final migration
+      through the generic INWK ship walker.
 
 ## Universe / Galaxy
 

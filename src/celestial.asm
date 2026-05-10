@@ -38,15 +38,11 @@ PLANET_STAR_OCCLUSION_ENABLED = 1
 ; that is simply z = -256, so looking rear immediately after launch shows a
 ; large station receding behind us.
 STATION_INIT_Z      = 256
-STATION_HYPER_Z_OFFSET_HI = 32
-STATION_HYPER_X_OFFSET_HI = 16
 ; Original Elite does not place the post-hyperspace station immediately.
 ; The main loop sets SSPR and calls NWSPS once the planet is close enough to
-; count as the station safe zone. These high-byte thresholds are the current
-; 16-bit-world analogue of upstream's "all hi bytes < 192" test, tuned so the
-; station appears after flying toward the planet instead of right on arrival.
-STATION_SAFE_ZONE_Z_HI  = 96
-STATION_SAFE_ZONE_XY_HI = 112
+; count as the station safe zone. It tests the candidate station position,
+; not the planet centre, against "all hi bytes < 192".
+STATION_SAFE_ZONE_POINT_HI = 96
 STATION_FAROF_HI        = 224           ; upstream FAROF removes ships beyond this
 STATION_COLOR       = $0d
 STATION_TIDY_PHASE  = 2
@@ -330,51 +326,189 @@ station_init_hyperspace:
         jsr clear_station_slot
 
         lda #0
-        sta station_x_lo
-        sta station_y_lo
-        sta station_z_lo
-        sta station_z_sgn
         sta station_scan_visible
         sta station_spin_tick
 
-        ; Place the station on the planet approach lane, but closer and with
-        ; a small seeded lateral offset so its wireframe does not overlap the
-        ; planet disc immediately after arrival.
+        jsr station_place_from_planet_nosev
+        jsr station_copy_planet_orient_for_spawn
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_place_from_planet_nosev - calculate the upstream NWSPS spawn point.
+;
+; Original Elite copies the planet INWK, then calls MAS1 three times to place
+; the station at:
+;
+;   station_pos = planet_pos + 2 * planet_nosev
+;
+; In upstream, that nose basis is in the same practical scale as the planet
+; radius used by PLANET. In this port the orientation basis is normalised
+; ($6000 = 1.0), while PLANET_WORLD_RADIUS is $0c00, so the matching offset is:
+;
+;   2 * radius / $6000 = $1800 / $6000 = 1/4 orientation unit
+;
+; Upstream's fresh nose points along -z (toward the camera). This port uses
+; +z as forward, so the equivalent near-side point is:
+;
+;   station_pos = planet_pos - (planet_nosev / 4)
+;
+; The helper below is a direct sign-magnitude 16-bit add/subtract of the
+; planet coordinate and the scaled orientation component.
+;---------------------------------------------------------------------------------------
+station_place_from_planet_nosev:
+        lda planet_x_lo
+        sta spn_pos_lo
         lda planet_x_hi
-        lsr
-        clc
-        adc #STATION_HYPER_X_OFFSET_HI
+        sta spn_pos_hi
+        lda planet_x_sgn
+        sta spn_pos_sgn
+        lda planet_nosev+0
+        sta spn_nose_lo
+        lda planet_nosev+1
+        eor #$80
+        sta spn_nose_hi
+        jsr station_axis_add_spawn_offset
+        lda spn_out_lo
+        sta station_x_lo
+        lda spn_out_hi
         sta station_x_hi
-        lda current_system_seed+3
-        and #$01
-        beq _sih_right
-        lda #$80
-        bra _sih_store_x_sign
-_sih_right:
-        lda #0
-_sih_store_x_sign:
+        lda spn_out_sgn
         sta station_x_sgn
 
+        lda planet_y_lo
+        sta spn_pos_lo
         lda planet_y_hi
-        lsr
-        sta station_y_hi
+        sta spn_pos_hi
         lda planet_y_sgn
+        sta spn_pos_sgn
+        lda planet_nosev+2
+        sta spn_nose_lo
+        lda planet_nosev+3
+        eor #$80
+        sta spn_nose_hi
+        jsr station_axis_add_spawn_offset
+        lda spn_out_lo
+        sta station_y_lo
+        lda spn_out_hi
+        sta station_y_hi
+        lda spn_out_sgn
         sta station_y_sgn
 
+        lda planet_z_lo
+        sta spn_pos_lo
         lda planet_z_hi
-        sec
-        sbc #STATION_HYPER_Z_OFFSET_HI
-        bcs _sih_store_z
-        lda #STATION_HYPER_Z_OFFSET_HI
-_sih_store_z:
+        sta spn_pos_hi
+        lda planet_z_sgn
+        sta spn_pos_sgn
+        lda planet_nosev+4
+        sta spn_nose_lo
+        lda planet_nosev+5
+        eor #$80
+        sta spn_nose_hi
+        jsr station_axis_add_spawn_offset
+        lda spn_out_lo
+        sta station_z_lo
+        lda spn_out_hi
         sta station_z_hi
+        lda spn_out_sgn
+        sta station_z_sgn
+        rts
 
-        lda #<station_nosev
-        sta cur_orient_ptr
-        lda #>station_nosev
-        sta cur_orient_ptr+1
+
+;---------------------------------------------------------------------------------------
+; station_copy_planet_orient_for_spawn - seed station axes from the planet.
+;
+; NWSPS starts from the planet INWK. Because station_place_from_planet_nosev
+; already scales and inverts the offset for this port's +z-forward convention, the
+; station nose can keep the planet nose basis and still point back toward the
+; planet. This preserves the same relationship as upstream's "add +2*nosev,
+; then flip station nose signs" sequence.
+;---------------------------------------------------------------------------------------
+station_copy_planet_orient_for_spawn:
+        ldy #17
+_scpos_loop:
+        lda planet_nosev,y
+        sta station_nosev,y
+        dey
+        bpl _scpos_loop
+        rts
+
+
+station_axis_add_spawn_offset:
+        lda spn_nose_hi
+        and #$80
+        sta spn_delta_sgn
+
+        lda spn_nose_hi
+        and #$7f
+        lsr
+        sta spn_delta_hi
+        lda spn_nose_lo
+        ror
+        lsr spn_delta_hi
+        ror
+        sta spn_delta_lo
+
+        lda spn_pos_sgn
+        eor spn_delta_sgn
+        bmi _saa_subtract
+
+        lda spn_pos_lo
+        clc
+        adc spn_delta_lo
+        sta spn_out_lo
+        lda spn_pos_hi
+        adc spn_delta_hi
+        sta spn_out_hi
+        bcc _saa_store_add_sign
+        lda #$ff
+        sta spn_out_lo
+        sta spn_out_hi
+_saa_store_add_sign:
+        lda spn_pos_sgn
+        sta spn_out_sgn
+        rts
+
+_saa_subtract:
+        lda spn_pos_hi
+        cmp spn_delta_hi
+        bcc _saa_delta_bigger
+        bne _saa_pos_bigger
+        lda spn_pos_lo
+        cmp spn_delta_lo
+        bcc _saa_delta_bigger
+        beq _saa_zero
+
+_saa_pos_bigger:
+        lda spn_pos_lo
+        sec
+        sbc spn_delta_lo
+        sta spn_out_lo
+        lda spn_pos_hi
+        sbc spn_delta_hi
+        sta spn_out_hi
+        lda spn_pos_sgn
+        sta spn_out_sgn
+        rts
+
+_saa_delta_bigger:
+        lda spn_delta_lo
+        sec
+        sbc spn_pos_lo
+        sta spn_out_lo
+        lda spn_delta_hi
+        sbc spn_pos_hi
+        sta spn_out_hi
+        lda spn_delta_sgn
+        sta spn_out_sgn
+        rts
+
+_saa_zero:
         lda #0
-        jsr set_orientation_from_yaw
+        sta spn_out_lo
+        sta spn_out_hi
+        sta spn_out_sgn
         rts
 
 
@@ -417,25 +551,32 @@ station_maybe_spawn:
         and #31
         bne _sms_done
 
-        ; Only create the station while the planet is in front of us.
-        lda planet_z_sgn
-        bmi _sms_done
-
-        lda planet_z_hi
-        cmp #STATION_SAFE_ZONE_Z_HI
-        bcs _sms_done
-        lda planet_x_hi
-        cmp #STATION_SAFE_ZONE_XY_HI
-        bcs _sms_done
-        lda planet_y_hi
-        cmp #STATION_SAFE_ZONE_XY_HI
-        bcs _sms_done
-
+        ; As in upstream, test the station candidate point after adding the
+        ; planet nose offset. If any axis high byte is >= 192, the candidate is
+        ; not yet inside the safe-zone cube.
         jsr station_init_hyperspace
+        lda station_x_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _sms_reject
+        lda station_y_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _sms_reject
+        lda station_z_hi
+        cmp #STATION_SAFE_ZONE_POINT_HI
+        bcs _sms_reject
+
         lda #SHIP_TYPE_STATION
         sta FRIN+3
         lda #0
         sta FRIN+4
+        rts
+
+_sms_reject:
+        lda #0
+        sta station_active
+        sta station_safe_zone
+        sta station_scan_visible
+        sta compass_target_is_station
 _sms_done:
         rts
 
@@ -2064,9 +2205,20 @@ station_scan_x:      .byte 0
 station_scan_dot_y:  .byte 0
 station_scan_base_y: .byte 0
 station_scan_visible: .byte 0
+spn_pos_lo:         .byte 0
+spn_pos_hi:         .byte 0
+spn_pos_sgn:        .byte 0
+spn_nose_lo:        .byte 0
+spn_nose_hi:        .byte 0
+spn_delta_lo:       .byte 0
+spn_delta_hi:       .byte 0
+spn_delta_sgn:      .byte 0
+spn_out_lo:         .byte 0
+spn_out_hi:         .byte 0
+spn_out_sgn:        .byte 0
 
-; Current compass target. Planet owns this until station/safe-zone support is
-; added, at which point station code should overwrite it while SSPR is active.
+; Current compass target. Planet owns this normally; the station overwrites it
+; while SSPR/safe-zone state is active.
 compass_target_x_hi:  .byte 0
 compass_target_x_sgn: .byte 0
 compass_target_y_hi:  .byte 0
