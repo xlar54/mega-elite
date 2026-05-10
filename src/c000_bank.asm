@@ -273,3 +273,10 @@ equip_row_5:         .text "5 Extra Pulse Lasers    400.0", $00
 equip_row_6:         .text "6 Extra Beam Lasers    1000.0", $00
 equip_row_7:         .text "7 Fuel Scoops           525.0", $00
 equip_prompt:        .text "Item?", $00
+
+;---------------------------------------------------------------------------------------
+; Original C64 title music data. The low-bank title player fetches this while the
+; $C000-$DFFF RAM window is mapped, then immediately unmaps before touching SID.
+;---------------------------------------------------------------------------------------
+title_theme_musicstart:
+        .binary "../temp_c64_elite/1-source-files/music/gma/C.THEME.bin"
