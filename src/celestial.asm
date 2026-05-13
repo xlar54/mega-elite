@@ -51,8 +51,8 @@ STATION_ROLL_SIGN   = $80
 STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll untouched
 STATION_DOCK_X_MAX  = 127              ; original close cube: all lo bytes < 128
 STATION_DOCK_Y_MAX  = 127
-STATION_DOCK_Z_MAX  = 160              ; slot face is one station radius from centre
-STATION_DOCK_NOSE_MIN = 86             ; original nosev_z >= 214 => |z| >= 86
+STATION_DOCK_Z_MAX  = 127
+STATION_DOCK_NOSE_MIN = 214            ; original ISDK: nosev_z_hi >= 214
 STATION_DOCK_ROOF_MIN = 80             ; original uses |roofv_x_hi| >= 80
 STATION_DOCK_CRASH_SPEED = 5           ; original MA62: DELTA >= 5 -> DEATH
 STATION_DOCK_RESULT_DOCK  = 1
@@ -288,6 +288,8 @@ station_init:
         lda #1
         sta station_active
         sta station_safe_zone
+        lda #0
+        sta station_hostile
         jsr station_select_blueprint
         jsr clear_station_slot
 
@@ -306,7 +308,6 @@ station_init:
         lda #0
         sta station_scan_visible
         sta station_spin_tick
-        sta station_dock_blocked
 
         lda #<station_nosev
         sta cur_orient_ptr
@@ -328,13 +329,14 @@ station_init_hyperspace:
         lda #1
         sta station_active
         sta station_safe_zone
+        lda #0
+        sta station_hostile
         jsr station_select_blueprint
         jsr clear_station_slot
 
         lda #0
         sta station_scan_visible
         sta station_spin_tick
-        sta station_dock_blocked
 
         jsr station_place_from_planet_nosev
         jsr station_copy_planet_orient_for_spawn
@@ -576,12 +578,14 @@ station_maybe_spawn:
         sta FRIN+3
         lda #0
         sta FRIN+4
+        sta FRIN+5
         rts
 
 _sms_reject:
         lda #0
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta station_scan_visible
         sta compass_target_is_station
 _sms_done:
@@ -790,10 +794,12 @@ _srf_remove:
         lda #0
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta station_scan_visible
         sta compass_target_is_station
         sta FRIN+3
         sta FRIN+4
+        sta FRIN+5
         sec
         rts
 
@@ -988,11 +994,8 @@ station_check_dock:
         lda station_active
         beq _scd_no
 
-        ; Original pre-ISDK proximity gate: all high bytes clear and x/y low
-        ; bytes below 128. The C64's coarse cube runs ISDK once the station is
-        ; close; here the z threshold is the Coriolis slot face distance so the
-        ; full tunnel starts as the player crosses the visible mouth, not after
-        ; the station centre has moved inside the player.
+        ; Original pre-ISDK proximity gate: all high bytes clear and all three
+        ; low bytes below 128.
         lda station_x_hi
         ora station_y_hi
         ora station_z_hi
@@ -1001,10 +1004,6 @@ station_check_dock:
         bmi _scd_no
         lda station_y_lo
         bmi _scd_no
-
-        ; Only a station in front of the current flight frame can dock.
-        lda station_z_sgn
-        bmi _scd_failed_close
 
         lda station_x_lo
         cmp #STATION_DOCK_X_MAX+1
@@ -1016,34 +1015,37 @@ station_check_dock:
         cmp #STATION_DOCK_Z_MAX+1
         bcs _scd_no
 
-        ; If this approach has already made bad low-speed hull contact, stay
-        ; in the collision path until the player backs out of the contact
-        ; volume. Otherwise station rotation can turn a side scrape into a
-        ; valid tunnel entry a few frames later.
-        lda station_dock_blocked
-        bne _scd_failed_close
+        ; ISDK check 1: a hostile station refuses docking. The normal
+        ; failed-docking path below handles the scrape/crash.
+        lda station_hostile
+        beq _scd_check_nose
+        bra _scd_failed_close
 
-        ; ISDK check 2: station nose must point along the view axis. Upstream
-        ; tests signed -z; this port uses +z-forward, so accept the magnitude
-        ; and leave the side-of-station rejection to the z/front + planet-cone
-        ; checks around it.
+_scd_check_nose:
+        ; ISDK check 2: original Elite tests the station nose byte directly:
+        ; nosev_z_hi must be in the signed high range $D6..$FF. Even though the
+        ; general port convention is +z-forward, the Coriolis slot/blueprint
+        ; still presents a visually valid entry on this original sign sense.
         lda STATION_SLOT + INWK_NOSEV_Z_HI
-        and #$7f
         cmp #STATION_DOCK_NOSE_MIN
-        bcc _scd_failed_close
+        bcs _scd_check_cone
+        bra _scd_failed_close
 
+_scd_check_cone:
         ; ISDK check 4: SPS1 planet-vector safe cone.
         jsr station_check_planet_cone
-        bcc _scd_failed_close
+        bcs _scd_check_roof
+        bra _scd_failed_close
 
+_scd_check_roof:
         ; ISDK check 5: slot roughly horizontal.
         lda STATION_SLOT + INWK_ROOFV_X_HI
         and #$7f
         cmp #STATION_DOCK_ROOF_MIN
-        bcc _scd_failed_close
+        bcs _scd_success
+        bra _scd_failed_close
 
-        lda #0
-        sta station_dock_blocked
+_scd_success:
         lda #STATION_DOCK_RESULT_DOCK
         sec
         rts
@@ -1052,8 +1054,6 @@ _scd_failed_close:
         lda player_speed
         cmp #STATION_DOCK_CRASH_SPEED
         bcs _scd_crash
-        lda #1
-        sta station_dock_blocked
         lda #1
         sta player_speed
         lda #STATION_DOCK_RESULT_BUMP
@@ -1065,8 +1065,6 @@ _scd_crash:
         rts
 
 _scd_no:
-        lda #0
-        sta station_dock_blocked
         clc
         lda #0
         rts
@@ -2242,10 +2240,13 @@ _rst_active:
         beq _rst_draw
         rts
 _rst_draw:
+        ; Hand the station blueprint's bank-1 address to the cache loader;
+        ; it DMAs into blueprint_cache and points cur_blueprint_ptr there.
         lda station_blueprint_lo
-        sta cur_blueprint_ptr
+        sta cb_dma_bp_src
         lda station_blueprint_hi
-        sta cur_blueprint_ptr+1
+        sta cb_dma_bp_src+1
+        jsr load_blueprint_to_cache
         lda #STATION_COLOR
         sta cb_color
         jmp draw_cobra_at
@@ -2488,8 +2489,8 @@ planet_saved_beta_sgn:  .byte 0
 
 station_active:      .byte 0
 station_safe_zone:   .byte 0
+station_hostile:     .byte 0
 station_spin_tick:   .byte 0
-station_dock_blocked:.byte 0
 station_blueprint_lo:.byte <station_blueprint
 station_blueprint_hi:.byte >station_blueprint
 station_x_lo         = STATION_SLOT + INWK_X_LO

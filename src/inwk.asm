@@ -35,7 +35,7 @@
 ;   +15..20 roofv  (same shape)
 ;   +21..26 sidev  (same shape)
 ;   +27     speed (8-bit unsigned)
-;   +28     acceleration (signed; not yet wired in this port)
+;   +28     acceleration (signed; MVEIT applies once, then clears)
 ;   +29     self alpha (roll counter; bit 7 = sign, bits 0..6 = magnitude;
 ;            magnitude $7F is the no-damping marker, otherwise it
 ;            decrements once per frame in mveit_advance_one Step 5)

@@ -18,9 +18,22 @@ LEGAL_CLEAN        = 0
 LEGAL_OFFENDER     = 1
 LEGAL_FUGITIVE     = 2
 
-RATING_HARMLESS    = 0
+RATING_HARMLESS        = 0
+RATING_MOSTLY_HARMLESS = 1
+RATING_POOR            = 2
+RATING_AVERAGE         = 3
+RATING_ABOVE_AVERAGE   = 4
+RATING_COMPETENT       = 5
+RATING_DANGEROUS       = 6
+RATING_DEADLY          = 7
+RATING_ELITE           = 8
 
 EQUIP_FRONT_PULSE  = %00000001
+EQUIP_LARGE_CARGO  = %00000010
+EQUIP_ECM          = %00000100
+EQUIP_EXTRA_PULSE  = %00001000
+EQUIP_EXTRA_BEAM   = %00010000
+EQUIP_FUEL_SCOOPS  = %00100000
 
 SYSTEM_NAME_BYTES = 12
 COMMANDER_CARGO_SLOTS = 17
@@ -40,6 +53,10 @@ hyperspace_system_x:       .byte 20
 hyperspace_system_y:       .byte 173
 chart_cursor_x:            .byte 20
 chart_cursor_y:            .byte 173
+; Cursor step in galactic units per move. Galactic chart and local chart
+; set these on view entry so the same galaxy_cursor_* primitives drive both.
+chart_cursor_step_x:       .byte 4
+chart_cursor_step_y:       .byte 8
 hyperspace_distance_lo:    .byte 0
 hyperspace_distance_hi:    .byte 0
 current_galaxy:            .byte 0
@@ -69,19 +86,16 @@ commander_fuel_tenths:     .byte 70      ; QQ14: 70 = 7.0 light years
 commander_cash_tenths:     .word 1000    ; 100.0 Cr; stored as credits * 10
 commander_cargo_capacity:   .byte 20      ; Cobra Mk III default hold capacity in tonnes
 commander_cargo:            .fill COMMANDER_CARGO_SLOTS, 0
+commander_missiles:         .byte 0
 commander_legal_status:    .byte LEGAL_CLEAN
 commander_rating:          .byte RATING_HARMLESS
+commander_kill_count:      .word 0
 commander_equipment_flags: .byte EQUIP_FRONT_PULSE
 
-condition_text_lo:         .byte <condition_docked_text, <condition_green_text
-                           .byte <condition_yellow_text, <condition_red_text
-condition_text_hi:         .byte >condition_docked_text, >condition_green_text
-                           .byte >condition_yellow_text, >condition_red_text
-
-legal_text_lo:             .byte <legal_clean_text, <legal_offender_text, <legal_fugitive_text
-legal_text_hi:             .byte >legal_clean_text, >legal_offender_text, >legal_fugitive_text
-
-rating_text_lo:            .byte <rating_harmless_text
-rating_text_hi:            .byte >rating_harmless_text
+; Note: the status_* / condition_* / legal_* / rating_* string bodies plus
+; their pointer tables (condition_text_lo/hi etc.) live inside status_screen.asm
+; under the STATUS_SCREEN_CODE guard, so they only assemble when an overlay
+; that wants to draw the status page sets STATUS_SCREEN_CODE = 1. Resident is
+; currently stubbing the status page; OVLDOCK has STATUS_SCREEN_CODE = 0.
 
 status_fuel_remainder:     .byte 0

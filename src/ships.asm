@@ -27,28 +27,31 @@
 ;     camera, with HP/death state reset.
 ;   * despawn_ship clears FRIN[X] and the radar cache for a slot.
 ;
-; The live game starts with two combat ships, while the LUTs cover the first
-; five slots so the death animation can spawn the same five cargo/alloy
-; debris objects the original uses without special-case render code.
+; The LUTs cover the first five slots so the death animation can spawn the
+; same five cargo/alloy debris objects the original uses without special-case
+; render code. Live traffic stays in the first two contiguous FRIN slots while
+; planet/station occupy FRIN+2/3; this avoids hidden ships behind a zero
+; terminator until we implement a packed FRIN list.
 ;=======================================================================================
 
 SHIP_LUT_COUNT       = 5                ; first five K% slots have metadata LUT rows
+DYNAMIC_SHIP_SLOT_COUNT = 2             ; live traffic uses contiguous low FRIN slots
 SHIP_TYPE_NONE       = 0
 SHIP_TYPE_COBRA      = 1
 SHIP_TYPE_SIDEWINDER = 2
+SHIP_TYPE_VIPER      = 16               ; upstream COPS
 SHIP_TYPE_ALLOY      = 4                ; upstream #PLT
 SHIP_TYPE_CARGO      = 5                ; upstream #OIL
 SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
 SHIP_TYPE_STATION    = $81             ; temporary negative marker; special scanner path
 
 ;---------------------------------------------------------------------------------------
-; Spawn constants. The two cobras spawn mirrored across world-x so the
-; chase AI has non-trivial geometry to act on from frame 1 -- without an
-; off-centre start, the dot products of orient vs (-pos) all collapse to
-; zero and neither ship picks up any AI rotation. Both ships spawn at the
-; same |x| (= 800) and the same z (= COBRA_Z_MAX); only the x sign and
-; the initial yaw differ, fed to respawn_ship through the per-slot LUTs
-; ship_init_x_sgn and ship_init_yaw at the bottom of this file.
+; Spawn constants. Dynamic ships spawn mirrored across world-x by slot so the
+; chase AI has non-trivial geometry -- without an off-centre start, the dot
+; products of orient vs (-pos) collapse to zero and ships do not pick up useful
+; AI rotation. Slots spawn at the same |x| (= 800) and z (= COBRA_Z_MAX); only
+; the x sign and initial yaw differ through the per-slot LUTs at the bottom of
+; this file.
 ;---------------------------------------------------------------------------------------
 SPAWN_X_LO       = <800
 SPAWN_X_HI       = >800
@@ -56,11 +59,6 @@ COBRA_A_X_SGN    = $80                  ; cobra A: bit 7 = negative -> left of p
 COBRA_B_X_SGN    = $00                  ; cobra B: positive -> right of player
 COBRA_A_INIT_YAW = 224                  ; ~315 deg, mirror of B's 32 deg yaw
 COBRA_B_INIT_YAW = 32                   ; ~ 45 deg, gentle yaw away from forward
-
-; Cobra B's initial-spawn distance (game start only). After death, B respawns
-; at COBRA_Z_MAX via respawn_ship; this is just for the visible-from-frame-1
-; setup that puts B mid-distance off the right while A is far ahead.
-COBRA_B_INIT_Z   = 3500
 
 
 ;---------------------------------------------------------------------------------------
@@ -74,7 +72,7 @@ _ffss_loop:
         lda FRIN,x
         beq _ffss_found
         inx
-        cpx #SHIP_LUT_COUNT
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
         bcc _ffss_loop
         clc
         rts
@@ -87,6 +85,8 @@ _ffss_found:
 ; spawn_ship - activate and initialise slot X as ship type A.
 ;
 ; Inputs:  X = slot index (0..SHIP_LUT_COUNT-1), A = SHIP_TYPE_*
+; Normal encounter/security callers allocate only 0..DYNAMIC_SHIP_SLOT_COUNT-1
+; for now; death/debris code can still address all LUT-backed slots directly.
 ; Outputs: FRIN[X] = type, slot persistent state initialised.
 ;---------------------------------------------------------------------------------------
 spawn_ship:
@@ -117,6 +117,19 @@ spawn_ship:
         iny
         lda ss_bp_hi
         sta (cur_self_ptr),y
+
+        ; Cache the original blueprint speed cap (header byte $0f) per slot.
+        ; MVEIT uses this when applying INWK+28 acceleration, matching Elite's
+        ; per-blueprint max-speed clamp without reading bank 1 every frame.
+        lda ss_bp_lo
+        sta cb_dma_bp_src
+        lda ss_bp_hi
+        sta cb_dma_bp_src+1
+        jsr load_blueprint_to_cache
+        ldy #$0f
+        lda blueprint_cache,y
+        ldx ss_slot
+        sta ship_speed_max,x
 
         ; Type-specific default speed.
         ldx ss_slot
@@ -159,6 +172,7 @@ spawn_ship:
 despawn_ship:
         lda #0
         sta FRIN,x
+        sta ship_speed_max,x
         jsr clear_ship_scan_cache
         rts
 
@@ -189,7 +203,7 @@ _css_loop:
 ;   zdist  = COBRA_Z_MAX, z_sgn = 0   (in front of player)
 ;   orient = set_orientation_from_yaw(ship_init_yaw[X])
 ; Also resets the INWK-tail gameplay fields that belong to this ship:
-; explosion timer, AI flags, energy/HP, and NEWB flags. Inputs:
+; acceleration, explosion timer, AI flags, energy/HP, and NEWB flags. Inputs:
 ; X = ship slot index (0 = cobra A, 1 = cobra B).
 ;---------------------------------------------------------------------------------------
 respawn_ship:
@@ -241,6 +255,10 @@ respawn_ship:
         lda ship_init_yaw,x
         jsr set_orientation_from_yaw
 
+        ldy #INWK_ACCEL
+        lda #0
+        sta (cur_pos_ptr),y
+
         ; Reset per-slot gameplay metadata that now lives in K% / INWK.
         ldx rs_slot
         lda ship_expl_lo,x
@@ -260,6 +278,51 @@ respawn_ship:
         sta (cur_self_ptr),y            ; INWK+36 NEWB flags
         rts
 
+;---------------------------------------------------------------------------------------
+; respawn_ship_keep_behavior - move an existing live ship back into the spawn window
+; without clearing its current AI/energy/NEWB state.
+;
+; mveit_advance_one uses this when a ship has gone beyond the rear scanner range. The
+; normal spawn_ship path intentionally clears the tail metadata before a caller marks the
+; new ship friendly/hostile, but a recycled hostile should not become inert after one pass.
+;---------------------------------------------------------------------------------------
+respawn_ship_keep_behavior:
+        stx rskb_slot
+
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_AI
+        lda (cur_pos_ptr),y
+        sta rskb_ai
+        ldy #INWK_ENERGY
+        lda (cur_pos_ptr),y
+        sta rskb_energy
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        sta rskb_newb
+
+        jsr respawn_ship
+
+        ldx rskb_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_AI
+        lda rskb_ai
+        sta (cur_pos_ptr),y
+        ldy #INWK_ENERGY
+        lda rskb_energy
+        sta (cur_pos_ptr),y
+        ldy #INWK_NEWB
+        lda rskb_newb
+        sta (cur_pos_ptr),y
+        rts
+
 rs_slot: .byte 0
 ss_slot: .byte 0
 ss_type: .byte 0
@@ -268,6 +331,10 @@ ss_bp_hi: .byte 0
 ss_alpha: .byte 0
 ss_beta: .byte 0
 css_slot: .byte 0
+rskb_slot:  .byte 0
+rskb_ai:    .byte 0
+rskb_energy:.byte 0
+rskb_newb:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -500,6 +567,14 @@ ship_cam_dest_hi:  .byte >cb_a_cam_x_hi, >cb_b_cam_x_hi, >cb_c_cam_x_hi, >cb_d_c
 ship_scan_lo:      .byte <cb_a_scan_x, <cb_b_scan_x, <cb_c_scan_x, <cb_d_scan_x, <cb_e_scan_x
 ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x, >cb_e_scan_x
 
+; Per-slot enemy-laser visible counter. tactics_update writes
+; ENEMY_FIRE_VIS_FRAMES here when this slot fires; the per-ship render in
+; animate_cobra decrements it and draws a red line from the ship's projected
+; centre to a per-slot bottom-edge impact point while the counter is non-zero.
+ship_fire_visible: .fill 5, 0
+ship_fire_x_lo:    .fill 5, 0          ; impact-point x (low byte) along ENEMY_FIRE_IMPACT_Y
+ship_speed_max:    .fill 5, 0          ; cached blueprint header byte $0f
+
 
 ;---------------------------------------------------------------------------------------
 ; Ship-type defaults. FRIN stores these type ids; spawn_ship maps them to the
@@ -507,11 +582,16 @@ ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x,
 ;---------------------------------------------------------------------------------------
 ship_type_blueprint_lo:
         .byte 0, <cobra_blueprint, <sidewinder_blueprint, 0, <alloy_blueprint, <cargo_blueprint
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, <viper_blueprint
 ship_type_blueprint_hi:
         .byte 0, >cobra_blueprint, >sidewinder_blueprint, 0, >alloy_blueprint, >cargo_blueprint
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, >viper_blueprint
 ship_type_speed:
         .byte 0, 2, 2, 0, 6, 6
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
 ship_type_self_alpha:
         .byte 0, 0, 2, 0, 0, 0
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
 ship_type_self_beta:
         .byte 0, 0, 1, 0, 0, 0
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1

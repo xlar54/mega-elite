@@ -308,6 +308,84 @@ _dl_done:
 
 
 ;---------------------------------------------------------------------------------------
+; draw_enemy_laser - if slot X has a non-zero fire-visible counter, draw a
+; red line from the ship's projected centre to a lower-middle impact point.
+; Called from animate_cobra's per-ship render loop immediately after
+; render_one_ship, so target_c[xyz]_world and cur_orient_ptr still describe
+; THIS slot.
+;
+; Projection reuses project_rotated with rx = ry = rz = 0 (= ship centre) and
+; cb_idx = ENEMY_FIRE_VIS_SLOT (vertex_screen_* slot 27, past every blueprint).
+; project_rotated marks the slot invalid if the ship is behind the camera or
+; too close to the near plane, in which case the line is skipped entirely.
+;
+; The cockpit-viewport plot clip set up earlier in animate_cobra keeps the line
+; from bleeding over the dashboard chrome.
+;---------------------------------------------------------------------------------------
+draw_enemy_laser:
+        lda ship_fire_visible,x
+        beq _del_done
+        dec ship_fire_visible,x
+
+        lda #ENEMY_FIRE_VIS_SLOT
+        sta cb_idx
+        lda #0
+        sta rx_mag
+        sta rx_sgn
+        sta ry_mag
+        sta ry_sgn
+        sta rz_mag
+        sta rz_sgn
+        jsr project_rotated
+
+        lda vertex_screen_valid + ENEMY_FIRE_VIS_SLOT
+        beq _del_done
+
+        lda vertex_screen_x_lo + ENEMY_FIRE_VIS_SLOT
+        sta line_x0
+        lda vertex_screen_x_hi + ENEMY_FIRE_VIS_SLOT
+        sta line_x0+1
+        lda vertex_screen_y + ENEMY_FIRE_VIS_SLOT
+        sta line_y0
+
+        ; Impact endpoint: x in a lower-middle band of the cockpit window.
+        ; Hits and misses both avoid the viewport corners; the tactics code
+        ; decides separately whether this visible shot damages the player.
+        lda ship_fire_x_lo,x
+        sta line_x1
+        lda #0
+        sta line_x1+1
+        lda #ENEMY_FIRE_IMPACT_Y
+        sta line_y1
+
+        lda #ENEMY_FIRE_VIS_COLOR
+        sta line_col
+
+        ; draw_cobra_at re-enables the cockpit viewport clip during its edge
+        ; walk and clears it on exit, so by the time we get here the clip is
+        ; OFF. Re-enable it for this single line so the laser cannot bleed
+        ; into the dashboard chrome below/around the viewport.
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_left_hi
+        sta plot_clip_left_lo
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+        jsr draw_line
+        lda #0
+        sta plot_clip_enabled
+_del_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; draw_crosshair - render the yellow "+" reticle at the cockpit centre
 ; (COBRA_CX, COBRA_CY). Four short bars with a small gap in the middle, like
 ; Elite's classic targeting reticle. Drawn every frame after the cobras and
@@ -1368,7 +1446,7 @@ _dsl_white:
 _dsl_have_color:
         sta str_color
         stx _dsl_idx
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
         ldx _dsl_idx
         txa
         clc
@@ -2249,6 +2327,31 @@ _su_redraw_loop:
         lda FRIN,x
         beq _su_redraw_done
         bmi _su_redraw_skip_celestial
+        stx su_slot
+        lda ship_expl_lo,x
+        sta cur_self_ptr
+        lda ship_expl_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda (cur_self_ptr),y
+        beq _su_redraw_live
+
+        ; Exploding ships remain active for the viewport death flash, but the
+        ; scanner should drop their contact immediately. The undraw pass above
+        ; has already erased the previous stick, so just mark the cache
+        ; invisible and skip the redraw.
+        ldx su_slot
+        lda ship_scan_lo,x
+        sta cur_self_ptr
+        lda ship_scan_hi,x
+        sta cur_self_ptr+1
+        ldy #3
+        lda #0
+        sta (cur_self_ptr),y
+        bra _su_redraw_skip_celestial
+
+_su_redraw_live:
+        ldx su_slot
         jsr _su_redraw_one
 _su_redraw_skip_celestial:
         inx
@@ -2924,4 +3027,3 @@ dash_label_table:
         ; scanner title centred under the dish
         .word elite_dash_lbl
         .byte 24, 18
-

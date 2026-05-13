@@ -169,6 +169,26 @@ SCANNER_RANGE_SHIFT = 1
 SCANNER_RANGE_CUTOFF_HI = $40 << SCANNER_RANGE_SHIFT
 SCANNER_RANGE_REJECT_MASK = $ff - (SCANNER_RANGE_CUTOFF_HI - 1)
 SHIP_REAR_RESPAWN_HI = SCANNER_RANGE_CUTOFF_HI
+SECURITY_SHIP_SPEED = 12                ; station-launched Viper speed
+STATION_SECURITY_MOUTH_OFFSET = 160     ; Coriolis slot face offset along station nosev
+ENEMY_FIRE_RATE_MASK = $0f              ; hostile ships fire on mcnt & mask == 0 (~3 Hz)
+ENEMY_FIRE_DAMAGE   = 1                 ; FS-then-energy damage per enemy laser hit
+ENEMY_FIRE_VIS_FRAMES = 4               ; frames an enemy laser line stays visible after a shot
+ENEMY_FIRE_VIS_SLOT = 27                ; reuse the last (unused) vertex_screen slot for the muzzle projection
+ENEMY_FIRE_VIS_COLOR = $02              ; red (PETSCII red == colour 2)
+ENEMY_FIRE_IMPACT_Y = COBRA_VP_BOT      ; enemy lasers terminate near the bottom viewport
+ENEMY_FIRE_HIT_X_BASE = COBRA_CX - 20   ; real hits land within +/-20 px of centre
+ENEMY_FIRE_MISS_LEFT_X_BASE = COBRA_CX - 64
+ENEMY_FIRE_MISS_RIGHT_X_BASE = COBRA_CX + 33
+STATION_LASER_HIT_RADIUS = 96           ; centre-line cone for angering the station
+DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a hit
+DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
+ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
+ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
+ENCOUNTER_POLICE_WANTED_CUTOFF = 64     ; wanted commanders attract cops more often
+ENCOUNTER_HOSTILE_SPEED = 8             ; pirates close faster than traders
+ENCOUNTER_HOSTILE_AI    = %11000001     ; AI on, hostile/aggressive enough to chase
+ENCOUNTER_FRIENDLY_NEWB = %00100000     ; innocent bystander/trader-style traffic
 
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
@@ -255,14 +275,13 @@ KEY_CURSOR_RIGHT  = $1D
 KEY_CURSOR_LEFT   = $5F
 KEY_CURSOR_UP_ALT    = $91              ; $D610 unshifted cursor up on MEGA65
 KEY_CURSOR_LEFT_ALT  = $9D              ; $D610 unshifted cursor left on MEGA65
-CHART_JOY_TICK_DIV = 4                  ; repeat chart cursor at ~12.5 Hz while held
+CHART_JOY_TICK_DIV = 4                  ; galactic chart: repeat cursor at ~12.5 Hz while held
+LOCAL_CHART_JOY_TICK_DIV = 1            ; local chart: repeat every frame (~50 Hz) for smooth motion
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
 DOCK_TUNNEL_START_FRAME = 0            ; docking plays the full tunnel sequence
 HYPERSPACE_COUNTDOWN_DELAY = 15         ; vblanks per visible countdown number
-DAMAGE_BORDER_FLASH_FRAMES = 4
-DAMAGE_BORDER_COLOR = $0b              ; dark grey C64 palette entry
 STATION_BUMP_DAMAGE = 5                ; original MA67/OOPS small station dent
 
 animate_cobra:
@@ -274,7 +293,7 @@ animate_cobra:
 
 _ac_loop:
         jsr wait_vblank                 ; frame-lock to ~50 Hz
-        jsr update_damage_border_flash
+        jsr damage_border_update        ; red-border flash decays after a hit
 
         ; -------- Joystick scan (both C64 ports, active-low) --------
         ; Port 1 lives on CIA1 PRB ($DC01), which is already input. Port 2
@@ -293,8 +312,9 @@ _ac_loop:
         lda #$FF
         sta $DC02                       ; restore PRA DDR for keyboard rows
 
-        ; -------- Matrix scan for A/Z (held detection, Elite-style) --------
-        ; A and Z both live on row 1: A=col 2, Z=col 4.
+        ; -------- Matrix scan for row 1 (A = fire) --------
+        ; A = col 2 (upstream Elite fire key). Z = col 4 (currently unused;
+        ; throttle moved off to SPACE / "?" per the manual).
         lda #$FD                        ; %11111101 -- select row 1 (PA bit 1 low)
         sta $DC00
         lda $DC01                       ; cleared bits = pressed columns
@@ -308,7 +328,7 @@ _ac_loop:
         sta ac_kbd_row2
 
         ; -------- Matrix scan for SPACE / RUN-STOP (row 7) --------
-        ; SPACE = col 4, RUN/STOP = col 7. Cleared bits = pressed.
+        ; SPACE = col 4 (now throttle-up), RUN/STOP = col 7. Cleared = pressed.
         lda #$7F                        ; %01111111 -- select row 7
         sta $DC00
         lda $DC01
@@ -322,6 +342,13 @@ _ac_loop:
         sta $DC00
         lda $DC01
         sta ac_kbd_row5
+
+        ; -------- Matrix scan for "?" / "/" throttle-down (row 6, col 7) --------
+        ; The "/" key (shifted = "?") sits at row 6 col 7. Cleared = pressed.
+        lda #$BF                        ; %10111111 -- select row 6
+        sta $DC00
+        lda $DC01
+        sta ac_kbd_row6
 
         ; On chart screens the joystick steers the chart cursor instead of the
         ; ship. Fire selects the nearest system, matching the keyboard "6"
@@ -353,19 +380,20 @@ _ac_after_chart_joy:
         lda #0
         sta ac_speed_tick
 
-        ; A held? bit 2 clear means pressed.
-        lda ac_kbd_row1
-        and #$04
-        bne _ac_check_z
+        ; SPACE held? row 7 col 4 -> accelerate.
+        lda ac_kbd_row7
+        and #$10
+        bne _ac_check_decel
         lda player_speed
         cmp #SPEED_MAX
-        beq _ac_check_z
+        beq _ac_check_decel
         clc
         adc #1
         sta player_speed
-_ac_check_z:
-        lda ac_kbd_row1
-        and #$10                        ; bit 4 = Z col
+_ac_check_decel:
+        ; "?" / "/" held? row 6 col 7 -> decelerate.
+        lda ac_kbd_row6
+        and #$80
         bne _ac_after_throttle
         lda player_speed
         cmp #SPEED_MIN
@@ -622,7 +650,9 @@ _ac_tick_flash:
         dec cb_fire_flash
 _ac_tick_death:
         ; Death flash: every active slot has an INWK+31 explosion timer.
-        ; Tick all active timers; a slot that transitions 1 -> 0 respawns.
+        ; Tick all active timers; a slot that transitions 1 -> 0 is removed
+        ; from the bubble, matching upstream's killed-ship lifecycle. New
+        ; traffic comes through the encounter/security spawners.
         ldx #0
 _ac_death_loop:
         lda FRIN,x
@@ -641,7 +671,7 @@ _ac_death_loop:
         sta (cur_self_ptr),y
         bne _ac_death_next              ; still flashing
         ldx ac_xsav
-        jsr respawn_ship                ; timer just ended -> fresh ship
+        jsr despawn_ship                ; timer just ended -> remove ship
 _ac_death_next:
         ldx ac_xsav
 _ac_death_skip_celestial:
@@ -657,9 +687,9 @@ _ac_check_fire:
         lda qq11
         cmp #VIEW_SPACE
         bne _ac_drain
-        ; SPACE or joystick fire held + cooldown ready -> fire one shot.
-        lda ac_kbd_row7
-        and #$10                        ; col 4 = SPACE
+        ; A or joystick fire held + cooldown ready -> fire one shot.
+        lda ac_kbd_row1
+        and #$04                        ; row 1 col 2 = A
         beq _ac_fire_pressed
         lda ac_joy_state
         and #$10                        ; joystick fire
@@ -678,14 +708,26 @@ _ac_fire_pressed:
         lda #0
         jsr audio_play
 
+        ; Original ANGRY only makes the station hostile when the station is
+        ; actually hit (or an innocent is attacked), not for every shot inside
+        ; the safe zone. Check the station before normal ship hits; station
+        ; damage itself is not modelled yet, only the hostile response.
+        jsr check_station_laser_hit
+        bcc _ac_fire_check_ships
+        jsr legal_register_offence
+        jsr station_alert_on_player_fire
+
         ; Hit if the line of fire passes through any active ship's bounding
         ; sphere. select_laser_target returns the nearest hit slot in X and
         ; laser_target_slot, skipping ships already exploding.
+_ac_fire_check_ships:
         jsr select_laser_target
         bcc _ac_drain                   ; missed -> drop into key drain
 
 _ac_fire_hit:
         stx ac_xsav                     ; hit slot
+        jsr register_ship_laser_offence
+        ldx ac_xsav
         lda ship_energy_lo,x
         sta cur_self_ptr
         lda ship_energy_hi,x
@@ -696,9 +738,11 @@ _ac_fire_hit:
         sec
         sbc #1
         sta (cur_self_ptr),y
-        bne _ac_drain
+        bne _ac_fire_survived
 
         ; Energy just hit zero -- start this slot's death flash.
+        ldx ac_xsav
+        jsr combat_register_kill
         ldx ac_xsav
         lda ship_expl_lo,x
         sta cur_self_ptr
@@ -710,6 +754,14 @@ _ac_fire_hit:
         ; SID: cobra exploding (sfxhit).
         lda #2
         jsr audio_play
+        jmp _ac_drain
+
+_ac_fire_survived:
+        ; Original ANGRY wakes a surviving ship after a laser strike. That
+        ; turns friendly traffic into an active hostile instead of leaving it
+        ; as passive scenery after the player shoots it.
+        ldx ac_xsav
+        jsr mark_ship_hostile
 
         ; -------- $D610 buffer for the other keys --------
         ; Held flight controls live on the matrix-scan path above; the
@@ -773,12 +825,27 @@ _ac_tac_skip_celestial:
         bra _ac_tac_loop
 _ac_tac_done:
 
+        ; Hostile laser hits during the tactics loop only set a pending
+        ; death flag (player_apply_laser_hit returns inside a deep tactics
+        ; call stack). Resolve it here, outside the loop, so the regular
+        ; death sequence runs with the same stack discipline as bump death.
+        lda enemy_kill_pending
+        beq _ac_no_enemy_kill
+        lda #0
+        sta enemy_kill_pending
+        jsr player_death_sequence
+        jmp _ac_leave_loop
+_ac_no_enemy_kill:
+
         ; Elite-style MVEIT physics: in-place mutation of every ship's
         ; (camera-frame) position and orientation by the player's per-frame
         ; alpha (cb_roll_rate) and beta (cb_pitch_rate_hi). No more world-frame
         ; vs camera-frame split, no more accumulated cb_pangle/cb_angle, no
         ; more pre-frame trig snapshot needed at the player level.
         jsr mveit_advance
+        jsr station_update_security
+        jsr maybe_spawn_encounter
+
         jsr station_check_dock
         bcc _ac_check_planet_impact
         cmp #STATION_DOCK_RESULT_DOCK
@@ -830,6 +897,8 @@ _ac_render_ship_loop:
         lda #COBRA_COLOR
         sta cb_color
         jsr render_one_ship
+        ldx ac_xsav
+        jsr draw_enemy_laser            ; red line ship->crosshair while fire-visible counter > 0
         ldx ac_xsav
 _ac_render_ship_skip_celestial:
         inx
@@ -909,7 +978,7 @@ handle_chart_joystick:
         jsr galaxy_select_hyperspace_nearest_cursor
         lda #VIEW_DATA
         sta qq11
-        jmp draw_system_data_screen
+        jmp show_system_data_screen
 
 _hcj_fire_released:
         lda #0
@@ -922,14 +991,16 @@ _hcj_after_fire:
         and #$0F
         cmp #$0F
         bne _hcj_direction_held
-        lda #CHART_JOY_TICK_DIV-1
+        lda chart_joy_cur_div
+        sec
+        sbc #1
         sta chart_joy_tick
         rts
 
 _hcj_direction_held:
         inc chart_joy_tick
         lda chart_joy_tick
-        cmp #CHART_JOY_TICK_DIV
+        cmp chart_joy_cur_div
         bcs _hcj_move
         rts
 
@@ -975,10 +1046,10 @@ _hcj_maybe_redraw:
         lda qq11
         cmp #VIEW_LOCAL_CHART
         beq _hcj_redraw_local
-        jsr draw_galactic_chart
+        jsr show_galactic_chart
         bra _hcj_done
 _hcj_redraw_local:
-        jsr draw_local_chart
+        jsr show_local_chart
 _hcj_done:
         rts
 
@@ -1124,53 +1195,65 @@ _dbk_f1_launch:
 _dbk_status:
         lda #VIEW_STATUS
         sta qq11
-        jmp draw_status_screen          ; tail call
+        jmp show_status_screen          ; tail call
 
 _dbk_gal_chart:
         lda #VIEW_GAL_CHART
         sta qq11
-        jmp draw_galactic_chart         ; tail call
+        lda #4
+        sta chart_cursor_step_x
+        lda #8
+        sta chart_cursor_step_y
+        lda #CHART_JOY_TICK_DIV
+        sta chart_joy_cur_div
+        jmp show_galactic_chart         ; tail call
 
 _dbk_local_chart:
         lda #VIEW_LOCAL_CHART
         sta qq11
-        jmp draw_local_chart
+        lda #1
+        sta chart_cursor_step_x
+        lda #2
+        sta chart_cursor_step_y
+        lda #LOCAL_CHART_JOY_TICK_DIV
+        sta chart_joy_cur_div
+        jmp show_local_chart
 
 _dbk_data:
         lda #VIEW_DATA
         sta qq11
-        jmp draw_system_data_screen
+        jmp show_system_data_screen
 
 _dbk_market:
         lda #VIEW_MARKET
         sta qq11
-        jmp draw_market_screen
+        jmp show_market_screen
 
 _dbk_inventory:
         lda #VIEW_STATUS
         sta qq11
-        jmp draw_inventory_screen
+        jmp show_inventory_screen
 
 _dbk_buy:
         bit qq12
         bpl _dbk_done
         lda #VIEW_BUY
         sta qq11
-        jmp draw_buy_screen
+        jmp show_buy_screen
 
 _dbk_sell:
         bit qq12
         bpl _dbk_done
         lda #VIEW_SELL
         sta qq11
-        jmp draw_sell_screen
+        jmp show_sell_screen
 
 _dbk_equip:
         bit qq12
         bpl _dbk_done
         lda #VIEW_EQUIP
         sta qq11
-        jmp draw_equip_screen
+        jmp show_equip_screen
 
 _dbk_chart_up:
         jsr _dbk_require_chart
@@ -1226,9 +1309,9 @@ _dbk_redraw_chart:
         lda qq11
         cmp #VIEW_LOCAL_CHART
         beq _drc_local
-        jmp draw_galactic_chart
+        jmp show_galactic_chart
 _drc_local:
-        jmp draw_local_chart
+        jmp show_local_chart
 
 _dbk_view_right:
         bit qq12
@@ -1280,6 +1363,7 @@ _dpsv_done:
 ; commander lands on the Status Mode screen before launching.
 ;---------------------------------------------------------------------------------------
 bay_init:
+        jsr engine_stop
         lda #$FF
         sta qq12
         lda #COND_DOCKED
@@ -1287,7 +1371,7 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
 
-        jmp draw_status_screen
+        jmp show_status_screen
 
 
 view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text
@@ -1311,7 +1395,652 @@ set_view_label:
         sta str_col
         lda #$0d                        ; light green
         sta str_color
-        jmp draw_c000_petscii_string    ; tail call
+        jmp draw_petscii_string    ; tail call
+
+
+;---------------------------------------------------------------------------------------
+; check_station_laser_hit - C=1 if the current front laser shot hits station.
+;
+; First-pass station HITCH: project the station centre in the active view and
+; accept a fairly generous centre-line cone. This preserves the important
+; original behaviour -- only actually shooting the station makes it hostile --
+; without needing station blueprint target-area math yet.
+;---------------------------------------------------------------------------------------
+check_station_laser_hit:
+        lda station_active
+        beq _cslh_miss
+
+        lda station_x_lo
+        sta tgt_wx_lo
+        lda station_x_hi
+        sta tgt_wx_hi
+        lda station_x_sgn
+        sta tgt_wx_sgn
+        lda station_y_lo
+        sta tgt_wy_lo
+        lda station_y_hi
+        sta tgt_wy_hi
+        lda station_y_sgn
+        sta tgt_wy_sgn
+        lda station_z_lo
+        sta tgt_wz_lo
+        lda station_z_hi
+        sta tgt_wz_hi
+        lda station_z_sgn
+        sta tgt_wz_sgn
+
+        jsr apply_view_to_tgt_position
+        jsr compute_target_camera_position
+        lda cobra_off_screen
+        bne _cslh_miss
+        lda target_cx_world_hi
+        bne _cslh_miss
+        lda target_cy_world_hi
+        bne _cslh_miss
+        lda target_cx_world_lo
+        cmp #STATION_LASER_HIT_RADIUS
+        bcs _cslh_miss
+        lda target_cy_world_lo
+        cmp #STATION_LASER_HIT_RADIUS
+        bcs _cslh_miss
+        sec
+        rts
+_cslh_miss:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_alert_on_player_fire - upstream-shaped station anger hook.
+;
+; Original Elite calls ANGRY when a laser hit involves the station or annoys
+; the station; ANGRY sets bit 2 in the station NEWB flags, and TACTICS then
+; starts spawning cops. Our station is a specialised celestial slot, so the
+; equivalent state is station_hostile.
+;---------------------------------------------------------------------------------------
+station_alert_on_player_fire:
+        lda station_active
+        beq _sapf_done
+        lda station_hostile
+        bne _sapf_done
+
+        lda #1
+        sta station_hostile
+        lda #COND_RED
+        sta commander_condition
+        jsr station_spawn_security_now
+_sapf_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; legal_register_offence - coarse legal-status escalation.
+;
+; Upstream Elite tracks a finer-grained FIST/BAD value and derives the visible
+; Clean / Offender / Fugitive text from it. Until that full byte lands, keep the
+; same visible direction: each serious offence moves CLEAN -> OFFENDER ->
+; FUGITIVE, and the in-flight condition turns red.
+;---------------------------------------------------------------------------------------
+legal_register_offence:
+        lda commander_legal_status
+        cmp #LEGAL_FUGITIVE
+        bcs _lro_condition
+        clc
+        adc #1
+        sta commander_legal_status
+_lro_condition:
+        lda #COND_RED
+        sta commander_condition
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; register_ship_laser_offence - legal consequences for hitting protected ships.
+;
+; Original ANGRY/anger logic treats innocent traffic and police differently from
+; pirates. Friendly traders carry NEWB bit 5 in this port; Vipers are currently
+; police-only, so either case is an offence. An innocent hit also annoys the
+; station, which starts the cop launcher.
+;---------------------------------------------------------------------------------------
+register_ship_laser_offence:
+        stx rsl_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #%00100000                  ; innocent bystander/trader
+        beq _rsl_check_police
+
+        jsr legal_register_offence
+        jsr station_alert_on_player_fire
+        ldx rsl_slot
+        rts
+
+_rsl_check_police:
+        lda FRIN,x
+        cmp #SHIP_TYPE_VIPER
+        bne _rsl_done
+        jsr legal_register_offence
+_rsl_done:
+        ldx rsl_slot
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; combat_register_kill - count confirmed ship kills toward combat rating.
+;
+; Original Elite tracks a commander kill counter and derives the visible rank
+; from thresholds. This first pass counts actual ship kills (Cobra, Sidewinder,
+; Viper) and leaves cargo/alloy/celestial objects out. Bounties and special
+; Thargoid/asteroid handling are still separate TODOs.
+;---------------------------------------------------------------------------------------
+combat_register_kill:
+        stx crk_slot
+        lda FRIN,x
+        cmp #SHIP_TYPE_COBRA
+        beq _crk_count
+        cmp #SHIP_TYPE_SIDEWINDER
+        beq _crk_count
+        cmp #SHIP_TYPE_VIPER
+        beq _crk_count
+        ldx crk_slot
+        rts
+
+_crk_count:
+        inc commander_kill_count
+        bne _crk_update_rating
+        inc commander_kill_count+1
+
+_crk_update_rating:
+        lda commander_kill_count+1
+        cmp #>6400
+        bcc _crk_deadly
+        bne _crk_set_elite
+        lda commander_kill_count
+        cmp #<6400
+        bcc _crk_deadly
+_crk_set_elite:
+        lda #RATING_ELITE
+        bra _crk_store
+
+_crk_deadly:
+        lda commander_kill_count+1
+        cmp #>2560
+        bcc _crk_dangerous
+        bne _crk_set_deadly
+        lda commander_kill_count
+        cmp #<2560
+        bcc _crk_dangerous
+_crk_set_deadly:
+        lda #RATING_DEADLY
+        bra _crk_store
+
+_crk_dangerous:
+        lda commander_kill_count+1
+        cmp #>512
+        bcc _crk_competent
+        bne _crk_set_dangerous
+        lda commander_kill_count
+        cmp #<512
+        bcc _crk_competent
+_crk_set_dangerous:
+        lda #RATING_DANGEROUS
+        bra _crk_store
+
+_crk_competent:
+        lda commander_kill_count+1
+        bne _crk_set_competent
+        lda commander_kill_count
+        cmp #128
+        bcc _crk_above_average
+_crk_set_competent:
+        lda #RATING_COMPETENT
+        bra _crk_store
+
+_crk_above_average:
+        lda commander_kill_count
+        cmp #64
+        bcc _crk_average
+        lda #RATING_ABOVE_AVERAGE
+        bra _crk_store
+
+_crk_average:
+        lda commander_kill_count
+        cmp #32
+        bcc _crk_poor
+        lda #RATING_AVERAGE
+        bra _crk_store
+
+_crk_poor:
+        lda commander_kill_count
+        cmp #16
+        bcc _crk_mostly
+        lda #RATING_POOR
+        bra _crk_store
+
+_crk_mostly:
+        lda commander_kill_count
+        cmp #8
+        bcc _crk_harmless
+        lda #RATING_MOSTLY_HARMLESS
+        bra _crk_store
+
+_crk_harmless:
+        lda #RATING_HARMLESS
+
+_crk_store:
+        sta commander_rating
+        ldx crk_slot
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_update_security - hostile-station cop launcher.
+;
+; Upstream TACTICS checks a hostile station and occasionally spawns Vipers
+; (COPS), capped by the local-bubble count. We simulate the station's tactics
+; cadence with an mcnt/8 gate, then use the original cmp #240 random test
+; (16/256 = 6.25%) before launching a Viper.
+;---------------------------------------------------------------------------------------
+station_update_security:
+        lda station_hostile
+        beq station_security_done
+        lda station_active
+        beq station_security_done
+        lda mcnt
+        and #$07
+        bne station_security_done
+        jsr encounter_random
+        cmp #240
+        bcc station_security_done
+
+station_spawn_security_now:
+        jsr find_free_ship_slot
+        bcc station_security_done
+        stx ac_xsav
+
+        lda #SHIP_TYPE_VIPER
+        jsr spawn_ship
+
+        ; Position at the station mouth, not the station centre. The Coriolis
+        ; docking slot face sits about 160 blueprint units along the station
+        ; nose axis, so scale the station nosev components to that distance.
+        ldx ac_xsav
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        lda station_x_lo
+        sta sv_pos_lo
+        lda station_x_hi
+        sta sv_pos_hi
+        lda station_x_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 1                    ; nosev_x_hi
+        sta sv_nose_hi
+        jsr viper_axis_add_slot_offset
+        ldy #INWK_X_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        lda station_y_lo
+        sta sv_pos_lo
+        lda station_y_hi
+        sta sv_pos_hi
+        lda station_y_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 3                    ; nosev_y_hi
+        sta sv_nose_hi
+        jsr viper_axis_add_slot_offset
+        ldy #INWK_Y_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        lda station_z_lo
+        sta sv_pos_lo
+        lda station_z_hi
+        sta sv_pos_hi
+        lda station_z_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 5                    ; nosev_z_hi
+        sta sv_nose_hi
+        jsr viper_axis_add_slot_offset
+        ldy #INWK_Z_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        ; Mark the spawned ship hostile/aggressive for future tactics ports,
+        ; and give it enough speed that the existing chase AI feels active.
+        ldy #INWK_SPEED
+        lda #SECURITY_SHIP_SPEED
+        sta (cur_pos_ptr),y
+        ldy #INWK_AI
+        lda #%11110001
+        sta (cur_pos_ptr),y
+        ldy #INWK_NEWB
+        lda #%00000100
+        sta (cur_pos_ptr),y
+
+        ; Copy the station's orientation so the Viper exits through the slot
+        ; in the same direction as the station mouth, then tactics can take
+        ; over once it is clear of the entrance.
+        ldx ac_xsav
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        ldy #17
+_sss_copy_orient:
+        lda station_nosev,y
+        sta (cur_orient_ptr),y
+        dey
+        bpl _sss_copy_orient
+station_security_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; maybe_spawn_encounter - original TT100-shaped ambient ship spawner.
+;
+; Upstream only considers new traffic when the main-loop counter wraps, then
+; tries benign traffic/junk, police, and extra vessels weighted by government.
+; This first playable slice keeps the same cadence and danger weighting with
+; the ship types we currently have loaded:
+;   * friendly Cobra/Sidewinder traffic: AI disabled, NEWB innocent bit set
+;   * pirate Cobra/Sidewinder traffic: AI enabled + NEWB hostile bit set
+;   * wanted commanders can also attract Vipers
+;
+; Station security Vipers are still handled by station_update_security above.
+;---------------------------------------------------------------------------------------
+maybe_spawn_encounter:
+        lda mcnt
+        bne _mse_done                   ; only once per 256 flight frames
+
+        lda encounter_delay
+        beq _mse_can_try
+        dec encounter_delay
+        rts
+
+_mse_can_try:
+        lda station_safe_zone
+        bne _mse_done                   ; original skips ambient spawns in S zone
+
+        jsr find_free_ship_slot
+        bcc _mse_done
+        stx encounter_slot
+
+        ; Wanted commanders get occasional police attention. We only have the
+        ; coarse legal-status enum so far, so offender/fugitive share a simple
+        ; Viper chance until full FIST/BAD state lands.
+        lda commander_legal_status
+        beq _mse_not_wanted
+        jsr encounter_random
+        cmp #ENCOUNTER_POLICE_WANTED_CUTOFF
+        bcs _mse_not_wanted
+
+        ldx encounter_slot
+        lda #SHIP_TYPE_VIPER
+        jsr spawn_ship
+        ldx encounter_slot
+        jsr mark_ship_hostile
+        ldx encounter_slot
+        jsr orient_ship_toward_player
+        lda #1
+        sta encounter_delay
+        rts
+
+_mse_not_wanted:
+        ; Dangerous systems spawn pirates more often. This mirrors the
+        ; original shape: first a 35% "extra vessels" chance, then a
+        ; government gate where low government numbers let more ships through.
+        jsr encounter_random
+        sta encounter_roll
+        cmp #ENCOUNTER_HOSTILE_CUTOFF
+        bcs _mse_try_benign
+
+        lda encounter_roll
+        and #7
+        cmp current_government
+        bcc _mse_try_benign
+
+        jsr encounter_random
+        and #1
+        beq _mse_pirate_sidewinder
+        lda #SHIP_TYPE_COBRA
+        bra _mse_spawn_hostile
+_mse_pirate_sidewinder:
+        lda #SHIP_TYPE_SIDEWINDER
+_mse_spawn_hostile:
+        ldx encounter_slot
+        jsr spawn_ship
+        ldx encounter_slot
+        jsr mark_ship_hostile
+        ldx encounter_slot
+        jsr orient_ship_toward_player
+        lda #2
+        sta encounter_delay
+        rts
+
+_mse_try_benign:
+        ; Low-rate friendly traffic. Asteroids/cargo are not general ambient
+        ; encounters yet, so use the two loaded ship blueprints as traders.
+        jsr encounter_random
+        cmp #ENCOUNTER_BENIGN_CUTOFF
+        bcs _mse_done
+
+        jsr encounter_random
+        and #1
+        beq _mse_friendly_sidewinder
+        lda #SHIP_TYPE_COBRA
+        bra _mse_spawn_friendly
+_mse_friendly_sidewinder:
+        lda #SHIP_TYPE_SIDEWINDER
+_mse_spawn_friendly:
+        ldx encounter_slot
+        jsr spawn_ship
+        ldx encounter_slot
+        jsr mark_ship_friendly
+        lda #1
+        sta encounter_delay
+_mse_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; mark_ship_hostile / mark_ship_friendly - set original-shaped AI/NEWB bits.
+; Legal consequences for player laser hits are handled before damage in
+; register_ship_laser_offence, so one-shot kills are not missed and spawn-time
+; hostile setup stays clean.
+;---------------------------------------------------------------------------------------
+mark_ship_hostile:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_AI
+        lda (cur_pos_ptr),y
+        ora #ENCOUNTER_HOSTILE_AI
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        ora #%00000100                  ; NEWB bit 2 = hostile
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_SPEED
+        lda (cur_pos_ptr),y
+        cmp #ENCOUNTER_HOSTILE_SPEED
+        bcs _msh_speed_ok
+        lda #ENCOUNTER_HOSTILE_SPEED
+        sta (cur_pos_ptr),y
+_msh_speed_ok:
+        lda #COND_RED
+        sta commander_condition
+        ldx mark_ship_slot
+        rts
+
+
+mark_ship_friendly:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_AI
+        lda #0
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_NEWB
+        lda #ENCOUNTER_FRIENDLY_NEWB
+        sta (cur_pos_ptr),y
+
+        ldx mark_ship_slot
+        rts
+
+
+orient_ship_toward_player:
+        stx orient_spawn_slot
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        lda #128                        ; nosev = (0, 0, -1), toward player
+        jsr set_orientation_from_yaw
+        ldx orient_spawn_slot
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; encounter_random - small private 8-bit LFSR for encounter scheduling.
+;---------------------------------------------------------------------------------------
+encounter_random:
+        lda encounter_seed
+        asl
+        bcc _er_no_eor
+        eor #$1d
+_er_no_eor:
+        sta encounter_seed
+        rts
+
+
+encounter_seed:  .byte $5a
+encounter_delay: .byte 0
+encounter_slot:  .byte 0
+encounter_roll:  .byte 0
+rsl_slot:       .byte 0
+crk_slot:       .byte 0
+mark_ship_slot:  .byte 0
+orient_spawn_slot:.byte 0
+
+
+;---------------------------------------------------------------------------------------
+; viper_axis_add_slot_offset - 16-bit sign-magnitude add of a station axis
+; coordinate with a slot-distance offset derived from station_nosev's high
+; byte. Used to place a freshly-spawned Viper at the station mouth rather
+; than at the station centre.
+;
+; Inputs:  sv_pos_lo/_hi/_sgn  station's axis position
+;          sv_nose_hi          station's nosev axis high byte (sign + mag)
+; Outputs: sv_out_lo/_hi/_sgn  position + scaled nose component
+;---------------------------------------------------------------------------------------
+viper_axis_add_slot_offset:
+        lda sv_nose_hi
+        and #$80
+        sta sv_nose_sgn
+        lda sv_nose_hi
+        and #$7f
+        jsr unscale_orient_mag
+        sta em_Q
+        lda #STATION_SECURITY_MOUTH_OFFSET
+        jsr elite_fmltu
+        sta sv_offset_lo
+
+        lda sv_pos_sgn
+        eor sv_nose_sgn
+        bmi _vaa_subtract
+
+        ; Same sign: pos_mag + offset.
+        clc
+        lda sv_pos_lo
+        adc sv_offset_lo
+        sta sv_out_lo
+        lda sv_pos_hi
+        adc #0
+        sta sv_out_hi
+        bcc _vaa_add_done
+        lda #$ff
+        sta sv_out_lo
+        sta sv_out_hi
+_vaa_add_done:
+        lda sv_pos_sgn
+        sta sv_out_sgn
+        rts
+
+_vaa_subtract:
+        ; Different signs: |pos| - |offset| if pos is the bigger magnitude,
+        ; otherwise |offset| - |pos| and take the offset's sign.
+        lda sv_pos_hi
+        bne _vaa_pos_bigger
+        lda sv_pos_lo
+        cmp sv_offset_lo
+        bcs _vaa_pos_bigger
+        ; offset bigger
+        sec
+        lda sv_offset_lo
+        sbc sv_pos_lo
+        sta sv_out_lo
+        lda #0
+        sbc sv_pos_hi
+        sta sv_out_hi
+        lda sv_nose_sgn
+        sta sv_out_sgn
+        rts
+_vaa_pos_bigger:
+        sec
+        lda sv_pos_lo
+        sbc sv_offset_lo
+        sta sv_out_lo
+        lda sv_pos_hi
+        sbc #0
+        sta sv_out_hi
+        lda sv_pos_sgn
+        sta sv_out_sgn
+        rts
+
+sv_pos_lo:    .byte 0
+sv_pos_hi:    .byte 0
+sv_pos_sgn:   .byte 0
+sv_nose_hi:   .byte 0
+sv_nose_sgn:  .byte 0
+sv_offset_lo: .byte 0
+sv_out_lo:    .byte 0
+sv_out_hi:    .byte 0
+sv_out_sgn:   .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -1319,7 +2048,8 @@ set_view_label:
 ; player presses F1 from the docked half (or, temporarily, from
 ; animate_cobra's first iteration before main_entry routes through
 ; bay_init). Drops every flight-relevant variable into a fresh state and
-; populates the demo encounter bubble.
+; seeds the planet/station markers. Combat ships now enter through normal
+; gameplay paths (for example hostile-station Vipers), not fixed test spawns.
 ;
 ; Sets:
 ;   qq12 = 0          (in flight)
@@ -1334,13 +2064,9 @@ set_view_label:
 ;   cb_visible_page = 0.
 ;
 ; Spawns:
-;   Slot 0 = cobra (chase target), slot 1 = sidewinder (wingman).
-;   FRIN+2 = planet marker, FRIN+3 = station marker, FRIN+4 = terminator.
-;   The celestial markers are skipped by the current ship-only FRIN walkers
-;   and updated/rendered by celestial.asm until full dispatch is ported.
-;   Slot 1 is nudged in from COBRA_Z_MAX to COBRA_B_INIT_Z so it's visible
-;   at launch (demo-only; real bubble spawning later will pick entry points
-;   from system context).
+;   No test combat ships. FRIN+2 = planet marker, FRIN+3 = station marker,
+;   FRIN+4 = terminator. Hostile-station/security logic later fills the first
+;   free ship slots with Vipers when needed.
 ;
 ; Drains the MEGA65 ASCII queue at $D610 three times to discard any
 ; stale keys queued by the title or save/load screens.
@@ -1375,8 +2101,6 @@ launch:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
-        sta station_bump_cooldown
-        sta damage_border_flash
         sta BORDERCOL
 
         lda #COBRA_HP_MAX
@@ -1404,21 +2128,15 @@ launch:
         lda #0                          ; front view
         jsr set_view_label
 
-        ; Reset the supported active ship range, then spawn the current
-        ; demo encounter through the shared lifecycle path. Celestial slots
-        ; are appended after the ships so FRIN has the same mixed-object
-        ; shape as upstream, while ship-only walkers skip negative type IDs.
+        ; Reset the supported active ship range. Celestial slots are appended
+        ; in their reserved positions so the ship-only walkers skip negative
+        ; type IDs while security Vipers can still occupy the low slots later.
         ldx #0
+_launch_clear_ship_slots:
         jsr despawn_ship
-        ldx #1
-        jsr despawn_ship
-
-        ldx #0
-        lda #SHIP_TYPE_COBRA
-        jsr spawn_ship                  ; cobra A
-        ldx #1
-        lda #SHIP_TYPE_SIDEWINDER
-        jsr spawn_ship                  ; sidewinder B
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _launch_clear_ship_slots
 
         jsr planet_init                 ; first-pass system body for flight
         jsr station_init                ; launch station starts directly behind
@@ -1428,15 +2146,7 @@ launch:
         sta FRIN+3
         lda #0
         sta FRIN+4                      ; null terminator
-
-        ; Demo setup only: pull B in from the normal edge-of-radar spawn
-        ; distance so there is something visible immediately after launch.
-        ; Later encounter spawning should choose entry points from system
-        ; context instead of doing this manual nudge.
-        lda #<COBRA_B_INIT_Z
-        sta cb_b_zdist
-        lda #>COBRA_B_INIT_Z
-        sta cb_b_zdist+1
+        sta FRIN+5
 
         ; Always start in the front view (F1) regardless of where the
         ; previous run left things. cb_current_view is set before the
@@ -1447,6 +2157,10 @@ launch:
         sta $D610
         sta $D610
         sta $D610
+
+        ; Launch exits into live flight, so make sure the engine drone is
+        ; armed after the tunnel handoff. bay_init/docking explicitly stop it.
+        jsr engine_update
         rts
 
 
@@ -1551,7 +2265,7 @@ _hca_delay:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda #<hyperspace_count_blank_text
         sta str_ptr
@@ -1563,7 +2277,7 @@ _hca_delay:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_c000_petscii_string
+        jmp draw_petscii_string
 
 
 hyperspace_draw_countdown:
@@ -1577,7 +2291,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda #<hyperspace_count_blank_text
         sta str_ptr
@@ -1589,7 +2303,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda #<hyperspace_label_text
         sta str_ptr
@@ -1601,7 +2315,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda #<hyperspace_system_name
         sta str_ptr
@@ -1613,7 +2327,7 @@ hyperspace_draw_countdown:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda hyp_countdown
         cmp #10
@@ -1737,8 +2451,8 @@ _hdr_done:
 ; hyperspace_arrive - rebuild the in-flight scene at the new system.
 ;
 ; Launch has its own station-mouth animation. Hyperspace arrival should restore
-; a clean front cockpit immediately, seed the normal test ships, planet, and the
-; system's first-pass Coriolis station.
+; a clean front cockpit immediately and seed only the planet/system state. As
+; with launch, combat ships enter later through normal gameplay paths.
 ;---------------------------------------------------------------------------------------
 hyperspace_arrive:
         lda #VIEW_SPACE
@@ -1762,8 +2476,6 @@ hyperspace_arrive:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
-        sta station_bump_cooldown
-        sta damage_border_flash
         sta BORDERCOL
         sta cb_current_view
         sta station_scan_visible
@@ -1781,16 +2493,11 @@ hyperspace_arrive:
         jsr set_view_label
 
         ldx #0
+_hsa_clear_ship_slots:
         jsr despawn_ship
-        ldx #1
-        jsr despawn_ship
-
-        ldx #0
-        lda #SHIP_TYPE_COBRA
-        jsr spawn_ship
-        ldx #1
-        lda #SHIP_TYPE_SIDEWINDER
-        jsr spawn_ship
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _hsa_clear_ship_slots
 
         jsr planet_init_hyperspace
         ; Match upstream's SSPR flow after hyperspace: there is no station
@@ -1799,17 +2506,14 @@ hyperspace_arrive:
         lda #0
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta station_scan_visible
         lda #SHIP_TYPE_PLANET
         sta FRIN+2
         lda #0
         sta FRIN+3
         sta FRIN+4
-
-        lda #<COBRA_B_INIT_Z
-        sta cb_b_zdist
-        lda #>COBRA_B_INIT_Z
-        sta cb_b_zdist+1
+        sta FRIN+5
 
         lda #0
         sta $D610
@@ -2309,29 +3013,8 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
-station_bump_cooldown:.byte 0
-damage_border_flash:.byte 0
 psb_damage:          .byte 0
 psb_tmp:             .byte 0
-
-;---------------------------------------------------------------------------------------
-; update_damage_border_flash - hardware-border feedback for real damage only.
-;
-; The station bump path sets damage_border_flash only on the frame that drains
-; the front shield. Cooldown scrape frames leave it untouched, so this is a
-; damage indicator rather than a generic contact indicator.
-;---------------------------------------------------------------------------------------
-update_damage_border_flash:
-        lda damage_border_flash
-        beq _udbf_black
-        dec damage_border_flash
-        lda #DAMAGE_BORDER_COLOR
-        sta BORDERCOL
-        rts
-_udbf_black:
-        lda #0
-        sta BORDERCOL
-        rts
 
 ;---------------------------------------------------------------------------------------
 ; player_station_bump_sequence - low-speed bad station contact.
@@ -2343,18 +3026,8 @@ _udbf_black:
 ; jumps to DEATH. This routine returns C=1 when that death handoff is needed.
 ;---------------------------------------------------------------------------------------
 player_station_bump_sequence:
-        lda station_bump_cooldown
-        beq _psb_apply
-        dec station_bump_cooldown
-        clc
-        rts
-
-_psb_apply:
-        lda #12
-        sta station_bump_cooldown
-        lda #DAMAGE_BORDER_FLASH_FRAMES
-        sta damage_border_flash
-
+        lda #1
+        sta player_speed
         lda #1                          ; shield/collision screech
         jsr audio_play
 
@@ -2432,6 +3105,75 @@ _paed_survived:
         clc
         rts
 
+
+;---------------------------------------------------------------------------------------
+; player_apply_laser_hit - hostile-ship laser strike against the player.
+;
+; Apply ENEMY_FIRE_DAMAGE first to the forward shield bar, then spill any
+; remainder into the right-panel energy banks via player_apply_energy_damage,
+; matching the OOPS path used by station-bump damage. Plays the same audio
+; cue (sound #1) as the bump-shield hit. Sets enemy_kill_pending if the hit
+; drains all energy banks; animate_cobra resolves the actual death sequence
+; on the next iteration so we never tear out of the active tactics loop.
+;---------------------------------------------------------------------------------------
+player_apply_laser_hit:
+        lda #1                          ; shield/laser-hit screech
+        jsr audio_play
+
+        lda #DAMAGE_BORDER_FLASH_FRAMES
+        sta damage_border_flash         ; light up the screen border red
+
+        lda #ENEMY_FIRE_DAMAGE
+        sta psb_damage
+        lda dash_left_levels            ; FS bar
+        cmp psb_damage
+        bcc _palh_spill
+        sec
+        sbc psb_damage
+        sta dash_left_levels
+        jmp redraw_fs_bar               ; tail call
+
+_palh_spill:
+        sta psb_tmp                     ; remaining damage = damage - old FS
+        lda #0
+        sta dash_left_levels
+        jsr redraw_fs_bar
+        sec
+        lda psb_damage
+        sbc psb_tmp
+        sta psb_damage
+        jsr player_apply_energy_damage
+        bcc _palh_done                  ; survived
+        lda #1
+        sta enemy_kill_pending          ; energy banks exhausted -> death pending
+_palh_done:
+        rts
+
+enemy_kill_pending: .byte 0
+damage_border_flash: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; damage_border_update - per-frame BORDERCOL refresh for the laser/bump flash.
+;
+; Called once per main-loop iteration. While damage_border_flash > 0, paint
+; the border red and decrement the counter. When the counter is 0, force the
+; border back to black so a single hit produces a brief, self-clearing flash.
+; Triggered by player_apply_laser_hit (and any future damage source) writing
+; DAMAGE_BORDER_FLASH_FRAMES into damage_border_flash.
+;---------------------------------------------------------------------------------------
+damage_border_update:
+        lda damage_border_flash
+        beq _dbu_clear
+        dec damage_border_flash
+        lda #DAMAGE_BORDER_COLOR
+        sta BORDERCOL
+        rts
+_dbu_clear:
+        lda #0
+        sta BORDERCOL
+        rts
+
 ;---------------------------------------------------------------------------------------
 ; player_dock_sequence - first-pass DOENTRY/BAY transition after a valid dock.
 ;
@@ -2442,7 +3184,6 @@ _paed_survived:
 ; docking variant hides stars because the view is now inside the station mouth.
 ;---------------------------------------------------------------------------------------
 player_dock_sequence:
-        jsr dock_tunnel_animation
         jsr engine_stop
 
         lda #0
@@ -2455,7 +3196,9 @@ player_dock_sequence:
         sta planet_active
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta compass_target_is_station
+        sta hyp_countdown
 
         ; Clear the active FRIN list; launch will rebuild the bubble.
         sta FRIN
@@ -2463,6 +3206,32 @@ player_dock_sequence:
         sta FRIN+2
         sta FRIN+3
         sta FRIN+4
+        sta FRIN+5
+
+        jsr dock_tunnel_animation
+        jsr engine_stop
+
+        ; DOENTRY recharges shields and energy before returning to BAY.
+        lda dash_left_defaults
+        sta dash_left_levels            ; FS
+        lda dash_left_defaults+1
+        sta dash_left_levels+1          ; AS
+        ldx #3
+_pds_recharge_energy:
+        lda dash_right_defaults,x
+        sta dash_right_levels,x
+        inx
+        cpx #7
+        bne _pds_recharge_energy
+
+        ; Original DOENTRY waits roughly 44 frames before showing Status.
+        lda #44
+        sta hyp_delay
+_pds_post_dock_delay:
+        jsr audio_update_frame
+        jsr wait_vblank
+        dec hyp_delay
+        bne _pds_post_dock_delay
 
         jmp bay_init
 
@@ -2574,6 +3343,7 @@ death_setup_scene:
         sta planet_active
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta compass_target_is_station
         sta planet_occludes_stars
         sta mcnt
@@ -2761,22 +3531,28 @@ reset_new_commander_state:
         sta commander_cash_tenths+1
         lda #20
         sta commander_cargo_capacity
+        lda #0
+        sta commander_missiles
         lda #LEGAL_CLEAN
         sta commander_legal_status
         lda #RATING_HARMLESS
         sta commander_rating
+        lda #0
+        sta commander_kill_count
+        sta commander_kill_count+1
         lda #EQUIP_FRONT_PULSE
         sta commander_equipment_flags
 
-        lda #0
         ldx #COMMANDER_CARGO_SLOTS-1
 _rncs_clear_cargo:
         sta commander_cargo,x
         dex
         bpl _rncs_clear_cargo
 
-        lda #$FF
-        sta market_cached_system        ; force market regeneration on first visit
+        ; (Market cache invalidation is now implicit: every OVLDOCK reload
+        ; refreshes market_cached_system back to its $FF initial value, so
+        ; the first market screen visit after this point regenerates from
+        ; scratch automatically.)
 
         lda #0
         sta qq12
@@ -2793,13 +3569,12 @@ _rncs_clear_cargo:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
-        sta station_bump_cooldown
-        sta damage_border_flash
         sta BORDERCOL
         sta BACKCOL
         sta planet_active
         sta station_active
         sta station_safe_zone
+        sta station_hostile
         sta station_scan_visible
         sta compass_target_is_station
         sta planet_occludes_stars
@@ -2809,37 +3584,17 @@ _rncs_clear_cargo:
         sta FRIN+2
         sta FRIN+3
         sta FRIN+4
+        sta FRIN+5
 
         jsr reset_dashboard_state
         jmp galaxy_init_defaults
 
 
-;---------------------------------------------------------------------------------------
-; load_commander_screen - attract loop. Caller has already drawn the cockpit
-; chrome + ELITE banner + "Load New Commander (Y/N)?" prompt. This routine
-; centres a tumbling Cobra in the viewport and waits for Y. Returns when Y
-; is pressed; STOP also exits.
-;---------------------------------------------------------------------------------------
-; Attract-screen distance, matching Elite TITLE's ldy #210 + final z_hi=1:
-;   z = 1 * 256 + 210 = 466. Closer than COBRA_Z_MID so the cobra fills
-;   more of the viewport and the natural ~2x silhouette-width variation
-;   between head-on and edge-on poses doesn't read as the ship "jumping".
-LCS_Z_DIST = 466
+; load_commander_screen and its tumbling-Cobra helpers / state now live in
+; the OVLTITLE overlay (src/overlays/title_screen.asm). Resident code reaches
+; the title screen via show_title_screen (defined in screen_routes.asm).
 
-; Title-screen tumble rate (alpha/beta magnitude fed to MVS4 each frame).
-; Both alpha and beta apply each frame, so the apparent compound tumble
-; rate is roughly sqrt(2) times a single-axis rate.
-;
-;   1 -> ~11 deg/sec each axis -> ~16 deg/sec compound
-;   3 -> ~33 deg/sec each      -> ~47 deg/sec compound
-;   8 -> ~90 deg/sec each      -> ~127 deg/sec compound (matches pre-MVS5)
-;
-; The attract Cobra now rebuilds its orientation from two absolute angle
-; counters every frame instead of accumulating MVS4 deltas forever. These
-; fractional steps give roughly the same gentle compound tumble without
-; long-run matrix drift.
-LCS_TITLE_YAW_FRAC_STEP   = 176         ; 0.688 angle units/frame ~= 48 deg/sec
-LCS_TITLE_PITCH_FRAC_STEP = 132         ; 0.516 angle units/frame ~= 36 deg/sec
+.if 0   ; -- BEGIN MOVED-TO-OVLTITLE BLOCK -----------------------------------
 
 load_commander_screen:
         ; Reset title-loop tumble angles so every re-entry starts from the
@@ -3039,9 +3794,10 @@ _lcs_render:
         sta tgt_wz_sgn
         jsr compute_target_camera_position
         lda cb_a_blueprint_ptr
-        sta cur_blueprint_ptr
+        sta cb_dma_bp_src
         lda cb_a_blueprint_ptr+1
-        sta cur_blueprint_ptr+1
+        sta cb_dma_bp_src+1
+        jsr load_blueprint_to_cache
         jsr draw_cobra_at
 
         jsr draw_cockpit_border
@@ -3235,26 +3991,11 @@ lcs_pack_zero:
         iny
         rts
 
-
+.endif  ; -- END MOVED-TO-OVLTITLE BLOCK -------------------------------------
 
 
 ac_key:              .byte 0
 ac_xsav:             .byte 0           ; FRIN-loop slot save across calls that clobber X
-lcs_yaw_angle:       .byte 0
-lcs_yaw_frac:        .byte 0
-lcs_pitch_angle:     .byte 0
-lcs_pitch_frac:      .byte 0
-lcs_sin_y_mag:       .byte 0
-lcs_sin_y_sgn:       .byte 0
-lcs_cos_y_mag:       .byte 0
-lcs_cos_y_sgn:       .byte 0
-lcs_sin_p_mag:       .byte 0
-lcs_sin_p_sgn:       .byte 0
-lcs_cos_p_mag:       .byte 0
-lcs_cos_p_sgn:       .byte 0
-lcs_mul_a:           .byte 0
-lcs_mul_b:           .byte 0
-lcs_pack_sgn:        .byte 0
 game_exit_reason:    .byte GAME_EXIT_BASIC
 death_timer:         .byte 0
 death_idx:           .byte 0
@@ -3277,9 +4018,11 @@ cb_pitch_rate_hi:    .byte 0
 ac_kbd_row1:         .byte 0
 ac_kbd_row2:         .byte 0
 ac_kbd_row5:         .byte 0
+ac_kbd_row6:         .byte 0
 ac_kbd_row7:         .byte 0
 ac_joy_state:        .byte $ff         ; active-low U/D/L/R/fire across both ports
 chart_joy_tick:      .byte CHART_JOY_TICK_DIV-1
+chart_joy_cur_div:   .byte CHART_JOY_TICK_DIV
 chart_joy_fire_latch:.byte 0
 ac_input_flags:      .byte 0           ; bit0 = negative/left, bit1 = positive/right
 ac_speed_tick:       .byte 0
@@ -3366,7 +4109,3 @@ eff_sidev_zsgn:      .byte 0
 ; centre is behind the camera or too close to the near plane for unclipped line
 ; rendering. draw_cobra_at bails out at the top when this is non-zero.
 cobra_off_screen:    .byte 0
-
-
-
-

@@ -21,7 +21,7 @@
 ; produces visible motion -- with 8-bit storage the multiply rounds to zero.
 ;=======================================================================================
 
-NUM_STARS       = 64
+NUM_STARS       = 32
 STAR_CX         = 160
 STAR_CY         = 70
 STAR_VIEW_TOP   = 16

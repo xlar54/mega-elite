@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-10
+Last updated: 2026-05-12
 
 ## Current Baseline
 
@@ -17,16 +17,16 @@ Last updated: 2026-05-10
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
-- [x] Core live ship state lives in Elite-shaped K% slots. The normal demo
-      ships use `K_PCT[0..1]`; planet/station reserve `K_PCT[2..3]`; the
-      first five slots now have ship metadata LUT rows so the death animation
-      can reuse the original's five object slots.
-- [x] Demo ships spawn through `spawn_ship` / `respawn_ship` / `despawn_ship`
-      / `find_free_ship_slot` with `ship_type_*` defaults instead of hand-poking
-      `FRIN+0/1`. `tactics_update`, `mveit_advance`, scanner, and renderer all
-      walk FRIN.
+- [x] Core live ship state lives in Elite-shaped K% slots. Dynamic combat/debris
+      ships use the low `K_PCT` slots; planet/station reserve `K_PCT[2..3]`;
+      the first five slots now have ship metadata LUT rows so the death
+      animation can reuse the original's five object slots.
+- [x] Dynamic ships spawn through `spawn_ship` / `respawn_ship` /
+      `despawn_ship` / `find_free_ship_slot` with `ship_type_*` defaults
+      instead of hand-poking `FRIN+0/1`. `tactics_update`, `mveit_advance`,
+      scanner, and renderer all walk FRIN.
 - [x] F1/F3/F5/F7 view switching rotates all active FRIN slots rather than only
-      the first two demo ships; ship positions and orientation blocks use the
+      the first two combat slots; ship positions and orientation blocks use the
       same 90-degree axis transform.
 - [x] Starfield, cockpit chrome, scanner background, roll/dive-climb bars,
       crosshair, lasers, slot-aware laser hit selection, per-slot energy/HP
@@ -94,6 +94,17 @@ Last updated: 2026-05-10
       instead of a Coriolis. The station is removed again at the upstream
       `FAROF` limit (any high-byte axis > 224), which clears the scanner
       contact and purple station-safe `S`.
+- [~] Hostile station/security response started: firing while in the station
+      safe zone now marks the station hostile, makes ISDK-style docking refuse
+      entry, turns the condition red, and launches a hostile Viper from the
+      station using the bank-1 Viper blueprint. Ambient encounter spawning now
+      follows the original TT100 shape at the 256-frame cadence: friendly
+      Cobra/Sidewinder traffic can appear with AI disabled, while pirate
+      Cobra/Sidewinder encounters and wanted-commander Vipers get AI enabled,
+      NEWB hostile bit 2 set, chase the player, and fire into the front
+      shields/energy. The fixed launch/hyperspace dummy combat ships are gone.
+      Still TODO: full original FIST/BAD pirate-pack/cops/bounty-hunter mix and
+      legal-status consequences for killing cops/innocents.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -104,7 +115,8 @@ Last updated: 2026-05-10
       gradient, gradfill); stale commented includes removed from `main.asm`.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
-- [~] Mapped resident high-memory bank in progress on branch `overlay`:
+- [~] Mapped resident high-memory bank / overlay prep in progress on branch
+      `memory-savings`:
       disk overlays are disabled for now. The main PRG can load code/data under
       the old ROM window, proven by a `$C100` canary. `src/c000_bank.asm`
       contains resident wrappers that briefly MAP `$C000-$DFFF` as RAM, call
@@ -113,11 +125,23 @@ Last updated: 2026-05-10
       inventory, buy/sell, data, equipment strings, and the galaxy name digram
       table now live in the mapped bank; low-bank pointer tables and mutable
       state stay resident. Current build map: low resident code/data ends at
-      `$AF22`, leaving `$AF23-$C0FF` clear, while the mapped bank uses
-      `$C100-$C74A`. Future candidates are
-      pure lookup tables and helpers that do not touch hardware; rendering,
-      input, audio, raster waits, and MEGA65 `$D7xx` math-register code must
-      stay below `$C000` or run only while unmapped.
+      `$B9C8`, leaving `$B9C9-$C0FF` clear, while the mapped bank uses
+      `$C100-$D2BD`. Non-flight screen entry points now route through stable
+      `show_*` wrappers in `src/screen_routes.asm`; chart/status/docked modules
+      also have code/data compile switches so the next step can keep mutable
+      state resident while compiling screen bodies into an overlay. A first
+      non-called overlay proof, `src/overlays/ovl_test.asm`, now assembles to
+      `OVLTEST` at the intended `$5000-$7FFF` window and is written to the D81;
+      `src/overlays/ovl_status.asm` also assembles the real status-screen body
+      to `OVLSTAT` using filtered resident-label imports from `target/main.lbl`.
+      The resident status body is now excluded; `show_status_screen` loads
+      `OVLSTAT` into the current low-memory tail gap at `$BC00-$BFB5` and calls it.
+      This is a temporary live base because resident code still occupies the
+      intended `$5000-$7FFF` window.
+      Future
+      candidates are pure lookup tables and helpers that do not touch hardware;
+      rendering, input, audio, raster waits, and MEGA65 `$D7xx` math-register
+      code must stay below `$C000` or run only while unmapped.
 - [x] Removed obsolete disk-overlay experiment sources from the active tree:
       `src/overlay.asm` and `src/overlays/*.asm` are parked under
       `todelete/overlay_experiment/`. The live docked screen wrappers are now
@@ -148,7 +172,7 @@ Suggested order:
    `main_entry -> setup_cockpit_chrome -> bay_init -> animate_cobra`.
    `bay_init` at flight_loop.asm sets `qq12 = $FF`, `qq11 = VIEW_STATUS`,
    and writes the row-1 "Status" header + viewport hint. `launch` clears
-   `qq12`, populates the demo bubble, switches to front view, and
+   `qq12`, seeds the planet/station bubble, switches to front view, and
    restores the hint cells to bitmap.
 
 2. [x] **Gate flight mutation behind `qq12 = 0`.** Done. Held flight
@@ -221,20 +245,21 @@ Suggested order:
    Successful docking stops the engine, clears flight state, empties FRIN, and
    routes through `bay_init` to the full-screen Status page after replaying the
    same LAUN-style tunnel geometry used on launch, but with stars hidden while
-   entering the station; docking entry starts partway through the tunnel so the
-   station mouth is visible immediately. Failed close approaches at speed >= 5
+   entering the station; docking now plays the full tunnel sequence after the
+   original docking gate succeeds. Failed close approaches at speed >= 5
    route through the player death sequence, while slow failures match the
-   original MA67/OOPS shape: knock speed down to 1, play a rate-limited
+   original MA67/OOPS shape: knock speed down to 1, play a
    collision/shield screech, apply 5 damage to the forward shield, spill any
    leftover into the visible energy banks, and route to the death sequence if
-   the energy banks reach zero. A failed low-speed hull contact now latches
-   until the player backs out of the close station volume, so station rotation
-   cannot turn a side scrape into a successful dock on a later frame. First-pass
-   LAUN-style launch tunnel now reuses the cockpit and expands the station
-   mouth before exposing normal flight. Still TODO: hostile-station
-   rejection, full OOPS cargo/equipment damage chance, exact high-byte sign convention
-   verification against real docking playtests, and the original LAUN
-   break-pattern details.
+   the energy banks reach zero. Successful DOENTRY now recharges front/aft
+   shields and visible energy banks, clears the hyperspace countdown/laser
+   cooldown, waits 44 frames, then drops to BAY/Status. The temporary `C`
+   docking-assist hook has been removed so docking follows the original gate
+   and failure path again. First-pass LAUN-style launch tunnel now reuses the
+   cockpit and expands the station mouth before exposing normal flight. Still
+   TODO: hostile-station rejection, full OOPS cargo/equipment damage chance,
+   exact high-byte sign convention verification against real docking playtests,
+   and the original LAUN break-pattern details.
 
 10. [~] **Market prices (7), Buy mode (1), Sell mode (2)** -- 17 commodities
     per manual at p.39 (Food..Alien Items). Use upstream's GVL / TT151 /
@@ -243,15 +268,17 @@ Suggested order:
     enforcing current market availability, original-style cargo checks
     (Food..Minerals count against the 20t/35t hold; Gold/Platinum/Gems/Alien
     Items use the original `tnpr` 200-unit threshold), and cash; sell mode
-    walks owned cargo with Y/N sell-all prompts.
-    Still TODO: precise multi-digit entry, advanced partial selling,
-    cargo-bay extension to 35t, and illegal-goods legal-status effects.
+    walks owned cargo with quantity prompts and supports partial selling.
+    Still TODO: illegal-goods legal-status effects and exact original edge
+    cases for special cargo units.
 
-11. **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
+11. [~] **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
     Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy
     bomb $900, Extra energy $1500, Docking computer $1500, Galactic
     hyperdrive $5000, Mining $800, Military $6000, Large cargo bay $400,
-    Missiles $30 each, Fuel always (limit 7 ly).
+    Missiles $30 each, Fuel always (limit 7 ly). First interactive slice is
+    live: fuel, missiles, large cargo bay, ECM, extra pulse/beam lasers, and
+    fuel scoops enforce cash/present/max checks and update commander state.
 
 12. **Save / load commander (key @)** -- menu: Load, Save, Change to
     Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file
@@ -299,8 +326,8 @@ changes. Manual references in parentheses.
       Rating (HARMLESS .. ELITE), and Equipment list draw from live state.
 - [x] Present System / Hyperspace System names are generated from galaxy seed
       state (`galaxy.asm`) instead of fixed Lave strings.
-- [ ] Equipment list -- expand past Front Pulse Laser as equipment ownership
-      bits are added.
+- [x] Equipment list expands past Front Pulse Laser from equipment ownership
+      bits.
 - [ ] Combat condition while flying must update the status header.
 
 ### Galactic Chart (key 4) -- p.14
@@ -384,19 +411,26 @@ changes. Manual references in parentheses.
 ### Sell Mode (key 2) -- p.40
 
 - [x] First-pass interactive Sell Cargo page.
-- [x] Walk owned cargo as Y/N prompts (manual says simple Y/N; "advanced
-      selling systems permit precise amounts").
-- [x] Add credits at current price; clear cargo slot on sell-all.
-- [ ] Advanced partial selling / multi-quantity entry.
+- [x] Walk owned cargo with a quantity prompt.
+- [x] Add credits at current price, subtract sold quantity from cargo, and
+      return sold stock to the current market availability cap.
+- [x] Partial selling / multi-quantity entry with pre-echo `Quantity?`
+      validation when the player enters more than is currently owned.
 
 ### Equipment Shop (key 3) -- p.32
 
 - [x] First-pass Equip Ship list through Fuel Scoops.
-- [ ] Price list filtered by current system tech level (manual lists
+- [x] Price list filtered by current system tech level (manual lists
       threshold per item).
+- [x] Fuel, missile, large cargo bay, ECM, extra pulse/beam lasers, and fuel
+      scoops are buyable with cash/present/max checks.
+- [x] Status screen reflects owned equipment beyond Front Pulse Laser.
 - [ ] Refund pulse laser when buying a beam laser (manual rule, p.31).
 - [ ] Track per-view laser type (front/rear/left/right). Crosshair only
       appears in views that have a laser.
+- [ ] Add the remaining manual equipment rows: Escape Capsule, Energy Bomb,
+      Extra Energy Unit, Docking Computer, Galactic Hyperdrive, Mining Laser,
+      and Military Laser.
 
 ### Save / Load Menu (key @) -- p.62
 
@@ -429,7 +463,7 @@ changes. Manual references in parentheses.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
       planet / sun (manual: alarm sound when blocked).
-- [ ] `C` Docking computer ON (auto-fly to station entry).
+- [ ] `C` Docking computer ON -- original-style auto-docking still TODO.
 - [ ] `P` Docking computer OFF.
 - [x] SPACE / joystick button fire front laser.
 - [ ] `T` Target missile (highlight square turns yellow, beep on lock when
@@ -450,7 +484,11 @@ changes. Manual references in parentheses.
       flight, ECM-destroy, hit / miss outcomes. Manual p.32.
 - [ ] Bounty payment on confirmed pirate / Thargoid / asteroid kill;
       legal status transitions CLEAN → OFFENDER → FUGITIVE.
-- [ ] Police Vipers spawn when legal status is OFFENDER+.
+- [x] First-pass legal/rating consequences: station hits, innocent traffic,
+      and police hits now escalate visible legal status; confirmed ship kills
+      update the commander kill counter and visible combat rating thresholds.
+- [x] Police Vipers spawn when legal status is OFFENDER+ (first-pass
+      random encounter hook).
 - [ ] Shields (fore + aft) -- regenerate from energy banks; energy banks
       regenerate from radiation absorption when not firing.
 - [ ] "ENERGY LOW" message when 4th bank tapped.

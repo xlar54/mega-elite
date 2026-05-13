@@ -3,9 +3,9 @@
 ;
 ; Simplified port of Elite TACTICS Part 7. The original game has seven parts
 ; covering aggression vs. evasion, escape pods, missile launching, energy
-; management, and aim-and-fire; this is just the part that rotates a ship's
-; orientation block so its nose tracks the player. Firing, missiles, and
-; damage live in cockpit / combat code that hasn't been written yet.
+; management, and aim-and-fire; this is the chase-and-fire slice: ships with
+; byte #32 bit 7 set rotate toward the player, and ships with NEWB bit 2 set
+; can fire into the player's front shield.
 ;
 ; Per ship per frame:
 ;
@@ -13,12 +13,13 @@
 ;      the sign byte flipped, so v points from the ship toward the camera.
 ;   2. compute_effective_orientation copies the ship's nosev/roofv/sidev
 ;      into the eff_* scratch.
-;   3. dot_roofv = roofv . v (signed 8x8 sum). Sign drives pitch direction:
-;      positive -> player above ship in ship's frame -> pitch up.
-;   4. dot_sidev = sidev . v. Sign drives roll direction.
-;   5. self_beta = self_alpha = TACTICS_RATE | sign-bit. The next
-;      mveit_advance pass applies them so the ship's orient rotates
-;      toward the player.
+;   3. dot_roofv = roofv . v (signed 8x8 sum). Elite gives the pitch counter
+;      the opposite sign to this dot product.
+;   4. dot_sidev = sidev . v. Elite derives roll sign from side-dot sign XOR
+;      the pitch-counter sign, then flips it.
+;   5. self_beta/self_alpha get small original-style burst counters. The next
+;      mveit_advance pass applies them so the ship's orient rotates toward
+;      the player over repeated TACTICS passes.
 ;
 ; Single routine, parameterised by ship index in X via a small per-ship
 ; pointer LUT (ship_orient_*, ship_pos_*, ship_self_*). Adding a third
@@ -30,13 +31,21 @@
 ; render rebuilds eff_* from scratch".
 ;=======================================================================================
 
-TACTICS_RATE = 4
+TACTICS_PITCH_BURST = 3
+TACTICS_PITCH_THRESHOLD = 2
+TACTICS_ROLL_BURST = 3
+TACTICS_ROLL_THRESHOLD = 2
+TACTICS_ROLL_LOCK_MAG = 16
+TACTICS_ACCEL_TOWARD = 3
+TACTICS_ACCEL_TURN = $ff                ; signed -1
+TACTICS_ACCEL_ATTACK_MIN = 22           ; upstream CNT2: accelerate when well aligned
+TACTICS_ACCEL_BRAKE_MIN = 18            ; upstream TA9: don't brake while way off-vector
 
 ;---------------------------------------------------------------------------------------
 ; tactics_update - chase AI for one ship.
 ;
 ; Inputs:  X = ship slot index (0 = cobra A, 1 = cobra B)
-; Outputs: cb_X_self_alpha / cb_X_self_beta written to TACTICS_RATE | sign,
+; Outputs: cb_X_self_alpha / cb_X_self_beta written to burst | sign,
 ;          unless the corresponding dot product is zero (in which case the
 ;          counter is left alone).
 ;---------------------------------------------------------------------------------------
@@ -54,6 +63,13 @@ tactics_update:
         sta cur_self_ptr
         lda ship_self_hi,x
         sta cur_self_ptr+1
+
+        ; Upstream MVEIT only calls TACTICS for ships whose AI byte has bit 7
+        ; set. Keep friendly/trader traffic from chasing the player unless
+        ; combat code or spawn code explicitly wakes it up.
+        ldy #INWK_AI
+        lda (cur_pos_ptr),y
+        bpl _tu_no_fire
 
         jsr compute_effective_orientation
 
@@ -123,14 +139,20 @@ tactics_update:
         sta sa_b_sgn
 
         jsr signed_add
-        ; A = magnitude, X = sign byte. Match the original TACTICS threshold:
-        ; tiny errors should damp out instead of constantly reseeding the
-        ; pitch counter and trapping the ship in a visible banking loop.
-        cmp #TACTICS_RATE
-        bcc _tu_pitch_done
+        ; A = magnitude, X = sign byte. Original TACTICS stores the opposite
+        ; sign from roofv . XX15 in INWK+30 before thresholding; the roll sign
+        ; logic below depends on that sign even when the pitch magnitude is
+        ; below threshold.
+        sta tac_pitch_err
         txa
+        eor #$80
         and #$80
-        ora #TACTICS_RATE                       ; INWK+30-shape: bit7=sgn, 0..6=mag
+        sta tac_pitch_sgn
+        lda tac_pitch_err
+        cmp #TACTICS_PITCH_THRESHOLD
+        bcc _tu_pitch_done
+        lda tac_pitch_sgn
+        ora #TACTICS_PITCH_BURST                ; INWK+30-shape: bit7=sgn, 0..6=mag
         ldy #1                                  ; +1 in self block = beta
         sta (cur_self_ptr),y
 _tu_pitch_done:
@@ -171,14 +193,276 @@ _tu_pitch_done:
         sta sa_b_sgn
 
         jsr signed_add
-        cmp #TACTICS_RATE
+        sta tac_roll_err
+        stx tac_roll_sgn
+        cmp #TACTICS_ROLL_THRESHOLD
         bcc _tu_roll_done
-        txa
+
+        ; Original TACTICS only skips roll reseeding when the existing roll
+        ; counter is already large (ASL INWK+29, CMP #32). Our normal AI burst
+        ; is small, so this usually allows a fresh sign decision every tick.
+        ldy #0
+        lda (cur_self_ptr),y
+        and #$7f
+        cmp #TACTICS_ROLL_LOCK_MAG
+        bcs _tu_roll_done
+
+        lda tac_roll_sgn
+        eor tac_pitch_sgn
         and #$80
-        ora #TACTICS_RATE                       ; INWK+29-shape
+        eor #$80
+        ora #TACTICS_ROLL_BURST                 ; INWK+29-shape
         ldy #0                                  ; +0 in self block = alpha
         sta (cur_self_ptr),y
 _tu_roll_done:
+
+        ; --- NOSEV . v -> facing alignment for laser fire.
+        ; Positive means the ship's nose is pointing toward the player. The
+        ; side/roof errors above are compared to this forward component using
+        ; an approximate tan(30 degrees) limit: forward/2 + forward/16.
+        lda eff_nosev_xmag
+        sta em_Q
+        lda tac_vx_mag
+        jsr elite_fmltu
+        sta sa_a_mag
+        lda eff_nosev_xsgn
+        eor tac_vx_sgn
+        and #$80
+        sta sa_a_sgn
+
+        lda eff_nosev_ymag
+        sta em_Q
+        lda tac_vy_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_nosev_ysgn
+        eor tac_vy_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta sa_a_mag
+        stx sa_a_sgn
+
+        lda eff_nosev_zmag
+        sta em_Q
+        lda tac_vz_mag
+        jsr elite_fmltu
+        sta sa_b_mag
+        lda eff_nosev_zsgn
+        eor tac_vz_sgn
+        and #$80
+        sta sa_b_sgn
+
+        jsr signed_add
+        sta tac_nose_align
+        stx tac_nose_sgn
+
+        ; Exact centreline fly-bys can put the target directly behind the
+        ; hostile: nose dot is strongly negative, but roof/side dot products
+        ; are both near zero, so no pitch or roll gets seeded and the ship can
+        ; brake to speed 0. Nudge beta in a stable per-slot direction to break
+        ; that 180-degree deadlock, then the normal dot-product steering takes
+        ; over on later frames.
+        jsr tactics_break_turn_deadlock
+
+        ; Original TACTICS writes INWK+28 acceleration here. MVEIT applies it
+        ; to speed, so hostile ships slow while turning and speed up once the
+        ; nose is lined up for an attack pass.
+        jsr tactics_update_acceleration
+
+        ;-------------------------------------------------------------------
+        ; Hostile-ship laser fire. Only ships flagged hostile via NEWB bit 2
+        ; shoot, only while in front of the player, and only when the ship's
+        ; nose is within roughly 30 degrees of the player. Once inside that
+        ; cone, an individual shot can still miss; hits are the only shots
+        ; allowed to land in the bottom-centre +/-20px band.
+        ;-------------------------------------------------------------------
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #$04                                ; bit 2 = hostile
+        beq _tu_no_fire
+
+        ldy #INWK_Z_SGN
+        lda (cur_pos_ptr),y
+        bmi _tu_no_fire                         ; behind us, no shot
+
+        lda mcnt
+        and #ENEMY_FIRE_RATE_MASK
+        bne _tu_no_fire                         ; not a fire frame this tick
+
+        lda tac_nose_sgn
+        bmi _tu_no_fire                         ; not facing the player
+        lda tac_nose_align
+        beq _tu_no_fire
+        lsr
+        sta tac_aim_limit
+        lda tac_nose_align
+        lsr
+        lsr
+        lsr
+        lsr
+        clc
+        adc tac_aim_limit
+        sta tac_aim_limit                       ; ~= forward * tan(30deg)
+
+        lda tac_pitch_err
+        cmp tac_aim_limit
+        bcs _tu_no_fire
+        lda tac_roll_err
+        cmp tac_aim_limit
+        bcs _tu_no_fire
+
+        ; Inside the aim cone, but individual shots can still miss.
+        jsr encounter_random
+        and #$03
+        bne _tu_fire_hit
+
+        ; Visible miss: keep it away from the centre-hit band and from the
+        ; viewport corners. Even though the laser is visible, no damage lands.
+        lda #0
+        sta tac_fire_hit
+        jsr encounter_random
+        and #$01
+        bne _tu_fire_miss_right
+        jsr encounter_random
+        and #$1f
+        clc
+        adc #ENEMY_FIRE_MISS_LEFT_X_BASE
+        bra _tu_store_fire_x
+_tu_fire_miss_right:
+        jsr encounter_random
+        and #$1f
+        clc
+        adc #ENEMY_FIRE_MISS_RIGHT_X_BASE
+        bra _tu_store_fire_x
+
+_tu_fire_hit:
+        ; Real hit: bottom centre +/-20 px. Bias is acceptable here; the
+        ; important rule is that damage only comes from this centre band.
+        lda #1
+        sta tac_fire_hit
+        jsr encounter_random
+        and #$3f
+        cmp #41
+        bcc _tu_hit_x_range_ok
+        sbc #41
+_tu_hit_x_range_ok:
+        clc
+        adc #ENEMY_FIRE_HIT_X_BASE
+
+_tu_store_fire_x:
+        sta tac_fire_x
+        ; Light the visible laser line on this slot for a few frames. ac_xsav
+        ; was set by the tactics-loop caller in animate_cobra before this
+        ; jsr nest, so it still holds the slot index even though tactics_update
+        ; itself has clobbered X.
+        ldx ac_xsav
+        lda #ENEMY_FIRE_VIS_FRAMES
+        sta ship_fire_visible,x
+        lda tac_fire_x
+        sta ship_fire_x_lo,x
+
+        ; Miss paths stop here after drawing the laser.
+        lda tac_fire_hit
+        beq _tu_no_fire
+
+        ; player_apply_laser_hit applies ENEMY_FIRE_DAMAGE to the FS shield,
+        ; spilling into the energy banks, and sets enemy_kill_pending for the
+        ; main loop to consume on the next iteration if energy is exhausted.
+        jsr player_apply_laser_hit
+_tu_no_fire:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; tactics_break_turn_deadlock - seed a pitch turn for the exact 180-degree case.
+;
+; This catches a port-specific pathological case caused by spawning Vipers
+; straight out of the Coriolis mouth on the player's centreline. With the player
+; directly behind the ship, roofv/sidev errors are too small to choose a turn,
+; but the ship is definitely facing away. The original's random/aggression path
+; tends to avoid such perfectly symmetric setup; this gives our deterministic
+; station launch the same escape route.
+;---------------------------------------------------------------------------------------
+tactics_break_turn_deadlock:
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #$04
+        beq _tbtd_done
+
+        lda tac_nose_sgn
+        bpl _tbtd_done
+        lda tac_nose_align
+        cmp #TACTICS_ACCEL_BRAKE_MIN
+        bcc _tbtd_done
+        lda tac_pitch_err
+        cmp #TACTICS_PITCH_THRESHOLD
+        bcs _tbtd_done
+        lda tac_roll_err
+        cmp #TACTICS_ROLL_THRESHOLD
+        bcs _tbtd_done
+
+        ldy #1                                  ; beta
+        lda (cur_self_ptr),y
+        and #$7f
+        bne _tbtd_done
+
+        ; Alternate the initial pitch direction by slot/frame so multiple cops
+        ; do not peel off in the exact same curve.
+        lda mcnt
+        eor ac_xsav
+        and #$80
+        ora #TACTICS_PITCH_BURST
+        ldy #1
+        sta (cur_self_ptr),y
+_tbtd_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; tactics_update_acceleration - original-style acceleration decision.
+;
+; Hostiles accelerate using the original TA6/TA9 shape:
+;   * nose aligned with target and >= CNT2 -> +3 attack acceleration
+;   * nose only slightly off/away and >= 18 -> -1 braking turn
+;   * nose way off-vector (<18) -> no acceleration change
+;
+; That last case matters: if we brake while the ship is still far from its
+; turn vector, it can bleed down to speed 0 after a fly-by and appear frozen.
+;---------------------------------------------------------------------------------------
+tactics_update_acceleration:
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #$04
+        beq _tua_clear
+
+        lda tac_nose_sgn
+        bmi _tua_maybe_brake
+        lda tac_nose_align
+        cmp #TACTICS_ACCEL_ATTACK_MIN
+        bcc _tua_maybe_brake
+
+        lda #TACTICS_ACCEL_TOWARD
+        sta tac_accel_value
+        bra _tua_store
+
+_tua_maybe_brake:
+        lda tac_nose_align
+        cmp #TACTICS_ACCEL_BRAKE_MIN
+        bcc _tua_clear
+        lda #TACTICS_ACCEL_TURN
+        sta tac_accel_value
+        bra _tua_store
+
+_tua_clear:
+        lda #0
+        sta tac_accel_value
+
+_tua_store:
+        ldy #INWK_ACCEL
+        lda tac_accel_value
+        sta (cur_pos_ptr),y
         rts
 
 
@@ -193,3 +477,13 @@ tac_vy_mag: .byte 0
 tac_vy_sgn: .byte 0
 tac_vz_mag: .byte 0
 tac_vz_sgn: .byte 0
+tac_pitch_err:.byte 0
+tac_pitch_sgn:.byte 0
+tac_roll_err: .byte 0
+tac_nose_align:.byte 0
+tac_nose_sgn:  .byte 0
+tac_aim_limit: .byte 0
+tac_fire_x:    .byte 0
+tac_fire_hit:  .byte 0
+tac_roll_sgn:  .byte 0
+tac_accel_value:.byte 0

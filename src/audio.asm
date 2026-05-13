@@ -353,12 +353,18 @@ _es_done:
 
 
 ;---------------------------------------------------------------------------------------
-; Title-screen music. This is Dave Dunn's original Elite background-music
-; interpreter, trimmed to the title-screen use case. The player stays below
-; $C000 because it writes SID registers at $D400; the packed C.THEME data lives
-; in the mapped $C000 bank and is fetched one byte at a time through
-; title_music_fetch_byte.
+; Title-screen music. Dave Dunn's original Elite background-music interpreter,
+; trimmed to the title-screen use case. The packed music data lives in chip-RAM
+; bank 1 at $1000 (physical $0001_1000); the player reads it via 32-bit indirect
+; addressing through a 4-byte ZP pointer (45GS02 `lda [zp],z`), so the music
+; data stays out of chip-RAM bank 0 entirely.
 ;---------------------------------------------------------------------------------------
+TITLE_MUSIC_ZP        = $F4             ; 4-byte ZP pointer at $F4-$F7
+TITLE_MUSIC_INIT_LO   = $FF             ; bank-1 $1000-1 = $0FFF (predecremented;
+TITLE_MUSIC_INIT_HI   = $0F             ; fetch_byte pre-increments before each read)
+TITLE_MUSIC_BANK_BYTE = $01             ; bank 1 of MB 0
+TITLE_MUSIC_MB_BYTE   = $00             ; megabyte 0
+
 title_music_start:
         jsr audio_init                  ; clear SFX/engine voice state first
         lda #0
@@ -375,12 +381,17 @@ _tms_clear:
         dex
         bne _tms_clear                  ; match upstream: clear SID+$01..+$18
 
-        lda #<(title_theme_musicstart-1)
-        sta title_music_ptr_lo
-        sta title_music_start_lo
-        lda #>(title_theme_musicstart-1)
-        sta title_music_ptr_hi
-        sta title_music_start_hi
+        ; Point the 4-byte ZP pointer at bank-1 $0FFF (pre-decremented;
+        ; title_music_fetch_byte pre-increments before each read so the first
+        ; byte fetched is at bank-1 $1000).
+        lda #TITLE_MUSIC_INIT_LO
+        sta TITLE_MUSIC_ZP
+        lda #TITLE_MUSIC_INIT_HI
+        sta TITLE_MUSIC_ZP+1
+        lda #TITLE_MUSIC_BANK_BYTE
+        sta TITLE_MUSIC_ZP+2
+        lda #TITLE_MUSIC_MB_BYTE
+        sta TITLE_MUSIC_ZP+3
 
         lda #%00001111
         sta SID+$18
@@ -514,10 +525,10 @@ title_music_ro7:
 title_music_ro9:
         lda #0
         sta title_music_bd_buff
-        lda title_music_start_lo
-        sta title_music_ptr_lo
-        lda title_music_start_hi
-        sta title_music_ptr_hi
+        lda #TITLE_MUSIC_INIT_LO        ; reset the music pointer back to
+        sta TITLE_MUSIC_ZP              ; the predecremented start ($0FFF in
+        lda #TITLE_MUSIC_INIT_HI        ; bank 1).
+        sta TITLE_MUSIC_ZP+1
         jmp title_music_skip1
 
 title_music_ro10:
@@ -580,22 +591,13 @@ title_music_voice3_gate:
         rts
 
 title_music_fetch_byte:
-        inc title_music_ptr_lo
-        bne _tmfb_have_ptr
-        inc title_music_ptr_hi
+        inc TITLE_MUSIC_ZP              ; 16-bit pre-increment of the addr
+        bne _tmfb_have_ptr              ; portion. Bank/MB bytes stay constant
+        inc TITLE_MUSIC_ZP+1            ; (music data sits inside bank 1).
 _tmfb_have_ptr:
-        lda title_music_ptr_lo
-        sta STR_ZP
-        lda title_music_ptr_hi
-        sta STR_ZP+1
-        jsr c000_map_in
-        ldy #0
-        lda (STR_ZP),y
-        sta title_music_fetch_tmp
-        jsr c000_map_out
-        ldy #0
-        lda title_music_fetch_tmp
-        rts
+        ldz #0
+        lda [TITLE_MUSIC_ZP],z          ; 45GS02 32-bit indirect: read from
+        rts                             ; physical (MB:bank:hi:lo) in $F4-$F7
 
 title_music_fetch_voice1_freq:
         jsr title_music_fetch_byte
@@ -718,10 +720,9 @@ title_music_jmp_hi:
         .byte >title_music_ro13, >title_music_ro14, >title_music_ro15
 
 title_music_active:    .byte 0
-title_music_ptr_lo:    .byte 0
-title_music_ptr_hi:    .byte 0
-title_music_start_lo:  .byte 0
-title_music_start_hi:  .byte 0
+; title_music_ptr_lo/hi and title_music_start_lo/hi removed: the active
+; pointer lives in the 4-byte ZP slot at TITLE_MUSIC_ZP, and the start
+; position is a constant (TITLE_MUSIC_INIT_LO/HI) so it doesn't need RAM.
 title_music_counter:   .byte 0
 title_music_vibrato2:  .byte 0
 title_music_vibrato3:  .byte 0
@@ -741,7 +742,6 @@ title_music_value1:    .byte 0
 title_music_value2:    .byte 0
 title_music_value3:    .byte 0
 title_music_value4:    .byte 0
-title_music_fetch_tmp: .byte 0
 
 ; X * 7 lookup: byte offset of voice X's register block.
 audio_voice_base: .byte 0, 7, 14

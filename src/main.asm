@@ -12,9 +12,10 @@
 ; VIC-IV registers, MEGA65 audio, MEGA65 input).
 ;
 ; The converted upstream source under src/generated/ and the per-section
-; binaries under target/ are reference assets we mine from on a "first need
-; it, port it" basis. They are produced by tools/regenerate_reference.bat,
-; which is run on demand, NOT every build.
+; binaries under temp_c64_elite/ are reference assets used during porting.
+; They are NOT touched at build time -- everything the build needs (math
+; tables, ship blueprints, title music, all string pools) is inlined as
+; .byte data in src/ or src/bank1/.
 ;
 ; Build with 64tass via build.bat.
 ;=======================================================================================
@@ -71,8 +72,8 @@ MODE_NCM40              = 5
 MODE_NCM80              = 6
 
 ;---------------------------------------------------------------------------------------
-; DRAWSTR <label>, <row>, <col>, <color> -- shorthand for a mapped-safe
-; draw_petscii_string call. Labels can live in normal RAM or the $C000 bank.
+; DRAWSTR <label>, <row>, <col>, <color> -- shorthand for a draw_petscii_string
+; call. All resident UI strings live in CPU-visible RAM; no MAP gymnastics.
 ;---------------------------------------------------------------------------------------
 DRAWSTR .macro label, row, col, color
         lda #<\label
@@ -85,7 +86,7 @@ DRAWSTR .macro label, row, col, color
         sta str_col
         lda #\color
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 .endm
 
 ;=======================================================================================
@@ -108,19 +109,36 @@ DRAWSTR .macro label, row, col, color
 ; (Y/N)?") -> cockpit game loop -> back to BASIC.
 ;=======================================================================================
 main_entry:
-        sei
         cld
+
+        ; --- Boot-time overlay load to Attic RAM ---
+        ;
+        ; Must happen BEFORE `sei`, before `lda #65; sta $00`, and before any
+        ; custom MAP. We're entering main_entry via BASIC65's `BANK 0 : SYS
+        ; 8210`, so interrupts are still on, the CPU is in whatever speed
+        ; BASIC was using, and the default boot MAP (KERNAL/HYPPO at $E000,
+        ; DOS at $2000-$BFFF) is still in effect -- the only configuration
+        ; in which KERNAL/HYPPO LOAD works. The c128-emu-m65 host loader has
+        ; the same constraint and follows the same pattern.
+        ;
+        ; boot_load_overlays KERNAL-LOADs each overlay PRG into a low-RAM
+        ; staging buffer and DMA-copies the staged bytes into the overlay's
+        ; Attic slot. After return all overlays live in Attic; further swap
+        ; ops are pure DMA, MAP-state-independent.
+        jsr boot_load_overlays
+
+        sei
 
         ; MEGA65 boots in C64-compat mode at 3.5MHz; switch to native 40MHz so the
         ; rotation/projection math actually keeps up with a 320x200 frame.
         lda #65
         sta $00
 
-        ; Probe whether code/data loaded under the old ROM area can execute.
-        ; MEGA65 MAP works in 8K blocks, so this briefly maps $C000-$DFFF as
-        ; RAM, calls a tiny routine at $C100, then immediately restores the
-        ; normal map before any VIC/CIA/SID access in $D000-$DFFF.
-        jsr c000_call_canary
+        ; Install the runtime MAP: unmaps $A000-$BFFF (which the boot map had
+        ; pointing at MEGA65 DOS workspace ROM) so the OVLDOCK overlay window
+        ; at $A400 is CPU-visible bank 0 RAM. KERNAL stays mapped at $E000
+        ; for the BASIC-restore path on quit.
+        jsr setup_runtime_map
 
         ; Pin CIA1 port directions for keyboard scan: PRA = output (we write
         ; row-select bytes to $DC00), PRB = input (we read column states from
@@ -145,16 +163,12 @@ main_entry:
 _main_title:
         jsr reset_new_commander_state
 
-        ; --- Attract screen: cockpit chrome + ELITE banner + Load Commander
-        ;     prompt. The Cobra slowly tumbles in the centre until the player
-        ;     presses Y. Same chrome as the in-game cockpit so the transition
-        ;     to gameplay is instant -- only the row-1 / row-14/16 text differs.
+        ; --- Attract screen: cockpit chrome + tumbling Cobra. The OVLTITLE
+        ;     overlay owns the banner / "Load New Commander" prompt / tumble
+        ;     loop. Returns when the player presses Y / N / STOP.
         jsr setup_cockpit_chrome
-        DRAWSTR elite_banner,    1, 11, $01     ; "---- E L I T E ----", white
-        DRAWSTR load_cmdr_text, 14,  7, $01     ; "Load New Commander (Y/N)?"
-        DRAWSTR copyright_text, 16,  7, $01
         sei                                     ; cockpit owns KERNAL/BASIC scratch
-        jsr load_commander_screen
+        jsr show_title_screen
 
         ; --- Game entry. Re-init chrome from scratch to clear the attract
         ;     page, then route through bay_init so animate_cobra opens on
@@ -225,26 +239,25 @@ _wv2:
         bpl _wv2
         rts
 
-c000_canary_result:.byte $00
-
 ;---------------------------------------------------------------------------------------
-; SNE - Elite's 32-byte sine lookup table, sliced straight from upstream LODATA.bin.
-; LODATA loads at $0700 in the original C64 layout; SNE is at $0AC0, so file offset
-; is $0AC0 - $0700 = $03C0 = 960. Length 32. The bytes are
-;     int(256 * abs(sin((I / 64) * 2 * PI)) + 0.5)  for I in 0..31.
+; SNE - Elite's 32-byte sine lookup table, lifted from upstream LODATA.bin
+; (file offset 960, length 32; lives at $0AC0 in the original C64 layout).
+; Bytes are int(256 * abs(sin((I / 64) * 2 * PI)) + 0.5) for I in 0..31;
 ; FMLTU2 / SIN(A) in the original use this as their ground truth.
 ;---------------------------------------------------------------------------------------
 sne_table:
-        .binary "../temp_c64_elite/3-assembled-output/LODATA.bin", 960, 32
+        .byte $00, $19, $32, $4a, $62, $79, $8e, $a2, $b5, $c6, $d5, $e2, $ed, $f5, $fb, $ff
+        .byte $ff, $ff, $fb, $f5, $ed, $e2, $d5, $c6, $b5, $a2, $8e, $79, $62, $4a, $32, $19
 
 ;---------------------------------------------------------------------------------------
-; ACT - Elite's 32-byte arctangent lookup table, sliced from upstream LODATA.bin.
-; Located at $0AE0 in the original C64 layout, immediately after SNE.
-; File offset is $0AE0 - $0700 = $03E0 = 992. Length 32. Each entry is the
-; angle (scaled to 0..31 = 0..pi/4) for an index t * 32 where t = P/Q.
+; ACT - Elite's 32-byte arctangent lookup table, lifted from upstream LODATA.bin
+; (file offset 992, length 32; immediately after SNE at $0AE0 in the original).
+; Each entry is the angle (scaled to 0..31 = 0..pi/4) for an index t * 32
+; where t = P/Q.
 ;---------------------------------------------------------------------------------------
 act_table:
-        .binary "../temp_c64_elite/3-assembled-output/LODATA.bin", 992, 32
+        .byte $00, $01, $03, $04, $05, $06, $08, $09, $0a, $0b, $0c, $0d, $0f, $10, $11, $12
+        .byte $13, $14, $15, $16, $17, $18, $19, $19, $1a, $1b, $1c, $1d, $1d, $1e, $1f, $1f
 
 ;=======================================================================================
 ; Game modules. Split out of the original cobra.asm monolith into discrete
@@ -268,15 +281,15 @@ act_table:
 ;                  per-ship kernel; mveit_advance is its dispatcher.
 ;   render       - 3D wireframe pipeline: orientation, vertex rotation,
 ;                  near-plane projection, face culling, edge clipping,
-;                  blueprint .binary slices, render_one_ship.
+;                  blueprint cache + DMA helper, render_one_ship.
 ;   ships        - per-ship persistent state + the per-slot LUTs
 ;                  (ship_orient/pos/self/speed/blueprint/cam_dest/scan)
 ;                  + respawn_ship.
 ;   celestial    - planet/station-sized world objects that use the same
 ;                  camera-frame position model as ships.
-;   c000_bank    - mapped resident code/data above the old ROM boundary.
-;                  MEGA65 MAP exposes $C000-$DFFF as RAM only while wrappers
-;                  are running; code there must not touch $D000 I/O.
+;   static_text  - resident static UI strings + strlen helper. Everything
+;                  used by resident code (HUD, hyperspace, charts, market,
+;                  data, inventory, buy/sell/equip, status) lives here.
 ;   cockpit      - dashboard chrome + dynamic overlays (lasers, crosshair,
 ;                  explosion, gauges, scanner, compass); scanner_update
 ;                  iterates the slot list via _su_undraw_one /
@@ -290,6 +303,12 @@ act_table:
 ;   stars        - parallax star backdrop.
 ;   audio        - SID-based engine drone + sound-effects pipeline.
 ;=======================================================================================
+; galactic_chart.asm, status_screen.asm, docked_screens.asm and the docked
+; string pool live in the OVLDOCK / OVLSTAT overlays under src/overlays/,
+; not in the resident image. screen_routes.asm provides resident draw_*_screen
+; aliases pointing at the overlay window so the dispatch code stays the same.
+
+        .include "screen_routes.asm"
         .include "elite_math.asm"
         .include "inwk.asm"
         .include "physics.asm"
@@ -299,13 +318,11 @@ act_table:
         .include "commander.asm"
         .include "galaxy.asm"
         .include "cockpit.asm"
-        .include "galactic_chart.asm"
-        .include "status_screen.asm"
-        .include "docked_screens.asm"
         .include "flight_loop.asm"
         .include "tactics.asm"
         .include "stars.asm"
         .include "audio.asm"
+        .include "static_text.asm"
 
 ;=======================================================================================
 ; Graphics library (copied from m65-fcm; do not edit in place - re-sync from upstream).
@@ -317,4 +334,3 @@ fill_hline = draw_line
         .include "graphics/rectangle.asm"
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
-        .include "c000_bank.asm"

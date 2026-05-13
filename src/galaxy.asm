@@ -17,8 +17,6 @@
 ;=======================================================================================
 
 GAL_NAME_ZP = $FA                         ; 2-byte zero-page pointer, shared with text
-GAL_CURSOR_STEP_X = 4
-GAL_CURSOR_STEP_Y = 8
 
 galaxy_init_defaults:
         jsr galaxy_generate_current_system
@@ -30,14 +28,15 @@ galaxy_init_defaults:
 
 ;---------------------------------------------------------------------------------------
 ; Chart cursor movement (QQ9/QQ10 equivalent)
-; Cursor coordinates are galaxy-space bytes. The galactic chart plots X at 1:1
-; and Y at /2, so the Y step is twice the X step for roughly square on-screen
-; cursor movement.
+; Cursor coordinates are galaxy-space bytes. Step size comes from
+; chart_cursor_step_x/y, which the chart-view entry points configure: the
+; galactic chart plots X at 1:1 and Y at /2 so step 4/8 = ~4 px on screen,
+; the local chart plots X*4 and Y*2 so step 1/2 = 4 px on screen.
 ;---------------------------------------------------------------------------------------
 galaxy_cursor_left:
         sec
         lda chart_cursor_x
-        sbc #GAL_CURSOR_STEP_X
+        sbc chart_cursor_step_x
         bcs _gcl_store
         lda #0
 _gcl_store:
@@ -47,7 +46,7 @@ _gcl_store:
 galaxy_cursor_right:
         clc
         lda chart_cursor_x
-        adc #GAL_CURSOR_STEP_X
+        adc chart_cursor_step_x
         bcc _gcr_store
         lda #$FF
 _gcr_store:
@@ -57,7 +56,7 @@ _gcr_store:
 galaxy_cursor_up:
         sec
         lda chart_cursor_y
-        sbc #GAL_CURSOR_STEP_Y
+        sbc chart_cursor_step_y
         bcs _gcu_store
         lda #0
 _gcu_store:
@@ -67,7 +66,7 @@ _gcu_store:
 galaxy_cursor_down:
         clc
         lda chart_cursor_y
-        adc #GAL_CURSOR_STEP_Y
+        adc chart_cursor_step_y
         bcc _gcd_store
         lda #$FF
 _gcd_store:
@@ -557,7 +556,6 @@ _gbn_copy:
         lda #0
         sta gal_name_pos
 
-        jsr c000_map_in                 ; gal_name_pairs lives in the mapped bank.
 _gbn_loop:
         lda gal_name_seed+5
         and #%00011111
@@ -574,7 +572,7 @@ _gbn_skip_pair:
         jsr galaxy_twist_name_seed
         dec gal_name_count
         bne _gbn_loop
-        jmp c000_map_out
+        rts
 
 galaxy_append_name_char:
         cmp #$3f                         ; '?' marks a suppressed second char

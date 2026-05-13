@@ -1,569 +1,15 @@
 ;=======================================================================================
-; Docked screens: first-pass pages for the original key layout.
+; OVLTRADE screens: Market Prices, Inventory, Buy Cargo, Sell Cargo, Equip Ship.
 ;
-; These are intentionally screen-first. The interaction and economy math will
-; replace the static rows incrementally, but wiring each docked key to a proper
-; full-screen page keeps the game flow close to upstream TT102/BAY.
+; Keys 7, 9, 1, 2, 3. Market generates the price/availability cache for the
+; current system, inventory lists fuel + cash + cargo, buy and sell drive the
+; trade UI and economy math, equip is still a static price list. Shared frame
+; and u16-decimal helpers come from dock_helpers.asm included in the overlay.
 ;=======================================================================================
 
-DOCK_LEFT      = 18
-DOCK_RIGHT     = 301
-DOCK_TOP       = 11
-DOCK_BOTTOM    = 188
-DOCK_HEADER_Y  = 31
+
 MARKET_ITEM_COUNT = 17
 MARKET_TONNE_ITEM_COUNT = 13
-LOCAL_CHART_CX = 104
-LOCAL_CHART_CY = 90
-LOCAL_CHART_SYSTEM_X_RANGE = 20
-LOCAL_CHART_SYSTEM_Y_RANGE = 38
-LOCAL_CHART_CURSOR_X_POS = 38
-LOCAL_CHART_CURSOR_X_NEG = 230
-LOCAL_CHART_CURSOR_Y_POS = 38
-LOCAL_CHART_CURSOR_Y_NEG = 220
-
-draw_docked_frame:
-        jsr draw_docked_box
-        DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_HEADER_Y, DASH_FRAME_COL
-        rts
-
-draw_docked_box:
-        lda #0
-        sta cb_visible_page
-        sta cb_draw_page
-        lda #`CHAR_DATA
-        sta bitmap_draw_bank
-        jsr init_bitmap
-        lda #0
-        jsr clear_bitmap
-
-        DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_TOP, DASH_FRAME_COL
-        DD_HLINE DOCK_LEFT, DOCK_RIGHT, DOCK_BOTTOM, DASH_FRAME_COL
-        DD_VLINE DOCK_LEFT, DOCK_TOP, DOCK_BOTTOM, DASH_FRAME_COL
-        DD_VLINE DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM, DASH_FRAME_COL
-        rts
-
-;---------------------------------------------------------------------------------------
-; Key 5: Short Range Chart
-;---------------------------------------------------------------------------------------
-draw_local_chart:
-        jsr draw_docked_frame
-        DRAWSTR local_chart_title, 2, 8, $01
-
-        ; Upstream TT126: the local chart fuel circle is fixed at (104,90),
-        ; radius = fuel in tenths of a light year, with 16-pixel crosshairs.
-        lda #LOCAL_CHART_CX
-        sta gal_chart_cx
-        lda #0
-        sta gal_chart_cx+1
-        lda #LOCAL_CHART_CY
-        sta gal_chart_cy
-        lda commander_fuel_tenths
-        sta gal_chart_radius
-        jsr gal_chart_draw_fuel_circle
-
-        lda #16
-        sta gal_chart_cross_size
-        jsr gal_chart_draw_cross
-
-        jsr local_chart_draw_systems
-        jsr local_chart_draw_cursor
-        rts
-
-local_chart_draw_cursor:
-        ; Upstream TT105: draw the selected-system crosshair only when its
-        ; galactic QQ9/QQ10 position is inside the local chart window. Do not
-        ; clamp it to screen margins; outside the local window it is invisible.
-        lda chart_cursor_x
-        sec
-        sbc current_system_x
-        cmp #LOCAL_CHART_CURSOR_X_POS
-        bcc _lcd_x_visible
-        cmp #LOCAL_CHART_CURSOR_X_NEG
-        bcc _lcd_hidden
-_lcd_x_visible:
-        asl a
-        asl a
-        clc
-        adc #LOCAL_CHART_CX
-        sta gal_chart_cx
-        lda #0
-        sta gal_chart_cx+1
-
-        lda chart_cursor_y
-        sec
-        sbc current_system_y
-        cmp #LOCAL_CHART_CURSOR_Y_POS
-        bcc _lcd_y_visible
-        cmp #LOCAL_CHART_CURSOR_Y_NEG
-        bcc _lcd_hidden
-_lcd_y_visible:
-        asl a
-        clc
-        adc #LOCAL_CHART_CY
-        sta gal_chart_cy
-
-        lda #8
-        sta gal_chart_cross_size
-        jmp local_chart_draw_cross
-_lcd_hidden:
-        rts
-
-local_chart_draw_systems:
-        lda #0
-        ldx #24
-_lcds_clear_rows:
-        sta local_label_rows,x
-        dex
-        bpl _lcds_clear_rows
-
-        jsr galaxy_copy_seed0_to_selected
-        lda #0
-        sta local_chart_counter
-
-_lcds_loop:
-        jsr local_chart_consider_system
-        jsr galaxy_twist4_selected
-        inc local_chart_counter
-        bne _lcds_loop
-        rts
-
-local_chart_consider_system:
-        lda gal_selected_seed+3
-        sec
-        sbc current_system_x
-        sta local_dx
-        bcs _lccs_x_abs_ready
-        eor #$FF
-        clc
-        adc #1
-_lccs_x_abs_ready:
-        cmp #LOCAL_CHART_SYSTEM_X_RANGE
-        bcs _lccs_done
-
-        lda gal_selected_seed+1
-        sec
-        sbc current_system_y
-        sta local_dy
-        bcs _lccs_y_abs_ready
-        eor #$FF
-        clc
-        adc #1
-_lccs_y_abs_ready:
-        cmp #LOCAL_CHART_SYSTEM_Y_RANGE
-        bcs _lccs_done
-
-        ; Screen position: x = 104 + signed_dx*4, y = 90 + signed_dy*2.
-        lda local_dx
-        asl a
-        asl a
-        clc
-        adc #LOCAL_CHART_CX
-        sta local_screen_x
-
-        lda local_dy
-        asl a
-        clc
-        adc #LOCAL_CHART_CY
-        sta local_screen_y
-
-        jsr local_chart_draw_body
-        jmp local_chart_maybe_label
-_lccs_done:
-        rts
-
-local_chart_draw_body:
-        lda local_screen_x
-        sta circ_cx
-        lda #0
-        sta circ_cx+1
-        lda local_screen_y
-        sta circ_cy
-
-        ; Upstream TT23 derives a small body radius from seed bits and carry,
-        ; giving visible filled circles of roughly 2-4 pixels. Use two stable
-        ; seed bits and clamp the high case to 4.
-        lda gal_selected_seed+5
-        and #3
-        clc
-        adc #2
-        cmp #5
-        bcc +
-        lda #4
-+
-        sta circ_r
-        lda #$01
-        sta circ_col
-        sec
-        jmp draw_circle
-
-local_chart_maybe_label:
-        lda local_screen_y
-        lsr a
-        lsr a
-        lsr a
-        tay
-        cpy #3
-        bcc _lcml_done
-        cpy #25
-        bcs _lcml_done
-
-        sty local_label_row
-        lda local_label_rows,y
-        beq _lcml_use_row
-
-        iny
-        cpy #25
-        bcs _lcml_try_above_from_bottom
-        lda local_label_rows,y
-        beq _lcml_use_row
-
-_lcml_try_above_from_bottom:
-        ldy local_label_row
-        dey
-        cpy #3
-        bcc _lcml_done
-        lda local_label_rows,y
-        bne _lcml_done
-
-_lcml_use_row:
-        lda #$FF
-        sta local_label_rows,y
-        sty local_label_row
-
-        lda #<local_chart_name_buf
-        sta GAL_NAME_ZP
-        lda #>local_chart_name_buf
-        sta GAL_NAME_ZP+1
-        jsr galaxy_build_selected_name
-
-        lda local_screen_x
-        lsr a
-        lsr a
-        lsr a
-        clc
-        adc #1
-        sta str_col
-        lda local_label_row
-        sta str_row
-        lda #<local_chart_name_buf
-        sta str_ptr
-        lda #>local_chart_name_buf
-        sta str_ptr+1
-        lda #$01
-        sta str_color
-        jmp draw_c000_petscii_string
-_lcml_done:
-        rts
-
-local_chart_draw_cross:
-        ; TT15 on the Short-range Chart uses zero indent and does not clamp to
-        ; the long-chart bottom line, so the cursor can reach the full local
-        ; chart window.
-        sec
-        lda gal_chart_cx
-        sbc gal_chart_cross_size
-        sta line_x0
-        lda gal_chart_cx+1
-        sbc #0
-        sta line_x0+1
-
-        clc
-        lda gal_chart_cx
-        adc gal_chart_cross_size
-        sta line_x1
-        lda gal_chart_cx+1
-        adc #0
-        sta line_x1+1
-
-        lda gal_chart_cy
-        sta line_y0
-        sta line_y1
-        lda #$01
-        sta line_col
-        jsr draw_line
-
-        lda gal_chart_cx
-        sta line_x0
-        sta line_x1
-        lda gal_chart_cx+1
-        sta line_x0+1
-        sta line_x1+1
-
-        sec
-        lda gal_chart_cy
-        sbc gal_chart_cross_size
-        bcs +
-        lda #0
-+
-        sta line_y0
-
-        clc
-        lda gal_chart_cy
-        adc gal_chart_cross_size
-        bcc +
-        lda #199
-+
-        cmp #200
-        bcc +
-        lda #199
-+
-        sta line_y1
-        lda #$01
-        sta line_col
-        jmp draw_line
-
-;---------------------------------------------------------------------------------------
-; Key 6: System Data
-;---------------------------------------------------------------------------------------
-draw_system_data_screen:
-        jsr galaxy_select_hyperspace_nearest_cursor
-        jsr draw_docked_frame
-        DRAWSTR data_title_prefix, 2, 11, $01
-        DRAWSTR hyperspace_system_name, 2, 19, $01
-        DRAWSTR data_economy_label,       5,  3, $01
-        jsr draw_data_economy
-        DRAWSTR data_government_label,    7,  3, $01
-        jsr draw_data_government
-        DRAWSTR data_tech_label,          9,  3, $01
-        jsr draw_data_tech
-        DRAWSTR data_population_label,   11,  3, $01
-        jsr draw_data_population
-        jsr draw_data_species
-        DRAWSTR data_productivity_label, 15,  3, $01
-        jsr draw_data_productivity
-        DRAWSTR data_radius_label,       17,  3, $01
-        jsr draw_data_radius
-        jmp draw_data_description
-
-draw_data_economy:
-        ldx hyperspace_economy
-        cpx #8
-        bcc +
-        ldx #0
-+
-        lda data_economy_lo,x
-        sta str_ptr
-        lda data_economy_hi,x
-        sta str_ptr+1
-        lda #5
-        sta str_row
-        lda #11
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_c000_petscii_string
-
-draw_data_government:
-        ldx hyperspace_government
-        cpx #8
-        bcc +
-        ldx #0
-+
-        lda data_government_lo,x
-        sta str_ptr
-        lda data_government_hi,x
-        sta str_ptr+1
-        lda #7
-        sta str_row
-        lda #14
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_c000_petscii_string
-
-draw_data_tech:
-        lda hyperspace_tech_level
-        clc
-        adc #1                         ; Elite stores tech level as 0..14, displays 1..15.
-        sta data_u16_value_lo
-        lda #0
-        sta data_u16_value_hi
-        lda #9
-        sta data_u16_row
-        lda #15
-        sta data_u16_col
-        jmp data_draw_u16_decimal
-
-draw_data_population:
-        lda hyperspace_population
-        ldx #0
-_ddp_tens:
-        cmp #10
-        bcc _ddp_have_digits
-        sec
-        sbc #10
-        inx
-        jmp _ddp_tens
-_ddp_have_digits:
-        sta data_pop_remainder
-        txa
-        clc
-        adc #'0'
-        ldx #11
-        ldy #14
-        ldz #$01
-        jsr draw_petscii
-
-        lda #'.'
-        ldx #11
-        ldy #15
-        ldz #$01
-        jsr draw_petscii
-
-        lda data_pop_remainder
-        clc
-        adc #'0'
-        ldx #11
-        ldy #16
-        ldz #$01
-        jsr draw_petscii
-
-        DRAWSTR data_billion_suffix, 11, 18, $01
-        rts
-
-draw_data_species:
-        lda hyperspace_system_seed+4
-        bmi _dds_alien
-        DRAWSTR data_species_human, 13, 3, $01
-        rts
-_dds_alien:
-        DRAWSTR data_species_alien, 13, 3, $01
-        rts
-
-draw_data_productivity:
-        lda hyperspace_productivity_lo
-        sta data_u16_value_lo
-        lda hyperspace_productivity_hi
-        sta data_u16_value_hi
-        lda #15
-        sta data_u16_row
-        lda #24
-        sta data_u16_col
-        jsr data_draw_u16_decimal
-        lda #<data_m_cr_suffix
-        ldx #>data_m_cr_suffix
-        jmp data_draw_suffix_at_cursor
-
-draw_data_radius:
-        lda hyperspace_radius_lo
-        sta data_u16_value_lo
-        lda hyperspace_radius_hi
-        sta data_u16_value_hi
-        lda #17
-        sta data_u16_row
-        lda #20
-        sta data_u16_col
-        jsr data_draw_u16_decimal
-        lda #<data_km_suffix
-        ldx #>data_km_suffix
-        jmp data_draw_suffix_at_cursor
-
-draw_data_description:
-        lda hyperspace_system_index
-        cmp #7                          ; Lave's generated description is still fixed.
-        bne _ddd_pending
-        DRAWSTR data_desc_1, 19, 3, $01
-        DRAWSTR data_desc_2, 20, 3, $01
-        DRAWSTR data_desc_3, 21, 3, $01
-        rts
-_ddd_pending:
-        DRAWSTR data_desc_pending, 19, 3, $01
-        rts
-
-data_draw_suffix_at_cursor:
-        sta str_ptr
-        stx str_ptr+1
-        lda data_u16_row
-        sta str_row
-        lda data_u16_col
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_c000_petscii_string
-
-data_draw_u16_decimal:
-        lda #0
-        sta data_u16_started
-
-        lda #<$2710                    ; 10000
-        sta data_u16_div_lo
-        lda #>$2710
-        sta data_u16_div_hi
-        lda #0
-        sta data_u16_last_place
-        jsr data_draw_u16_place
-
-        lda #<$03e8                    ; 1000
-        sta data_u16_div_lo
-        lda #>$03e8
-        sta data_u16_div_hi
-        lda #0
-        sta data_u16_last_place
-        jsr data_draw_u16_place
-
-        lda #<$0064                    ; 100
-        sta data_u16_div_lo
-        lda #>$0064
-        sta data_u16_div_hi
-        lda #0
-        sta data_u16_last_place
-        jsr data_draw_u16_place
-
-        lda #<$000a                    ; 10
-        sta data_u16_div_lo
-        lda #>$000a
-        sta data_u16_div_hi
-        lda #0
-        sta data_u16_last_place
-        jsr data_draw_u16_place
-
-        lda #<$0001                    ; 1
-        sta data_u16_div_lo
-        lda #>$0001
-        sta data_u16_div_hi
-        lda #1
-        sta data_u16_last_place
-        jmp data_draw_u16_place
-
-data_draw_u16_place:
-        lda #0
-        sta data_u16_digit
-_ddup_loop:
-        lda data_u16_value_lo
-        sec
-        sbc data_u16_div_lo
-        sta data_u16_tmp_lo
-        lda data_u16_value_hi
-        sbc data_u16_div_hi
-        bcc _ddup_done
-        sta data_u16_tmp_hi
-        lda data_u16_tmp_lo
-        sta data_u16_value_lo
-        lda data_u16_tmp_hi
-        sta data_u16_value_hi
-        inc data_u16_digit
-        jmp _ddup_loop
-_ddup_done:
-        lda data_u16_digit
-        bne _ddup_print
-        lda data_u16_started
-        bne _ddup_print
-        lda data_u16_last_place
-        beq _ddup_skip
-_ddup_print:
-        lda #1
-        sta data_u16_started
-        lda data_u16_digit
-        clc
-        adc #'0'
-        ldx data_u16_row
-        ldy data_u16_col
-        ldz #$01
-        jsr draw_petscii
-        inc data_u16_col
-_ddup_skip:
-        rts
 
 ;---------------------------------------------------------------------------------------
 ; Key 7: Market Prices
@@ -707,7 +153,7 @@ market_draw_one_row:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         ldx market_draw_index
         txa
@@ -938,7 +384,7 @@ draw_inventory_cash:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_c000_petscii_string
+        jmp draw_petscii_string
 
 draw_inventory_cargo:
         lda #0
@@ -974,7 +420,7 @@ draw_inventory_cargo_row:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         ldx inventory_cargo_index
         lda commander_cargo,x
@@ -1028,6 +474,8 @@ _dbs_draw_item:
         lda market_availability,x
         beq _dbs_clear_next
         jsr trade_draw_buy_prompt
+        lda #0
+        sta trade_quantity_mode
         jsr trade_read_quantity
         lda trade_abort_buy
         bne _dbs_done
@@ -1056,6 +504,7 @@ draw_sell_screen:
         lda #0
         sta trade_item_index
         sta trade_seen_cargo
+        sta trade_abort_buy
 _dss_loop:
         lda trade_item_index
         cmp #MARKET_ITEM_COUNT
@@ -1065,11 +514,18 @@ _dss_loop:
         beq _dss_next
         inc trade_seen_cargo
         jsr trade_draw_sell_item
-        jsr trade_wait_key
-        and #$5f
-        cmp #'Y'
-        bne _dss_next
-        jsr trade_sell_all
+        lda #1
+        sta trade_quantity_mode
+        jsr trade_read_quantity
+        lda trade_abort_buy
+        bne _dss_inventory
+        bcc _dss_next
+        lda trade_quantity
+        beq _dss_show_cash
+        jsr trade_sell_quantity
+_dss_show_cash:
+        jsr trade_show_buy_cash
+        jsr trade_delay_cash
 _dss_next:
         inc trade_item_index
         jmp _dss_loop
@@ -1141,7 +597,29 @@ trade_draw_buy_prompt:
 trade_draw_sell_prompt:
         DRAWSTR sell_prompt_prefix, 20, 3, $01
         jsr trade_draw_item_name_at_sell_prompt
-        DRAWSTR sell_prompt_suffix, 20, 27, $01
+        lda #'/'
+        ldx #20
+        ldy trade_prompt_unit_col
+        ldz #$01
+        jsr draw_petscii
+        jsr trade_load_item_unit
+        lda #20
+        sta market_unit_row
+        lda trade_prompt_unit_col
+        inc a
+        sta market_unit_col
+        jsr market_draw_unit_at_col
+        lda #'?'
+        ldx #20
+        ldy trade_prompt_unit_col
+        iny
+        iny
+        iny
+        iny
+        ldz #$01
+        jsr draw_petscii
+        lda #3
+        sta trade_prompt_input_col
         rts
 
 trade_draw_item_name_at_prompt:
@@ -1156,8 +634,8 @@ trade_draw_item_name_at_prompt:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
-        jsr c000_strlen
+        jsr draw_petscii_string
+        jsr strlen_at_str_ptr
         clc
         adc #15
         sta trade_prompt_unit_col
@@ -1175,7 +653,12 @@ trade_draw_item_name_at_sell_prompt:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_c000_petscii_string
+        jsr draw_petscii_string
+        jsr strlen_at_str_ptr
+        clc
+        adc #8
+        sta trade_prompt_unit_col
+        rts
 
 trade_load_item_unit:
         ldx trade_item_index
@@ -1228,7 +711,13 @@ _trq_loop:
         sec
         sbc #'0'
         sta trade_candidate_digit
+        lda trade_quantity_mode
+        beq _trq_validate_buy
+        jsr trade_validate_sell_candidate
+        jmp _trq_validated
+_trq_validate_buy:
         jsr trade_validate_candidate_quantity
+_trq_validated:
         bcc _trq_bad_quantity
         lda trade_candidate_digit
         ldx trade_input_len
@@ -1323,6 +812,36 @@ _tvcq_bad_cash:
         clc
         rts
 
+trade_validate_sell_candidate:
+        lda trade_candidate_digit
+        sta trade_candidate_quantity
+        lda trade_input_len
+        beq _tvsc_compare
+        lda trade_digit_buffer
+        asl a
+        sta trade_candidate_quantity     ; first digit * 2
+        asl a
+        asl a                            ; first digit * 8
+        clc
+        adc trade_candidate_quantity     ; first digit * 10
+        clc
+        adc trade_candidate_digit
+        sta trade_candidate_quantity
+_tvsc_compare:
+        ldx trade_item_index
+        lda commander_cargo,x
+        cmp trade_candidate_quantity
+        bcc _tvsc_bad_quantity
+        sec
+        rts
+_tvsc_bad_quantity:
+        lda #<trade_quantity_error
+        sta trade_error_ptr
+        lda #>trade_quantity_error
+        sta trade_error_ptr+1
+        clc
+        rts
+
 trade_candidate_fits_cargo:
         ldx trade_item_index
         cpx #MARKET_TONNE_ITEM_COUNT
@@ -1402,7 +921,7 @@ trade_show_input_error:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
         jsr trade_delay_error
         DRAWSTR trade_blank_line, 21, 3, $01
         lda #0
@@ -1428,7 +947,7 @@ trade_show_buy_cash:
         sta str_col
         lda #$01
         sta str_color
-        jsr draw_c000_petscii_string
+        jsr draw_petscii_string
 
         lda commander_cash_tenths
         sta market_tenths_lo
@@ -1454,7 +973,7 @@ trade_show_buy_cash:
         sta str_col
         lda #$01
         sta str_color
-        jmp draw_c000_petscii_string
+        jmp draw_petscii_string
 
 trade_clear_buy_footer:
         DRAWSTR trade_blank_line, 20, 3, $01
@@ -1576,25 +1095,24 @@ _toufc_yes:
         sec
         rts
 
-trade_sell_all:
+trade_sell_quantity:
+        lda trade_quantity
+        beq _tsq_done
+_tsq_loop:
         ldx trade_item_index
         lda commander_cargo,x
-        sta trade_quantity
-        lda #0
-        sta commander_cargo,x
-_tsa_loop:
-        lda trade_quantity
-        beq _tsa_done
+        beq _tsq_done
+        dec commander_cargo,x
         jsr trade_add_price
         ldx trade_item_index
         lda market_availability,x
         cmp #63
-        bcs _tsa_skip_avail
+        bcs _tsq_skip_avail
         inc market_availability,x
-_tsa_skip_avail:
+_tsq_skip_avail:
         dec trade_quantity
-        jmp _tsa_loop
-_tsa_done:
+        bne _tsq_loop
+_tsq_done:
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -1603,33 +1121,364 @@ _tsa_done:
 draw_equip_screen:
         jsr draw_docked_frame
         DRAWSTR equip_title, 2, 13, $01
+        jsr equip_compute_max_item
+
         DRAWSTR equip_row_1,  4,  4, $01
+        jsr equip_draw_fuel_price
+        lda equip_max_item
+        cmp #2
+        bcc _des_prompt
         DRAWSTR equip_row_2,  5,  4, $01
+        lda equip_max_item
+        cmp #3
+        bcc _des_prompt
         DRAWSTR equip_row_3,  6,  4, $01
+        lda equip_max_item
+        cmp #4
+        bcc _des_prompt
         DRAWSTR equip_row_4,  7,  4, $01
+        lda equip_max_item
+        cmp #5
+        bcc _des_prompt
         DRAWSTR equip_row_5,  8,  4, $01
+        lda equip_max_item
+        cmp #6
+        bcc _des_prompt
         DRAWSTR equip_row_6,  9,  4, $01
+        lda equip_max_item
+        cmp #7
+        bcc _des_prompt
         DRAWSTR equip_row_7, 10,  4, $01
+_des_prompt:
         DRAWSTR equip_prompt, 20,  3, $01
+        jsr equip_read_item
+        bcc _des_exit
+        jsr equip_buy_selected
+        jmp draw_equip_screen
+_des_exit:
+        jmp draw_inventory_screen
+
+equip_compute_max_item:
+        lda current_tech_level
+        clc
+        adc #3                          ; upstream EQSHP: tech + 3 items available.
+        cmp #7
+        bcc _ecmi_store
+        lda #7
+_ecmi_store:
+        sta equip_max_item
         rts
 
-local_chart_name_buf: .fill SYSTEM_NAME_BYTES, 0
-local_label_rows: .fill 25, 0
-local_chart_counter:.byte 0
-local_dx:          .byte 0
-local_dy:          .byte 0
-local_screen_x:    .byte 0
-local_screen_y:    .byte 0
-local_label_row:   .byte 0
+equip_draw_fuel_price:
+        lda #1
+        sta equip_selected_item
+        jsr equip_get_price
+        lda equip_price_lo
+        sta market_tenths_lo
+        lda equip_price_hi
+        sta market_tenths_hi
+        lda #4
+        sta market_price_row
+        lda equip_price_hi
+        bne _edfp_two_digits
+        lda equip_price_lo
+        cmp #100
+        bcs _edfp_two_digits
+        lda #30
+        bra _edfp_draw
+_edfp_two_digits:
+        lda #29
+_edfp_draw:
+        sta market_price_col
+        jmp market_draw_tenths
 
-data_economy_lo:   .byte <data_ec_0, <data_ec_1, <data_ec_2, <data_ec_3
-                   .byte <data_ec_4, <data_ec_5, <data_ec_6, <data_ec_7
-data_economy_hi:   .byte >data_ec_0, >data_ec_1, >data_ec_2, >data_ec_3
-                   .byte >data_ec_4, >data_ec_5, >data_ec_6, >data_ec_7
-data_government_lo:.byte <data_gov_0, <data_gov_1, <data_gov_2, <data_gov_3
-                   .byte <data_gov_4, <data_gov_5, <data_gov_6, <data_gov_7
-data_government_hi:.byte >data_gov_0, >data_gov_1, >data_gov_2, >data_gov_3
-                   .byte >data_gov_4, >data_gov_5, >data_gov_6, >data_gov_7
+equip_read_item:
+        jsr trade_wait_key
+        cmp #$0d
+        beq _eri_cancel
+        cmp #' '
+        beq _eri_cancel
+        cmp #$14                        ; MEGA65 INS/DEL leaves Equip Ship.
+        beq _eri_cancel
+        cmp #'1'
+        bcc _eri_bad
+        cmp #('7' + 1)
+        bcs _eri_bad
+        sec
+        sbc #'0'
+        sta equip_selected_item
+        cmp equip_max_item
+        bcc _eri_ok
+        beq _eri_ok
+_eri_bad:
+        lda #<equip_prompt
+        sta trade_error_ptr
+        lda #>equip_prompt
+        sta trade_error_ptr+1
+        jsr equip_show_error
+        jmp draw_equip_screen
+_eri_ok:
+        sec
+        rts
+_eri_cancel:
+        clc
+        rts
+
+equip_buy_selected:
+        jsr equip_check_present
+        bcs _ebs_present
+        jsr equip_get_price
+        jsr equip_cash_can_pay
+        bcc _ebs_cash
+        jsr equip_subtract_price
+        jsr equip_apply_selected
+        lda #0
+        sta trade_input_len
+        jsr trade_show_buy_cash
+        jmp trade_delay_cash
+_ebs_cash:
+        lda #<trade_cash_error
+        sta trade_error_ptr
+        lda #>trade_cash_error
+        sta trade_error_ptr+1
+        jmp equip_show_error
+_ebs_present:
+        jmp equip_show_present
+
+equip_check_present:
+        lda equip_selected_item
+        cmp #2
+        bne _ecp_cargo
+        lda commander_missiles
+        cmp #4
+        bcs _ecp_yes
+        clc
+        rts
+_ecp_cargo:
+        cmp #3
+        bne _ecp_ecm
+        lda commander_cargo_capacity
+        cmp #35
+        bcs _ecp_yes
+        clc
+        rts
+_ecp_ecm:
+        cmp #4
+        bne _ecp_pulse
+        lda commander_equipment_flags
+        and #EQUIP_ECM
+        bne _ecp_yes
+        clc
+        rts
+_ecp_pulse:
+        cmp #5
+        bne _ecp_beam
+        lda commander_equipment_flags
+        and #EQUIP_EXTRA_PULSE
+        bne _ecp_yes
+        clc
+        rts
+_ecp_beam:
+        cmp #6
+        bne _ecp_scoops
+        lda commander_equipment_flags
+        and #EQUIP_EXTRA_BEAM
+        bne _ecp_yes
+        clc
+        rts
+_ecp_scoops:
+        cmp #7
+        bne _ecp_no
+        lda commander_equipment_flags
+        and #EQUIP_FUEL_SCOOPS
+        bne _ecp_yes
+_ecp_no:
+        clc
+        rts
+_ecp_yes:
+        sec
+        rts
+
+equip_get_price:
+        lda equip_selected_item
+        cmp #1
+        bne _egp_table
+        lda #70
+        sec
+        sbc commander_fuel_tenths
+        bcs _egp_fuel_ok
+        lda #0
+_egp_fuel_ok:
+        asl a                            ; fuel costs 2.0 Cr per light year.
+        sta equip_price_lo
+        lda #0
+        rol a
+        sta equip_price_hi
+        rts
+_egp_table:
+        sec
+        sbc #2
+        asl a
+        tax
+        lda equip_price_table,x
+        sta equip_price_lo
+        lda equip_price_table+1,x
+        sta equip_price_hi
+        rts
+
+equip_cash_can_pay:
+        lda commander_cash_tenths+1
+        cmp equip_price_hi
+        bcc _eccp_no
+        bne _eccp_yes
+        lda commander_cash_tenths
+        cmp equip_price_lo
+        bcc _eccp_no
+_eccp_yes:
+        sec
+        rts
+_eccp_no:
+        clc
+        rts
+
+equip_subtract_price:
+        lda commander_cash_tenths
+        sec
+        sbc equip_price_lo
+        sta commander_cash_tenths
+        lda commander_cash_tenths+1
+        sbc equip_price_hi
+        sta commander_cash_tenths+1
+        rts
+
+equip_apply_selected:
+        lda equip_selected_item
+        cmp #1
+        bne _eas_missile
+        lda #70
+        sta commander_fuel_tenths
+        rts
+_eas_missile:
+        cmp #2
+        bne _eas_cargo
+        inc commander_missiles
+        rts
+_eas_cargo:
+        cmp #3
+        bne _eas_ecm
+        lda #35
+        sta commander_cargo_capacity
+        lda commander_equipment_flags
+        ora #EQUIP_LARGE_CARGO
+        sta commander_equipment_flags
+        rts
+_eas_ecm:
+        cmp #4
+        bne _eas_pulse
+        lda commander_equipment_flags
+        ora #EQUIP_ECM
+        sta commander_equipment_flags
+        rts
+_eas_pulse:
+        cmp #5
+        bne _eas_beam
+        lda commander_equipment_flags
+        ora #EQUIP_EXTRA_PULSE
+        sta commander_equipment_flags
+        rts
+_eas_beam:
+        cmp #6
+        bne _eas_scoops
+        lda commander_equipment_flags
+        ora #EQUIP_EXTRA_BEAM
+        sta commander_equipment_flags
+        rts
+_eas_scoops:
+        lda commander_equipment_flags
+        ora #EQUIP_FUEL_SCOOPS
+        sta commander_equipment_flags
+        rts
+
+equip_show_error:
+        lda #1
+        jsr audio_play
+        lda trade_error_ptr
+        sta str_ptr
+        lda trade_error_ptr+1
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        jmp trade_delay_error
+
+equip_show_present:
+        lda #1
+        jsr audio_play
+        jsr equip_load_name_ptr
+        lda #21
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        jsr strlen_at_str_ptr
+        clc
+        adc #3
+        sta str_col
+        lda #<equip_present_suffix
+        sta str_ptr
+        lda #>equip_present_suffix
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        jmp trade_delay_error
+
+equip_load_name_ptr:
+        lda equip_selected_item
+        sec
+        sbc #1
+        asl a
+        tax
+        lda equip_name_table,x
+        sta str_ptr
+        lda equip_name_table+1,x
+        sta str_ptr+1
+        rts
+
+
+
+;---------------------------------------------------------------------------------------
+; TRADE state (market + inventory + buy/sell/equip).
+;---------------------------------------------------------------------------------------
+equip_price_table:
+        .word 300                       ; 2 Missile
+        .word 4000                      ; 3 Large Cargo Bay
+        .word 6000                      ; 4 E.C.M. System
+        .word 4000                      ; 5 Extra Pulse Lasers
+        .word 10000                     ; 6 Extra Beam Lasers
+        .word 5250                      ; 7 Fuel Scoops
+
+equip_name_table:
+        .word equip_name_fuel
+        .word equip_name_missile
+        .word equip_name_cargo
+        .word equip_name_ecm
+        .word equip_name_pulse
+        .word equip_name_beam
+        .word equip_name_scoops
+
+equip_max_item:     .byte 0
+equip_selected_item:.byte 0
+equip_price_lo:     .byte 0
+equip_price_hi:     .byte 0
 
 market_name_lo: .byte <market_name_food, <market_name_textiles, <market_name_radio
                 .byte <market_name_slaves, <market_name_liquor, <market_name_lux
@@ -1664,19 +1513,6 @@ market_table:
         .byte 171, 162,  55, %00011111  ; Platinum
         .byte 45,  193, 250, %00001111  ; Gem-Stones
         .byte 53,   15, 192, %00000111  ; Alien Items
-
-data_u16_value_lo:   .byte 0
-data_u16_value_hi:   .byte 0
-data_u16_div_lo:     .byte 0
-data_u16_div_hi:     .byte 0
-data_u16_tmp_lo:     .byte 0
-data_u16_tmp_hi:     .byte 0
-data_u16_row:        .byte 0
-data_u16_col:        .byte 0
-data_u16_started:    .byte 0
-data_u16_last_place: .byte 0
-data_u16_digit:      .byte 0
-data_pop_remainder:  .byte 0
 
 market_cached_system:.byte $ff
 market_random:       .byte 0
@@ -1726,3 +1562,4 @@ trade_candidate_count:.byte 0
 trade_candidate_cost_lo:.byte 0
 trade_candidate_cost_hi:.byte 0
 trade_error_ptr:     .word 0
+trade_quantity_mode: .byte 0            ; 0 = buy validation, 1 = sell validation.

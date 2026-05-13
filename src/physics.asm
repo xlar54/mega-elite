@@ -1069,6 +1069,7 @@ ENABLE_TIDY = 1
 TIDY_REBUILD_SIDEV = 1                  ; rebuild sidev as roofv x nosev
 TIDY_CLEAR_LO_BYTES = 0                 ; preserve MVS4/MVS5 fractional lows for smooth render
 TIDY_PERP_ROOFV = 1                     ; make roofv perpendicular to nosev
+MVEIT_FALLBACK_SPEED_MAX = 48           ; used only if a slot has no cached blueprint cap
 
 mcnt:             .byte 0           ; free-running per-frame counter
 
@@ -2281,8 +2282,8 @@ mveit_rotate_self_block:
         ; the sign of the rotation term -- if mvs5_dir has any bit other
         ; than bit 7 set, EOR clobbers magnitude bits in the term, producing
         ; a corrupted rotation that visibly distorts the ship after a few
-        ; frames (TACTICS_RATE = 4 sets bit 2 in mvs5_dir, so every MVS5
-        ; step XORs bit 2 into the rotation magnitude). Upstream Elite's
+        ; frames (AI burst counters set low magnitude bits, so every MVS5
+        ; step would XOR those bits into the rotation magnitude). Upstream Elite's
         ; MVEIT Part 8 explicitly extracts the sign with AND #128 before
         ; calling MVS5 (see elite-source.asm RAT2 setup).
         lda mveit_beta_mag
@@ -2503,8 +2504,67 @@ _mvad_skip_tidy:
         sta pos_a_ptr+1
 
         ; --- Step 1: position += nosev * own_speed -----------------------------
+        ; Apply INWK+28 acceleration before computing the forward velocity, as
+        ; upstream MVEIT does. TACTICS writes +3 for an attack run or -1 while
+        ; turning back toward the player.
         ldy #0
         lda (pos_a_ptr),y               ; A = speed
+        sta mvad_speed_byte
+        ldy #INWK_ACCEL
+        lda (cur_pos_ptr),y
+        beq _mvad_speed_ready
+        sta mvad_accel_byte
+        lda #0
+        sta (cur_pos_ptr),y             ; acceleration is a one-frame MVEIT input
+        lda mvad_accel_byte
+        bmi _mvad_decelerate
+
+        clc
+        adc mvad_speed_byte
+        bcs _mvad_speed_overflow
+        sta mvad_speed_candidate
+
+        ldx mvad_slot
+        lda ship_speed_max,x
+        bne _mvad_have_speed_cap
+        lda #MVEIT_FALLBACK_SPEED_MAX
+_mvad_have_speed_cap:
+        sta mvad_speed_cap
+
+        lda mvad_speed_candidate
+        cmp mvad_speed_cap
+        bcc _mvad_store_speed
+_mvad_speed_max:
+        lda mvad_speed_cap
+        bra _mvad_store_speed
+
+_mvad_speed_overflow:
+        ldx mvad_slot
+        lda ship_speed_max,x
+        bne _mvad_have_overflow_cap
+        lda #MVEIT_FALLBACK_SPEED_MAX
+_mvad_have_overflow_cap:
+        sta mvad_speed_cap
+        bra _mvad_speed_max
+
+_mvad_decelerate:
+        eor #$ff
+        clc
+        adc #1
+        sta mvad_accel_abs
+        lda mvad_speed_byte
+        sec
+        sbc mvad_accel_abs
+        bcs _mvad_store_speed
+        lda #0
+
+_mvad_store_speed:
+        sta mvad_speed_byte
+        ldy #0
+        sta (pos_a_ptr),y
+
+_mvad_speed_ready:
+        lda mvad_speed_byte
         jsr compute_ship_velocity       ; ship_d{x,y,z}_* = nosev * speed
 
         ldy #0                          ; wx at +0..+2
@@ -2599,7 +2659,7 @@ _mvad_check_rear_range:
 
 _mvad_respawn:
         ldx mvad_slot
-        jmp respawn_ship                ; tail call
+        jmp respawn_ship_keep_behavior  ; tail call
 
 _mvad_orient:
         ; --- Step 4: rotate orient by player alpha + beta -------------------
@@ -2745,6 +2805,11 @@ mvad_axis_y:      .byte 0
 mvad_alpha_byte:  .byte 0
 mvad_beta_byte:   .byte 0
 mvad_dc_tmp:      .byte 0           ; _mvad_damp_counter scratch
+mvad_speed_byte:  .byte 0
+mvad_accel_byte:  .byte 0
+mvad_accel_abs:   .byte 0
+mvad_speed_candidate:.byte 0
+mvad_speed_cap:   .byte 0
 
 
 

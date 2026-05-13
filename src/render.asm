@@ -2162,62 +2162,82 @@ face_visible:        .fill 16, 0
 
 
 ;---------------------------------------------------------------------------------------
-; Cobra Mk III blueprint (392 bytes from SHIPS.bin offset 2243).
-;   bytes   0..19   header
-;   bytes  20..187  28 vertices x 6 bytes = 168 bytes
-;   bytes 188..339  38 edges    x 4 bytes = 152 bytes
-;   bytes 340..391  13 faces    x 4 bytes =  52 bytes
+; Ship blueprint data now lives in chip-RAM bank 1 starting at $2000. boot_load_overlays
+; loads ship_blueprints.prg from disk and DMA-copies its body into bank 1 at boot.
+; The labels below are *bank-1 addresses*, not resident pointers; they're stored
+; verbatim into cb_*_blueprint_ptr / station_blueprint_lo/hi (16-bit each).
+;
+; Before each ship/station render, load_blueprint_to_cache DMA-copies 512 bytes
+; from the active blueprint's bank-1 address into blueprint_cache; the renderer
+; then runs over blueprint_cache via (cur_blueprint_ptr),y as before.
+;
+; Sizes here are the maximum bytes the renderer might touch through the header
+; counts (392 bytes for the Cobra is the current worst case). Future ships only
+; need to fit within BLUEPRINT_CACHE_SIZE.
 ;---------------------------------------------------------------------------------------
-cobra_blueprint:
-        .binary "../target/SHIPS.bin", 2243, 392
+cobra_blueprint      = $2000                ; bank 1
+viper_blueprint      = $2188                ; bank 1
+sidewinder_blueprint = $2262                ; bank 1
+alloy_blueprint      = $230A                ; bank 1
+cargo_blueprint      = $234A                ; bank 1
+station_blueprint    = $23F2                ; bank 1 (Coriolis)
+dodo_blueprint       = $250E                ; bank 1
 
-cobra_vertices = cobra_blueprint + 20
-cobra_edges    = cobra_blueprint + 188
-cobra_faces    = cobra_blueprint + 340
-
-
-;---------------------------------------------------------------------------------------
-; Sidewinder blueprint (218 bytes from SHIPS.bin offset 3595).
-;   bytes   0..19   header (per-ship counts and offsets in here)
-;   15 vertices, 20 edges, 7 faces
-;---------------------------------------------------------------------------------------
-sidewinder_blueprint:
-        .binary "../target/SHIPS.bin", 3595, 218
-
-
-;---------------------------------------------------------------------------------------
-; Alloy plate blueprint (64 bytes from SHIPS.bin offset 787).
-; Type #PLT in upstream Elite; used by the death animation debris cloud.
-;---------------------------------------------------------------------------------------
-alloy_blueprint:
-        .binary "../target/SHIPS.bin", 787, 64
-
+BLUEPRINT_CACHE_SIZE = $200                 ; 512 bytes; raise when adding bigger ships
 
 ;---------------------------------------------------------------------------------------
-; Cargo canister blueprint (168 bytes from SHIPS.bin offset 851).
-; Type #OIL in upstream Elite; used by the death animation debris cloud.
+; blueprint_cache - chip-RAM staging where load_blueprint_to_cache deposits the
+; active blueprint. Renderer's cur_blueprint_ptr always points here.
 ;---------------------------------------------------------------------------------------
-cargo_blueprint:
-        .binary "../target/SHIPS.bin", 851, 168
-
+blueprint_cache:     .fill BLUEPRINT_CACHE_SIZE, 0
 
 ;---------------------------------------------------------------------------------------
-; Coriolis station blueprint (284 bytes from SHIPS.bin offset 419).
-;   16 vertices, 28 edges, 14 faces
-; Type #SST in upstream Elite. TT110/NWSPS spawn this directly behind the
-; player while launching from a station.
+; load_blueprint_to_cache - DMA copy a ship blueprint from bank 1 into the
+; chip-RAM blueprint_cache.
+;
+; Inputs:  cb_dma_bp_src (16-bit) = bank-1 source address (one of the *_blueprint
+;          constants above)
+; Side effect: 512 bytes copied to blueprint_cache. cur_blueprint_ptr is left
+; pointing at blueprint_cache so the renderer's existing (cur_blueprint_ptr),y
+; reads work unchanged.
+;
+; A always-512-bytes copy slightly over-reads past smaller blueprints into the
+; bank-1 bytes of the next stored blueprint. The renderer only reads up to the
+; vertex/edge/face counts in the header, so the extra bytes are harmless.
 ;---------------------------------------------------------------------------------------
-station_blueprint:
-        .binary "../target/SHIPS.bin", 419, 284
+load_blueprint_to_cache:
+        ; Patch the inline DMA list's src-address word from cb_dma_bp_src.
+        lda cb_dma_bp_src
+        sta _lbtc_dma_src
+        lda cb_dma_bp_src+1
+        sta _lbtc_dma_src+1
 
+        ; Point the renderer's cur_blueprint_ptr at the chip-RAM cache so
+        ; setup_blueprint_state / vertex parsing read from RAM as before.
+        lda #<blueprint_cache
+        sta cur_blueprint_ptr
+        lda #>blueprint_cache
+        sta cur_blueprint_ptr+1
 
-;---------------------------------------------------------------------------------------
-; Dodecahedron station blueprint (352 bytes from SHIPS.bin offset 7725).
-;   24 vertices, 34 edges, 12 faces
-; Type #DOD in upstream Elite. NWSPS uses Dodo stations for tech level 10+.
-;---------------------------------------------------------------------------------------
-dodo_blueprint:
-        .binary "../target/SHIPS.bin", 7725, 352
+        ; F018B inline DMA list. Bank 1 source, bank 0 cache destination.
+        lda #$00
+        sta $D707
+        .byte $80, $00                  ; src megabyte (chip)
+        .byte $81, $00                  ; dst megabyte (chip)
+        .byte $00                       ; end-of-options
+        .byte $00                       ; command: copy
+        .word BLUEPRINT_CACHE_SIZE      ; 512 bytes
+_lbtc_dma_src:
+        .word $0000                     ; src addr within bank (patched above)
+        .byte $01                       ; src bank = bank 1
+        .word blueprint_cache           ; dst addr
+        .byte $00                       ; dst bank = chip RAM bank 0
+        .byte $00                       ; command hi
+        .word $0000                     ; modulo
+
+        rts
+
+cb_dma_bp_src:       .word 0            ; 16-bit input to load_blueprint_to_cache
 
 
 ;---------------------------------------------------------------------------------------
@@ -2313,13 +2333,11 @@ _ros_pos_copy:
 _ros_blueprint:
         ; Set the active blueprint for draw_cobra_at. ship_blueprint_lo/hi
         ; are LUT entries holding the ADDRESS of the per-ship blueprint
-        ; pointer-storage variable (cb_*_blueprint_ptr), so we need TWO
-        ; levels of indirection: load the LUT entry into a zp pointer,
-        ; then dereference to get the actual blueprint address. Without
-        ; this dereference, cur_blueprint_ptr ends up pointing at the
-        ; pointer-storage byte and setup_blueprint_state's "header" reads
-        ; garbage -- producing wildly wrong vertex/edge/face counts and
-        ; the wireframe spaghetti the user was seeing.
+        ; storage variable (cb_*_blueprint_ptr). cb_*_blueprint_ptr stores
+        ; the *bank-1* address of the blueprint (e.g. $2000 for cobra).
+        ; We read that bank-1 address, hand it to load_blueprint_to_cache,
+        ; and it DMA-copies the blueprint into the resident blueprint_cache
+        ; and sets cur_blueprint_ptr = blueprint_cache for the renderer.
         ldx ros_slot
         lda ship_blueprint_lo,x
         sta ros_bp_ptr
@@ -2327,10 +2345,11 @@ _ros_blueprint:
         sta ros_bp_ptr+1
         ldy #0
         lda (ros_bp_ptr),y
-        sta cur_blueprint_ptr
+        sta cb_dma_bp_src
         iny
         lda (ros_bp_ptr),y
-        sta cur_blueprint_ptr+1
+        sta cb_dma_bp_src+1
+        jsr load_blueprint_to_cache
 
         jmp draw_cobra_at               ; tail call
 
