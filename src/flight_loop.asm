@@ -180,7 +180,7 @@ ENEMY_FIRE_IMPACT_Y = COBRA_VP_BOT      ; enemy lasers terminate near the bottom
 ENEMY_FIRE_HIT_X_BASE = COBRA_CX - 20   ; real hits land within +/-20 px of centre
 ENEMY_FIRE_MISS_LEFT_X_BASE = COBRA_CX - 64
 ENEMY_FIRE_MISS_RIGHT_X_BASE = COBRA_CX + 33
-STATION_LASER_HIT_RADIUS = 96           ; centre-line cone for angering the station
+STATION_LASER_HIT_RADIUS = 224          ; broad body cone for angering the station
 DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a hit
 DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
 ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
@@ -1402,9 +1402,11 @@ set_view_label:
 ; check_station_laser_hit - C=1 if the current front laser shot hits station.
 ;
 ; First-pass station HITCH: project the station centre in the active view and
-; accept a fairly generous centre-line cone. This preserves the important
-; original behaviour -- only actually shooting the station makes it hostile --
-; without needing station blueprint target-area math yet.
+; accept a broad body cone. While SSPR/station-safe is active, the station is
+; close enough that a visible rear-view shot should wake security even if the
+; centre point is a little away from the laser line; this keeps the playtest
+; behaviour ("shoot the station, get Vipers") without needing exact blueprint
+; hit polys yet.
 ;---------------------------------------------------------------------------------------
 check_station_laser_hit:
         lda station_active
@@ -1433,6 +1435,17 @@ check_station_laser_hit:
         jsr compute_target_camera_position
         lda cobra_off_screen
         bne _cslh_miss
+
+        lda station_safe_zone
+        beq _cslh_check_radius
+        lda target_cx_world_hi
+        bne _cslh_miss
+        lda target_cy_world_hi
+        bne _cslh_miss
+        sec
+        rts
+
+_cslh_check_radius:
         lda target_cx_world_hi
         bne _cslh_miss
         lda target_cy_world_hi
@@ -1462,12 +1475,13 @@ station_alert_on_player_fire:
         lda station_active
         beq _sapf_done
         lda station_hostile
-        bne _sapf_done
+        bne _sapf_spawn
 
         lda #1
         sta station_hostile
         lda #COND_RED
         sta commander_condition
+_sapf_spawn:
         jsr station_spawn_security_now
 _sapf_done:
         rts
