@@ -171,7 +171,15 @@ SCANNER_RANGE_REJECT_MASK = $ff - (SCANNER_RANGE_CUTOFF_HI - 1)
 SHIP_REAR_RESPAWN_HI = SCANNER_RANGE_CUTOFF_HI
 SECURITY_SHIP_SPEED = 12                ; station-launched Viper speed
 STATION_SECURITY_MOUTH_OFFSET = 160     ; Coriolis slot face offset along station nosev
-ENEMY_FIRE_RATE_MASK = $0f              ; hostile ships fire on mcnt & mask == 0 (~3 Hz)
+IN_SYSTEM_JUMP_SPEED = $ff              ; torus/space-skip effective DELTA
+IN_SYSTEM_JUMP_TICKS = 128              ; max MVEIT ticks per J keypress
+IN_SYSTEM_JUMP_PLANET_LOCK_HI = (>PLANET_WORLD_RADIUS) + 25
+IN_SYSTEM_JUMP_SHIP_LOCK_MASK = %11100000
+IN_SYSTEM_JUMP_STATION_LOCK_MASK = %10000000
+CABIN_TEMP_BASE = 30                   ; original deep-space CABTMP value
+CABIN_TEMP_CHECK_PHASE = 20            ; original sun check phase in mcnt & 31
+CABIN_TEMP_CHECK_MASK = $1f
+ENEMY_FIRE_RATE_MASK = $0f              ; hostile fire on (mcnt EOR slot) & mask == 0
 ENEMY_FIRE_DAMAGE   = 1                 ; FS-then-energy damage per enemy laser hit
 ENEMY_FIRE_VIS_FRAMES = 4               ; frames an enemy laser line stays visible after a shot
 ENEMY_FIRE_VIS_SLOT = 0                 ; draw_enemy_laser reuses vertex scratch after ship rendering
@@ -346,7 +354,13 @@ _ac_loop:
         lda $DC01
         sta ac_kbd_row7
         and #$80                        ; bit 7 = STOP column
-        beq _ac_done                    ; STOP held -> exit cockpit
+        bne _ac_stop_done
+        ; Only let RUN/STOP leave the program once the commander is in flight.
+        ; On the docked status page, a noisy/raw matrix read here can otherwise
+        ; return to BASIC before the key dispatcher ever sees F1.
+        bit qq12
+        bpl _ac_done                    ; STOP held in flight -> exit cockpit
+_ac_stop_done:
 
         ; -------- Matrix scan for roll keys (row 5) --------
         ; Row 5: "." = col 4, "," = col 7. Cleared bits = pressed.
@@ -786,6 +800,9 @@ _ac_fire_survived:
         ; rates.
 _ac_drain:
         jsr dispatch_buffered_key
+        lda game_exit_reason
+        cmp #GAME_EXIT_TITLE
+        beq _ac_leave_loop
         jmp _ac_render
 
 _ac_render:
@@ -817,19 +834,24 @@ _ac_render:
         sta cb_pitch_rate_hi
 _ac_pitch_dz_done:
 
-        ; --- AI: every active ship chases the player. Each invocation
-        ;     sets its own cb_*_self_alpha/beta from dot products of its
-        ;     orientation with the vector from itself to the player, so
-        ;     the next mveit_advance rotates its orient toward us. Runs
-        ;     BEFORE mveit_advance so the new rates take effect this frame.
-        ; tactics_update clobbers X (signed_add returns the sign byte in
-        ; X), so save the loop slot to xsav before the JSR and restore
-        ; before the INX. Same XSAV pattern upstream's MAL1 uses.
+        ; --- AI: original-style TACTICS cadence. Normal ships only get a
+        ;     tactics pass when (mcnt EOR slot) & 7 == 0; missiles would run
+        ;     every frame once implemented. Runs before MVEIT so newly seeded
+        ;     self-rotation/acceleration take effect in the same frame.
+        ; tactics_update clobbers X (signed_add returns the sign byte in X),
+        ; so save the loop slot to xsav before the JSR and restore before INX.
         ldx #0
 _ac_tac_loop:
         lda FRIN,x
         beq _ac_tac_skip_celestial
         bmi _ac_tac_skip_celestial
+        cmp #SHIP_TYPE_MISSILE
+        beq _ac_tac_now
+        txa
+        eor mcnt
+        and #$07
+        bne _ac_tac_skip_celestial
+_ac_tac_now:
         stx ac_xsav
         jsr tactics_update
         ldx ac_xsav
@@ -878,6 +900,11 @@ _ac_station_bump:
         jmp _ac_leave_loop
 _ac_check_planet_impact:
         jsr planet_check_impact
+        bcc _ac_check_cabin_temp
+        jsr player_death_sequence
+        jmp _ac_leave_loop
+_ac_check_cabin_temp:
+        jsr update_cabin_temperature
         bcc _ac_after_speed
         jsr player_death_sequence
         jmp _ac_leave_loop
@@ -894,6 +921,7 @@ _ac_after_speed:
 .endif
         jsr planet_prepare_star_occlusion
         jsr update_and_plot_stars       ; star field first
+        jsr render_sun                  ; local star background, before planet
         jsr render_planet               ; system body background, before ships
         jsr render_station              ; launch station, visible in rear view
 
@@ -1093,6 +1121,8 @@ _hcj_done:
 ;           holds the read code for any handler that needs it later.
 ;---------------------------------------------------------------------------------------
 dispatch_buffered_key:
+        lda #$FF
+        sta $DC00                       ; release matrix rows before reading the MEGA65 key queue
         lda $D610
         beq _dbk_done                   ; queue empty -> nothing to do
         sta ac_key
@@ -1187,6 +1217,8 @@ dispatch_buffered_key:
         beq _dbk_chart_distance
         cmp #$48                        ; 'H' = hyperspace to selected system
         beq _dbk_hyperspace
+        cmp #$4A                        ; 'J' = in-system jump / torus drive
+        beq _dbk_in_system_jump
         cmp #$4F                        ; 'O' = recall chart cursor to current system
         beq _dbk_chart_origin
         ; unrecognised key -- discard, return
@@ -1310,6 +1342,9 @@ _dbk_chart_distance:
 _dbk_hyperspace:
         jmp hyperspace_jump
 
+_dbk_in_system_jump:
+        jmp in_system_jump
+
 _dbk_require_chart:
         lda qq11
         cmp #VIEW_GAL_CHART
@@ -1369,15 +1404,16 @@ _dpsv_done:
 ;---------------------------------------------------------------------------------------
 ; bay_init - upstream Elite's BAY (elite-source.asm:31579). Called when the
 ; player has just docked (or after death / save / sell-all error / first
-; entry to the docked half). Sets the docked flag and routes the next main-
-; loop iteration to the Status Mode screen, which is the docked default.
+; entry to the docked half). Sets the docked flag and selects Status Mode,
+; which is the docked default. The caller draws show_status_screen explicitly
+; so overlay RTS unwinds to the immediate caller instead of through BAY.
 ;
 ; Upstream "fakes a key press" of f8 (Status) by jumping into FRCE; we just
 ; set qq11 directly because our dispatcher (when it lands) will read qq11
 ; rather than re-injecting a key.
 ;
-; main_entry calls bay_init between the title and the main loop, so the
-; commander lands on the Status Mode screen before launching.
+; main_entry calls bay_init + show_status_screen between the title and the
+; main loop, so the commander lands on the Status Mode screen before launching.
 ;---------------------------------------------------------------------------------------
 bay_init:
         jsr engine_stop
@@ -1388,7 +1424,7 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
 
-        jmp show_status_screen
+        rts
 
 
 view_name_lo:        .byte <front_view_text, <right_view_text, <rear_view_text, <left_view_text
@@ -2817,6 +2853,205 @@ hyperspace_arrive:
 
 
 ;---------------------------------------------------------------------------------------
+; in_system_jump - J key space-skip / torus drive.
+;
+; This is a blocking fast-forward through the normal MVEIT/celestial update
+; path. The screen is intentionally frozen while the universe moves, and the
+; drive cuts out if mass-locked by nearby traffic, the station safe-zone cube,
+; or the planet's gravity well. Player throttle is restored afterwards.
+;---------------------------------------------------------------------------------------
+in_system_jump:
+        bit qq12
+        bmi _isj_done                   ; docked ships cannot use torus
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _isj_done                   ; only the live cockpit owns J for now
+
+        jsr in_system_jump_mass_locked
+        bcc _isj_start
+        lda #1                          ; blocked/alarm chirp
+        jsr audio_play
+_isj_done:
+        rts
+
+_isj_start:
+        lda player_speed
+        sta jump_saved_speed
+        lda #IN_SYSTEM_JUMP_TICKS
+        sta jump_ticks
+
+_isj_loop:
+        lda #IN_SYSTEM_JUMP_SPEED
+        sta player_speed
+
+        jsr mveit_advance
+        jsr station_update_security
+        jsr maybe_spawn_encounter
+
+        jsr station_check_dock
+        bcc _isj_check_planet
+        cmp #STATION_DOCK_RESULT_DOCK
+        beq _isj_dock
+        jmp _isj_death
+
+_isj_check_planet:
+        jsr planet_check_impact
+        bcs _isj_death
+
+        jsr in_system_jump_mass_locked
+        bcs _isj_cutout
+
+        dec jump_ticks
+        bne _isj_loop
+
+_isj_finish:
+        lda jump_saved_speed
+        sta player_speed
+        rts
+
+_isj_cutout:
+        lda jump_saved_speed
+        sta player_speed
+        lda #1                          ; blocked/alarm chirp
+        jsr audio_play
+        rts
+
+_isj_dock:
+        lda jump_saved_speed
+        sta player_speed
+        jmp player_dock_sequence
+
+_isj_death:
+        lda jump_saved_speed
+        sta player_speed
+        jmp player_death_sequence
+
+
+;---------------------------------------------------------------------------------------
+; in_system_jump_mass_locked - C=1 when J must not continue.
+;---------------------------------------------------------------------------------------
+in_system_jump_mass_locked:
+        ldx #0
+_isjml_ship_loop:
+        lda FRIN,x
+        beq _isjml_next_ship
+        bmi _isjml_next_ship
+
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_X_HI
+        lda (cur_pos_ptr),y
+        ldy #INWK_Y_HI
+        ora (cur_pos_ptr),y
+        ldy #INWK_Z_HI
+        ora (cur_pos_ptr),y
+        and #IN_SYSTEM_JUMP_SHIP_LOCK_MASK
+        beq _isjml_locked
+
+_isjml_next_ship:
+        inx
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcc _isjml_ship_loop
+
+        lda planet_active
+        beq _isjml_check_station
+        jsr planet_distance_hi
+        bcs _isjml_check_station        ; overflow means safely far away
+        cmp #IN_SYSTEM_JUMP_PLANET_LOCK_HI+1
+        bcc _isjml_locked
+
+_isjml_check_sun:
+        lda sun_active
+        beq _isjml_check_station
+        lda sun_x_hi
+        ora sun_y_hi
+        ora sun_z_hi
+        and #IN_SYSTEM_JUMP_SHIP_LOCK_MASK
+        beq _isjml_locked
+
+_isjml_check_station:
+        lda station_active
+        beq _isjml_clear
+        lda station_x_hi
+        ora station_y_hi
+        ora station_z_hi
+        and #IN_SYSTEM_JUMP_STATION_LOCK_MASK
+        bne _isjml_clear
+
+_isjml_locked:
+        sec
+        rts
+
+_isjml_clear:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; update_cabin_temperature - original-shaped sun heat gate.
+;
+; Every 32 flight ticks, original Elite resets CABTMP to 30, skips sun heat in
+; station safe space, then sets temperature from the sun distance. This compact
+; port uses max(|axis_hi|)/2 as the distance proxy to keep resident code under
+; the overlay window, but preserves the baseline, cadence, rise and fatal
+; off-scale overflow behavior.
+;
+; Returns C=1 for fatal overheat, C=0 otherwise.
+;---------------------------------------------------------------------------------------
+update_cabin_temperature:
+        lda mcnt
+        and #CABIN_TEMP_CHECK_MASK
+        cmp #CABIN_TEMP_CHECK_PHASE
+        beq _uct_check
+        clc
+        rts
+
+_uct_check:
+        lda station_safe_zone
+        bne _uct_base
+        lda sun_active
+        beq _uct_base
+
+        lda sun_x_hi
+        cmp sun_y_hi
+        bcs _uct_y_ok
+        lda sun_y_hi
+_uct_y_ok:
+        cmp sun_z_hi
+        bcs _uct_have_dist
+        lda sun_z_hi
+_uct_have_dist:
+        lsr
+        eor #$ff
+        adc #CABIN_TEMP_BASE
+        bcc _uct_store_hot
+
+        sec
+        rts
+
+_uct_base:
+        lda #CABIN_TEMP_BASE
+_uct_store_hot:
+        jsr cabin_temp_store_width
+_uct_ok:
+        clc
+        rts
+
+
+cabin_temp_store_width:
+        lsr
+        lsr
+        cmp #DASH_GAUGE_W+1
+        bcc _ctsw_store
+        lda #DASH_GAUGE_W
+_ctsw_store:
+        sta dash_left_levels+3
+        jmp redraw_ct_bar_if_visible
+
+
+;---------------------------------------------------------------------------------------
 ; launch_tunnel_animation - cockpit launch-slot transition.
 ;
 ; This is a lightweight first pass at upstream LAUN's "leaving the station"
@@ -3309,6 +3544,8 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
+jump_saved_speed:    .byte 0
+jump_ticks:          .byte 0
 psb_damage:          .byte 0
 psb_tmp:             .byte 0
 
@@ -3488,17 +3725,21 @@ _cdr_hidden:
         rts
 
 redraw_fs_bar_if_visible:
-        jsr cockpit_damage_redraw_visible
-        bcc _rdf_done
-        jmp redraw_fs_bar
-_rdf_done:
-        rts
+        ldx #0
+        bra redraw_left_bar_if_visible
 
 redraw_as_bar_if_visible:
+        ldx #1
+        bra redraw_left_bar_if_visible
+
+redraw_ct_bar_if_visible:
+        ldx #3
+
+redraw_left_bar_if_visible:
         jsr cockpit_damage_redraw_visible
-        bcc _rda_done
-        jmp redraw_as_bar
-_rda_done:
+        bcc _rdc_done
+        jmp redraw_shield_bar
+_rdc_done:
         rts
 
 redraw_energy_bars_if_visible:
@@ -3571,6 +3812,7 @@ player_dock_sequence:
         sta cb_fire_cd
         sta cb_fire_flash
         sta planet_active
+        sta sun_active
         sta station_active
         sta station_safe_zone
         sta station_hostile
@@ -3605,7 +3847,8 @@ _pds_post_dock_delay:
         dec hyp_delay
         bne _pds_post_dock_delay
 
-        jmp bay_init
+        jsr bay_init
+        jmp show_status_screen
 
 
 ;---------------------------------------------------------------------------------------
@@ -3713,6 +3956,7 @@ death_setup_scene:
         sta cb_fire_cd
         sta cb_fire_flash
         sta planet_active
+        sta sun_active
         sta station_active
         sta station_safe_zone
         sta station_hostile
@@ -3947,6 +4191,7 @@ _rncs_clear_cargo:
         sta BORDERCOL
         sta BACKCOL
         sta planet_active
+        sta sun_active
         sta station_active
         sta station_safe_zone
         sta station_hostile

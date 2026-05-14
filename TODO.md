@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-13
+Last updated: 2026-05-14
 
 ## Current Baseline
 
@@ -125,37 +125,22 @@ Last updated: 2026-05-13
       gradient, gradfill); stale commented includes removed from `main.asm`.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
-- [~] Mapped resident high-memory bank / overlay prep in progress on branch
-      `memory-savings`:
-      disk overlays are disabled for now. The main PRG can load code/data under
-      the old ROM window, proven by a `$C100` canary. `src/c000_bank.asm`
-      contains resident wrappers that briefly MAP `$C000-$DFFF` as RAM, call
-      pure high-bank code/data, then unmap so `$D000-$DFFF` is I/O again.
-      Static title, cockpit, flight-view, hyperspace, status, chart, market,
-      inventory, buy/sell, data, equipment strings, and the galaxy name digram
-      table now live in the mapped bank; low-bank pointer tables and mutable
-      state stay resident. Current build map: low resident code/data ends at
-      `$B9C8`, leaving `$B9C9-$C0FF` clear, while the mapped bank uses
-      `$C100-$D2BD`. Non-flight screen entry points now route through stable
-      `show_*` wrappers in `src/screen_routes.asm`; chart/status/docked modules
-      also have code/data compile switches so the next step can keep mutable
-      state resident while compiling screen bodies into an overlay. A first
-      non-called overlay proof, `src/overlays/ovl_test.asm`, now assembles to
-      `OVLTEST` at the intended `$5000-$7FFF` window and is written to the D81;
-      `src/overlays/ovl_status.asm` also assembles the real status-screen body
-      to `OVLSTAT` using filtered resident-label imports from `target/main.lbl`.
-      The resident status body is now excluded; `show_status_screen` loads
-      `OVLSTAT` into the current low-memory tail gap at `$BC00-$BFB5` and calls it.
-      This is a temporary live base because resident code still occupies the
-      intended `$5000-$7FFF` window.
-      Future
-      candidates are pure lookup tables and helpers that do not touch hardware;
-      rendering, input, audio, raster waits, and MEGA65 `$D7xx` math-register
-      code must stay below `$C000` or run only while unmapped.
+- [~] Attic-backed disk overlays are live for non-flight screens. The resident
+      build ends at `$AC66`; the shared overlay window is `$AD00-$BCFF`.
+      `screen_routes.asm` KERNAL-loads each overlay from the D81 at boot into
+      its own Attic slot, and `show_*` wrappers DMA the selected overlay into
+      the window before tail-calling its entry table. Current overlay sizes:
+      `OVLNAV` 3100 bytes, `OVLTRADE` 3852 bytes, `OVLEQUIP` 1879 bytes,
+      `OVLSTAT` 1695 bytes, and `OVLTITLE` 940 bytes. `OVLEQUIP` was split out
+      from `OVLTRADE`, so the largest live overlay now fits inside a 4 KB
+      window with room to grow. Future candidates are pure lookup tables and
+      helpers that do not touch hardware; rendering, input, audio, raster
+      waits, and MEGA65 `$D7xx` math-register code must stay below `$C000` or
+      run only while unmapped.
 - [x] Removed obsolete disk-overlay experiment sources from the active tree:
       `src/overlay.asm` and `src/overlays/*.asm` are parked under
-      `todelete/overlay_experiment/`. The live docked screen wrappers are now
-      `src/docked_screen_stubs.asm`.
+      `todelete/overlay_experiment/`. The live screen wrappers are now in
+      `src/screen_routes.asm`.
 
 ## Path To A Minimum Playable Elite
 
@@ -471,8 +456,10 @@ changes. Manual references in parentheses.
       compact countdown, ring tunnel, and sound. Original break-pattern,
       countdown timing, and misjump path still TODO.
 - [ ] `CTRL-H` Galactic hyperdrive.
-- [ ] `J` In-system jump -- skip toward planet, blocked by nearby ship /
-      planet / sun (manual: alarm sound when blocked).
+- [~] `J` In-system jump -- first-pass torus burst fast-forwards the normal
+      MVEIT/celestial path, freezes the screen while moving, restores throttle,
+      and mass-locks with an alarm on nearby ships, the station safe-zone cube,
+      planet gravity, or the sun.
 - [ ] `C` Docking computer ON -- original-style auto-docking still TODO.
 - [ ] `P` Docking computer OFF.
 - [x] SPACE / joystick button fire front laser.
@@ -531,11 +518,12 @@ Thargon, Transporter, Viper, Worm.
 - [~] Per-type table: all type IDs now have blueprint pointers plus first-pass
       speed/self-rotation defaults. Still TODO: max energy/HP scaling, bounty,
       AI flags, default missile count, and NEWB flags from blueprint metadata.
-- [ ] Implement upstream's `TACTICS` with the seven aggression / evasion /
-      escape pod / missile launch / energy management / aim+fire layers
-      (currently we only have "turn toward player"). Use NEWB flags so
-      traders run, pirates engage, police always engage offenders, Thargoids
-      fearless.
+- [~] Implement upstream's `TACTICS` with the seven aggression / evasion /
+      escape pod / missile launch / energy management / aim+fire layers.
+      Current port has per-slot 8-frame TACTICS cadence, close-range break-away
+      steering, the original aggression/random head-away roll, and aim+fire.
+      Still TODO: richer evasion, escape pods, missile launch, energy
+      management, per-type AI flags, and Thargoid/fearless special cases.
 - [x] Per-ship laser firing at the player (with original-style range gate, hit
       cone, visible shot lines, and front/aft shield damage).
 - [ ] Missile launch from enemy ships; player must dodge or ECM.
@@ -588,10 +576,13 @@ Thargon, Transporter, Viper, Worm.
       conjugate vectors, and are skipped for close-up limb views just like the
       original skips detail when the circle does not fit. Still needs
       playtest/tuning of the detail cadence, system-driven spawn/distance,
-      crash interaction, and full FRIN dispatch for planet/sun/station
+      crash interaction, and full FRIN dispatch for planet/station
       slots; planet/station core storage is already in reserved high K% slots
       with negative FRIN type markers.
-- [ ] Sun disc with bright core + rim shading.
+- [~] Sun disc. First-pass sun is a lightweight non-scanner celestial: seeded
+      with the system, advanced through the same MVEIT front-frame path as the
+      planet, rendered as a clipped yellow outline, and used for `J` mass-lock.
+      Still TODO: fuel scooping/messages and richer shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
 - [ ] Witch-space tunnel break-pattern animation.
@@ -622,7 +613,9 @@ Thargon, Transporter, Viper, Worm.
 - [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Still
       needs the fatal planet-impact threshold wired into the Death and new
       commander flow above.
-- [ ] Cabin temperature (CT) -- rises near a sun.
+- [~] Cabin temperature (CT) -- original-shaped 32-frame sun heat check now
+      updates the CT bar and routes off-scale heat to death. Still TODO:
+      fuel-scoop collection/messages.
 - [ ] Laser temperature (LT) -- per active laser.
 - [ ] Fuel level (FU) -- updates after hyperjump / scooping.
 - [ ] Energy bank gauges (1, 2, 3, 4) -- drain on damage / firing /

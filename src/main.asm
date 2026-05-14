@@ -171,11 +171,11 @@ _main_title:
         jsr show_title_screen
 
         ; --- Game entry. Re-init chrome from scratch to clear the attract
-        ;     page, then route through bay_init so animate_cobra opens on
-        ;     the full-screen docked Commander Status page. launch (called
-        ;     via F1) rebuilds the cockpit chrome for flight.
+        ;     page, then enter the docked Commander Status page explicitly.
+        ;     launch (called via F1) rebuilds the cockpit chrome for flight.
         jsr setup_cockpit_chrome
         jsr bay_init
+        jsr show_status_screen
         jsr animate_cobra
         lda game_exit_reason
         cmp #GAME_EXIT_TITLE
@@ -335,4 +335,4 @@ fill_hline = draw_line
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
 
-        .cerror * >= OVL_WINDOW_BASE, "resident image overlaps OVL_WINDOW_BASE"
+        .cerror * > OVL_WINDOW_BASE, "resident image overlaps OVL_WINDOW_BASE"

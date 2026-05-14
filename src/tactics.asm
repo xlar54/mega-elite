@@ -1,16 +1,18 @@
 ;=======================================================================================
-; tactics.asm - per-ship AI ("turn toward the player").
+; tactics.asm - per-ship AI.
 ;
 ; Simplified port of Elite TACTICS Part 7. The original game has seven parts
 ; covering aggression vs. evasion, escape pods, missile launching, energy
 ; management, and aim-and-fire; this is the chase-and-fire slice: ships with
-; byte #32 bit 7 and the aggression bit set rotate toward the player, and
-; ships with NEWB bit 2 set can fire into the player's front or aft shield.
+; byte #32 bit 7 and the aggression bit set choose an original-style steering
+; vector, and ships with NEWB bit 2 set can fire into the player's front or
+; aft shield.
 ;
-; Per ship per frame:
+; Per tactics pass:
 ;
-;   1. Build v = -ship_pos. Use the high-byte camera-frame coordinates with
-;      the sign byte flipped, so v points from the ship toward the camera.
+;   1. Build a desired steering vector from high-byte camera-frame position.
+;      Aggressive ships usually turn toward the camera, but close ships and
+;      failed aggression rolls turn away, as in the original TACTICS Part 7.
 ;   2. compute_effective_orientation copies the ship's nosev/roofv/sidev
 ;      into the eff_* scratch.
 ;   3. dot_roofv = roofv . v (signed 8x8 sum). Elite gives the pitch counter
@@ -19,7 +21,7 @@
 ;      the pitch-counter sign, then flips it.
 ;   5. self_beta/self_alpha get small original-style burst counters. The next
 ;      mveit_advance pass applies them so the ship's orient rotates toward
-;      the player over repeated TACTICS passes.
+;      the ship over repeated TACTICS passes.
 ;
 ; Single routine, parameterised by ship index in X via a small per-ship
 ; pointer LUT (ship_orient_*, ship_pos_*, ship_self_*). Adding a third
@@ -128,6 +130,44 @@ _tu_active_ai:
         and #$80
         sta tac_vz_sgn
 
+        ; Original TACTICS Part 7 does not always chase. Very close ships
+        ; head away for another pass; otherwise an aggression/random test
+        ; decides whether this tactics pass steers toward or away from the
+        ; player. We built v = -ship_pos above, so "away" just flips all signs.
+        lda #0
+        sta tac_fly_away
+        ldy #INWK_Z_HI
+        lda (cur_pos_ptr),y
+        cmp #3
+        bcs _tu_aggression_roll
+        ldy #INWK_X_HI
+        lda (cur_pos_ptr),y
+        ldy #INWK_Y_HI
+        ora (cur_pos_ptr),y
+        and #$fe
+        beq _tu_set_fly_away
+
+_tu_aggression_roll:
+        jsr encounter_random
+        ora #$80
+        ldy #INWK_AI
+        cmp (cur_pos_ptr),y
+        bcc _tu_vector_ready
+
+_tu_set_fly_away:
+        lda #1
+        sta tac_fly_away
+        lda tac_vx_sgn
+        eor #$80
+        sta tac_vx_sgn
+        lda tac_vy_sgn
+        eor #$80
+        sta tac_vy_sgn
+        lda tac_vz_sgn
+        eor #$80
+        sta tac_vz_sgn
+
+_tu_vector_ready:
         ; --- ROOFV . v -> drives pitch.
         lda eff_roofv_xmag
         sta em_Q
@@ -282,6 +322,12 @@ _tu_roll_done:
         jsr signed_add
         sta tac_nose_align
         stx tac_nose_sgn
+        txa
+        ldx tac_fly_away
+        beq _tu_fire_sgn_ready
+        eor #$80
+_tu_fire_sgn_ready:
+        sta tac_fire_nose_sgn
 
         ; Exact centreline fly-bys can put the target directly behind the
         ; hostile: nose dot is strongly negative, but roof/side dot products
@@ -322,10 +368,11 @@ _tu_roll_done:
         bne _tu_no_fire
 
         lda mcnt
+        eor ac_xsav
         and #ENEMY_FIRE_RATE_MASK
         bne _tu_no_fire                         ; not a fire frame this tick
 
-        lda tac_nose_sgn
+        lda tac_fire_nose_sgn
         bmi _tu_no_fire                         ; not facing the player
         lda tac_nose_align
         beq _tu_no_fire
@@ -526,3 +573,5 @@ tac_fire_x:    .byte 0
 tac_fire_hit:  .byte 0
 tac_roll_sgn:  .byte 0
 tac_accel_value:.byte 0
+tac_fly_away:  .byte 0
+tac_fire_nose_sgn:.byte 0

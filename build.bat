@@ -22,6 +22,11 @@ if errorlevel 1 exit /b 1
 .\64tass.exe --cbm-prg -a src\overlays\ovl_trade.asm -l target\ovltrade.lbl -L target\ovltrade.lst -o target\ovltrade
 if errorlevel 1 exit /b 1
 
+copy /Y target\ovl_nav_imports.lbl target\ovl_equip_imports.lbl > nul
+if errorlevel 1 exit /b 1
+.\64tass.exe --cbm-prg -a src\overlays\ovl_equip.asm -l target\ovlequip.lbl -L target\ovlequip.lst -o target\ovlequip
+if errorlevel 1 exit /b 1
+
 copy /Y target\ovl_nav_imports.lbl target\ovl_status_imports.lbl > nul
 if errorlevel 1 exit /b 1
 .\64tass.exe --cbm-prg -a src\overlays\ovl_status.asm -l target\ovlstat.lbl -L target\ovlstat.lst -o target\ovlstat
@@ -51,6 +56,7 @@ cd target
 ..\c1541.exe -attach mega-elite.d81 -write mega-elite mega-elite
 ..\c1541.exe -attach mega-elite.d81 -write ovlnav ovlnav
 ..\c1541.exe -attach mega-elite.d81 -write ovltrade ovltrade
+..\c1541.exe -attach mega-elite.d81 -write ovlequip ovlequip
 ..\c1541.exe -attach mega-elite.d81 -write ovlstat ovlstat
 ..\c1541.exe -attach mega-elite.d81 -write ovltitle ovltitle
 ..\c1541.exe -attach mega-elite.d81 -write blueprnt blueprnt

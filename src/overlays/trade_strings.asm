@@ -1,11 +1,13 @@
 ;=======================================================================================
 ; OVLTRADE string pool.
 ;
-; Strings referenced only by the trade screens (market, inventory, buy, sell,
-; equip). status_light_years_suffix is duplicated here because the inventory
-; fuel line uses it; it also exists in nav_strings.asm for chart-distance,
-; but the two PRGs are linked separately so the duplicate label is harmless.
+; Strings referenced by trade/equip overlays. status_light_years_suffix is
+; duplicated here because the inventory fuel line uses it; it also exists in
+; nav_strings.asm for chart-distance, but the PRGs are linked separately so the
+; duplicate label is harmless.
 ;=======================================================================================
+
+.if TRADE_STRINGS_TRADE != 0
 
 ;---------------------------------------------------------------------------------------
 ; Market / commodity strings (keys 1, 2, 7).
@@ -37,12 +39,10 @@ market_name_gems:     .text "Gem-Stones", $00
 market_name_alien:    .text "Alien Items", $00
 
 ;---------------------------------------------------------------------------------------
-; Inventory + cash suffix.
+; Inventory.
 ;---------------------------------------------------------------------------------------
 inventory_title:     .text "INVENTORY", $00
 inv_fuel_label:      .text "Fuel:", $00
-inv_cash_label:      .text "Cash:", $00
-data_cr_suffix:      .text " Cr", $00
 status_light_years_suffix: .text " Light Years", $00
 
 ;---------------------------------------------------------------------------------------
@@ -56,7 +56,21 @@ sell_prompt_prefix:  .text "Sell ", $00
 trade_blank_line:    .text "                                  ", $00
 trade_quantity_error:.text "Quantity?", $00
 trade_cargo_error:   .text "Cargo?", $00
+
+.endif
+
+.if TRADE_STRINGS_COMMON != 0
+
+;---------------------------------------------------------------------------------------
+; Cash/status snippets shared by trade and equip.
+;---------------------------------------------------------------------------------------
+inv_cash_label:      .text "Cash:", $00
+data_cr_suffix:      .text " Cr", $00
 trade_cash_error:    .text "Cash?", $00
+
+.endif
+
+.if TRADE_STRINGS_EQUIP != 0
 
 ;---------------------------------------------------------------------------------------
 ; Equip Ship (key 3).
@@ -78,3 +92,5 @@ equip_name_ecm:      .text "E.C.M.System", $00
 equip_name_pulse:    .text "Extra Pulse Lasers", $00
 equip_name_beam:     .text "Extra Beam Lasers", $00
 equip_name_scoops:   .text "Fuel Scoops", $00
+
+.endif

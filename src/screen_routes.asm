@@ -1,19 +1,20 @@
 ;=======================================================================================
 ; Screen route wrappers + boot-time overlay manager.
 ;
-; All non-flight screens live in overlay PRGs that share a single 6 KB CPU
+; All non-flight screens live in overlay PRGs that share a single 4 KB CPU
 ; window at OVL_WINDOW_BASE. Each overlay caches in its own Attic slot. show_*
 ; helpers DMA the overlay into the window before tail-calling its entry slot.
 ;
 ; Overlays in play:
 ;   OVLNAV    galactic chart + local chart + system data (key 4, 5, 6, chart D)
-;   OVLTRADE  market + inventory + buy + sell + equip    (keys 7, 9, 1, 2, 3)
+;   OVLTRADE  market + inventory + buy + sell            (keys 7, 9, 1, 2)
+;   OVLEQUIP  equip ship                                 (key 3)
 ;   OVLSTAT   commander status                            (key 8)
 ;   OVLTITLE  attract/title loop                          (boot + death restart)
 ;
 ; Bank-1 data PRGs loaded by boot_load_overlays:
 ;   THEME.BIN  title music (read by 32-bit indirect from $11000)
-;   BLUEPRNT   ship blueprint table (DMA'd by load_blueprint_to_cache)
+;   BLUEPRNT   ship blueprint table (loaded directly into bank 1)
 ;=======================================================================================
 
 KERNAL_SETBNK      = $FF6B
@@ -34,13 +35,14 @@ ATTIC_OVLTITLE_BANK = $00
 ATTIC_OVLTITLE_ADDR = $4000             ; Attic[$80_00_4000]
 ATTIC_OVLTRADE_BANK = $00
 ATTIC_OVLTRADE_ADDR = $6000             ; Attic[$80_00_6000]
+ATTIC_OVLEQUIP_BANK = $00
+ATTIC_OVLEQUIP_ADDR = $8000             ; Attic[$80_00_8000]
 
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
-; OVL_WINDOW_SIZE - 1 (= $BFFF). Keep this comfortably above the resident
-; image end; the resident build is currently close to $A900.
-OVL_WINDOW_BASE    = $AB00
-OVL_WINDOW_SIZE    = $1500              ; 5376 bytes = OVL_WINDOW_BASE..$BFFF
+; OVL_WINDOW_SIZE - 1 (= $BCFF).
+OVL_WINDOW_BASE    = $AD00
+OVL_WINDOW_SIZE    = $1000              ; 4096 bytes = OVL_WINDOW_BASE..$BCFF
 
 ; Entry offsets into each overlay's JMP table. Each entry is 3 bytes.
 OVLNAV_EP_GALACTIC_CHART = 0
@@ -52,7 +54,7 @@ OVLTRADE_EP_MARKET       = 0
 OVLTRADE_EP_INVENTORY    = 3
 OVLTRADE_EP_BUY          = 6
 OVLTRADE_EP_SELL         = 9
-OVLTRADE_EP_EQUIP        = 12
+OVLEQUIP_EP_EQUIP        = 0
 
 ; Resident aliases for the draw_* labels. Code that JSR/JMPs into a docked
 ; screen resolves through here to the overlay's entry-table slot.
@@ -64,7 +66,7 @@ draw_market_screen      = OVL_WINDOW_BASE + OVLTRADE_EP_MARKET
 draw_inventory_screen   = OVL_WINDOW_BASE + OVLTRADE_EP_INVENTORY
 draw_buy_screen         = OVL_WINDOW_BASE + OVLTRADE_EP_BUY
 draw_sell_screen        = OVL_WINDOW_BASE + OVLTRADE_EP_SELL
-draw_equip_screen       = OVL_WINDOW_BASE + OVLTRADE_EP_EQUIP
+draw_equip_screen       = OVL_WINDOW_BASE + OVLEQUIP_EP_EQUIP
 
 ; Title music data lives in chip-RAM bank 1 at $1000 (physical $0001_1000).
 ; The 45GS02 player reads via 32-bit indirect through a 4-byte ZP pointer.
@@ -119,8 +121,8 @@ show_sell_screen:
         jmp OVL_WINDOW_BASE + OVLTRADE_EP_SELL
 
 show_equip_screen:
-        jsr ensure_ovltrade_loaded
-        jmp OVL_WINDOW_BASE + OVLTRADE_EP_EQUIP
+        jsr ensure_ovlequip_loaded
+        jmp OVL_WINDOW_BASE + OVLEQUIP_EP_EQUIP
 
 
 ;---------------------------------------------------------------------------------------
@@ -151,7 +153,7 @@ setup_runtime_map:
 ;---------------------------------------------------------------------------------------
 ; ensure_*_loaded - DMA the overlay from its Attic slot into OVL_WINDOW_BASE.
 ;
-; Every show_* call refreshes the window unconditionally; ~7 KB DMA at MEGA65
+; Every show_* call refreshes the window unconditionally; ~4 KB DMA at MEGA65
 ; 40 MHz / F018B is microseconds.
 ;---------------------------------------------------------------------------------------
 ensure_ovlnav_loaded:
@@ -180,6 +182,22 @@ ensure_ovltrade_loaded:
         .word OVL_WINDOW_SIZE
         .word ATTIC_OVLTRADE_ADDR
         .byte ATTIC_OVLTRADE_BANK
+        .word OVL_WINDOW_BASE
+        .byte $00
+        .byte $00
+        .word $0000
+        rts
+
+ensure_ovlequip_loaded:
+        lda #$00
+        sta $D707
+        .byte $80, ATTIC_OVL_MB
+        .byte $81, $00
+        .byte $00
+        .byte $00
+        .word OVL_WINDOW_SIZE
+        .word ATTIC_OVLEQUIP_ADDR
+        .byte ATTIC_OVLEQUIP_BANK
         .word OVL_WINDOW_BASE
         .byte $00
         .byte $00
@@ -299,6 +317,38 @@ _blo_skip_ovlnav:
         .byte $00
         .word $0000
 _blo_skip_ovltrade:
+
+        ; --- OVLEQUIP ---
+        lda #$00
+        ldx #$00
+        jsr KERNAL_SETBNK
+        lda #0
+        ldx #$08
+        ldy #0
+        jsr KERNAL_SETLFS
+        lda #ovlequip_name_end - ovlequip_name
+        ldx #<ovlequip_name
+        ldy #>ovlequip_name
+        jsr KERNAL_SETNAM
+        lda #$40
+        ldx #<OVL_WINDOW_BASE
+        ldy #>OVL_WINDOW_BASE
+        jsr KERNAL_LOAD
+        bcs _blo_skip_ovlequip
+        lda #$00
+        sta $D707
+        .byte $80, $00
+        .byte $81, ATTIC_OVL_MB
+        .byte $00
+        .byte $00
+        .word OVL_WINDOW_SIZE
+        .word OVL_WINDOW_BASE + 2
+        .byte $00
+        .word ATTIC_OVLEQUIP_ADDR
+        .byte ATTIC_OVLEQUIP_BANK
+        .byte $00
+        .word $0000
+_blo_skip_ovlequip:
 
         ; --- OVLSTAT ---
         lda #$00
@@ -421,6 +471,8 @@ ovlnav_name:    .text "ovlnav"
 ovlnav_name_end:
 ovltrade_name:  .text "ovltrade"
 ovltrade_name_end:
+ovlequip_name:  .text "ovlequip"
+ovlequip_name_end:
 ovlstat_name:   .text "ovlstat"
 ovlstat_name_end:
 ovltitle_name:  .text "ovltitle"

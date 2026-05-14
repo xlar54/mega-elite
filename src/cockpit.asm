@@ -677,11 +677,11 @@ _rsb_have_col:
 
 
 ;---------------------------------------------------------------------------------------
-; redraw_fs_bar / redraw_as_bar - repaint one shield gauge after damage.
+; redraw_fs_bar / redraw_as_bar / redraw_ct_bar - repaint one left gauge.
 ;
-; Shields are normally part of the static dashboard, unlike SP/RL/DC/AL which
-; are refreshed every flight frame. Station bumps and enemy lasers can change
-; dash_left_levels[0..1] mid-flight, so erase and redraw only the damaged row.
+; Most left-panel bars are normally part of the static dashboard, unlike
+; SP/RL/DC/AL which are refreshed every flight frame. Damage and sun heat can
+; change dash_left_levels[] mid-flight, so erase and redraw only the changed row.
 ;---------------------------------------------------------------------------------------
 redraw_fs_bar:
         ldx #0
@@ -689,6 +689,10 @@ redraw_fs_bar:
 
 redraw_as_bar:
         ldx #1
+        bra redraw_shield_bar
+
+redraw_ct_bar:
+        ldx #3
 
 redraw_shield_bar:
         stx rsb_shield_idx
@@ -731,7 +735,8 @@ _rfs_width_ok:
         sta rect_w
         lda #0
         sta rect_w+1
-        lda #DASH_SHIELD_COL
+        ldx rsb_shield_idx
+        lda dash_left_colors,x
         sta rect_col
         sec
         jsr draw_rect
@@ -3004,11 +3009,11 @@ _rds_right_loop:
 ; Static gauge fill defaults. FS/AS healthy, FU mid, CT/LT cool, AL full
 ; when no planet is active. Right panel: SP starts at 0 (overwritten by
 ; redraw_sp_bar each in-game frame), RL/DC are zero-centred indicators,
-; energy banks 1..4 nearly full.
-dash_left_defaults: .byte 50, 50, 36, 12,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
-dash_right_defaults:.byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
-dash_left_levels:   .byte 50, 50, 36, 12,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
-dash_right_levels:  .byte  0,  0,  0, 50, 50, 50, 48  ; SP RL DC 1 2 3 4
+; energy banks 1..4 full.
+dash_left_defaults: .byte 50, 50, 36,  7,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
+dash_right_defaults:.byte  0,  0,  0, 50, 50, 50, 50  ; SP RL DC 1 2 3 4
+dash_left_levels:   .byte 50, 50, 36,  7,  8, PLANET_ALT_GAUGE_W ; FS AS FU CT LT AL
+dash_right_levels:  .byte  0,  0,  0, 50, 50, 50, 50  ; SP RL DC 1 2 3 4
 
 ; Per-slot colour: left panel is purple shields / brown fuel-temp /
 ; green altitude. Right panel is yellow speed / green roll-climb /

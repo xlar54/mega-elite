@@ -33,6 +33,15 @@ PLANET_SPIN_MAG     = $7f
 PLANET_SPIN_SIGN    = $00
 PLANET_STAR_OCCLUSION_ENABLED = 1
 
+SUN_INIT_X          = 12288
+SUN_INIT_Y          = 4096
+SUN_INIT_Z          = 24576
+SUN_WORLD_RADIUS    = 1536
+SUN_MIN_RADIUS      = 2
+SUN_MAX_RADIUS      = 96
+SUN_COLOR           = $07
+SUN_MASS_LOCK_HI    = 32
+
 ; Upstream TT110/NWSPS spawn the station directly behind the player by setting
 ; z_sign=$80 and z_hi=1 before launch. In our sign-magnitude position layout
 ; that is simply z = -256, so looking rear immediately after launch shows a
@@ -104,6 +113,7 @@ planet_init:
         sta cur_orient_ptr+1
         lda #0
         jsr set_orientation_from_yaw
+        jsr sun_init
         jsr planet_update_instruments
         rts
 
@@ -157,6 +167,7 @@ planet_init_hyperspace:
         sta cur_orient_ptr+1
         lda #0
         jsr set_orientation_from_yaw
+        jsr sun_init
         jsr planet_update_instruments
         rts
 
@@ -167,6 +178,36 @@ planet_seed_units_to_hi:
         asl
         asl
         asl
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; sun_init - seed the local star as a lightweight non-scanner celestial body.
+;---------------------------------------------------------------------------------------
+sun_init:
+        lda #1
+        sta sun_active
+
+        lda #<SUN_INIT_X
+        sta sun_x_lo
+        lda #>SUN_INIT_X
+        sta sun_x_hi
+        lda #$80
+        sta sun_x_sgn
+
+        lda #<SUN_INIT_Y
+        sta sun_y_lo
+        lda #>SUN_INIT_Y
+        sta sun_y_hi
+        lda #0
+        sta sun_y_sgn
+
+        lda #<SUN_INIT_Z
+        sta sun_z_lo
+        lda #>SUN_INIT_Z
+        sta sun_z_hi
+        lda #0
+        sta sun_z_sgn
         rts
 
 
@@ -190,6 +231,7 @@ planet_seed_units_to_hi:
 planet_update:
         lda planet_active
         bne _pu_active
+        jsr sun_update
         jmp station_update
 _pu_active:
         ; Keep the planet as an INWK-shaped body, like upstream SOS1/NWSHP:
@@ -276,8 +318,43 @@ _pu_skip_tidy:
         sta mveit_beta_sgn
 
         jsr planet_update_instruments
+        jsr sun_update
         jsr station_maybe_spawn
         jmp station_update
+
+
+;---------------------------------------------------------------------------------------
+; sun_update - move the sun through the same front-frame MVEIT path as planets.
+;---------------------------------------------------------------------------------------
+sun_update:
+        lda sun_active
+        bne _sunu_active
+        rts
+_sunu_active:
+        lda #<sun_x_lo
+        sta cur_pos_ptr
+        lda #>sun_x_lo
+        sta cur_pos_ptr+1
+        jsr mveit_rotate_position_block
+
+        lda sun_z_lo
+        sta ca_base_lo
+        lda sun_z_hi
+        sta ca_base_hi
+        lda sun_z_sgn
+        sta ca_base_sgn
+        lda player_speed
+        sta ca_delta_mag
+        lda #$80
+        sta ca_delta_sgn
+        jsr camera_axis_add
+        lda ca_out_lo
+        sta sun_z_lo
+        lda ca_out_hi
+        sta sun_z_hi
+        lda ca_out_sgn
+        sta sun_z_sgn
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -1359,6 +1436,8 @@ _rpl_visible:
         lda #COBRA_VP_RIGHT_LO
         sta plot_clip_right_lo
 
+        lda #PLANET_COLOR
+        sta planet_circle_col
         jsr planet_draw_circle_outline
 
 .if PLANET_DETAILS_ENABLED != 0
@@ -1370,14 +1449,102 @@ _rpl_visible:
         rts
 
 
+;---------------------------------------------------------------------------------------
+; render_sun - project and draw the local star as a yellow circle.
+;---------------------------------------------------------------------------------------
+render_sun:
+        lda sun_active
+        bne _rsun_active
+        rts
+_rsun_active:
+        lda sun_x_lo
+        sta tgt_wx_lo
+        lda sun_x_hi
+        sta tgt_wx_hi
+        lda sun_x_sgn
+        sta tgt_wx_sgn
+        lda sun_y_lo
+        sta tgt_wy_lo
+        lda sun_y_hi
+        sta tgt_wy_hi
+        lda sun_y_sgn
+        sta tgt_wy_sgn
+        lda sun_z_lo
+        sta tgt_wz_lo
+        lda sun_z_hi
+        sta tgt_wz_hi
+        lda sun_z_sgn
+        sta tgt_wz_sgn
+
+        jsr apply_view_to_tgt_position
+        jsr compute_target_camera_position
+        lda cobra_off_screen
+        beq _rsun_project
+        rts
+
+_rsun_project:
+        jsr planet_project_center
+        bcs _rsun_radius
+        rts
+
+_rsun_radius:
+        jsr sun_compute_screen_radius
+        jsr planet_circle_visible_in_viewport
+        bcs _rsun_visible
+        rts
+
+_rsun_visible:
+        lda #1
+        sta plot_clip_enabled
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        lda #SUN_COLOR
+        sta planet_circle_col
+        jsr planet_draw_circle_outline
+
+        lda #0
+        sta plot_clip_enabled
+        rts
+
+
 planet_compute_screen_radius:
-        ; radius = PLANET_WORLD_RADIUS * 256 / z
+        lda #<PLANET_WORLD_RADIUS
+        sta planet_radius_lo
+        lda #>PLANET_WORLD_RADIUS
+        sta planet_radius_hi
+        lda #PLANET_MIN_RADIUS
+        sta planet_radius_min
+        lda #PLANET_MAX_RADIUS
+        sta planet_radius_max
+        bra celestial_compute_screen_radius
+
+
+sun_compute_screen_radius:
+        lda #<SUN_WORLD_RADIUS
+        sta planet_radius_lo
+        lda #>SUN_WORLD_RADIUS
+        sta planet_radius_hi
+        lda #SUN_MIN_RADIUS
+        sta planet_radius_min
+        lda #SUN_MAX_RADIUS
+        sta planet_radius_max
+
+
+celestial_compute_screen_radius:
+        ; radius = body_world_radius * 256 / z
         lda #0
         sta MULTINA
         sta MULTINA+3
-        lda #<PLANET_WORLD_RADIUS
+        lda planet_radius_lo
         sta MULTINA+1
-        lda #>PLANET_WORLD_RADIUS
+        lda planet_radius_hi
         sta MULTINA+2
         lda target_cz_world_lo
         sta MULTINB
@@ -1395,14 +1562,14 @@ _rpl_div_wait:
         lda DIVOUT+5
         bne _rpl_radius_max
         lda DIVOUT+4
-        cmp #PLANET_MIN_RADIUS
+        cmp planet_radius_min
         bcs _rpl_radius_min_ok
-        lda #PLANET_MIN_RADIUS
+        lda planet_radius_min
 _rpl_radius_min_ok:
-        cmp #PLANET_MAX_RADIUS
+        cmp planet_radius_max
         bcc _rpl_radius_store
 _rpl_radius_max:
-        lda #PLANET_MAX_RADIUS
+        lda planet_radius_max
 _rpl_radius_store:
         sta planet_screen_r
         rts
@@ -1699,7 +1866,7 @@ _pco_done:
 
 
 _pco_plot_8:
-        lda #PLANET_COLOR
+        lda planet_circle_col
         sta plot_col
 
         ; (cx+xh, cy+y)
@@ -2408,6 +2575,11 @@ planet_screen_x_hi:  .byte 0
 planet_screen_y:     .byte 0
 planet_screen_y_hi:  .byte 0
 planet_screen_r:     .byte 0
+planet_circle_col:   .byte PLANET_COLOR
+planet_radius_lo:    .byte <PLANET_WORLD_RADIUS
+planet_radius_hi:    .byte >PLANET_WORLD_RADIUS
+planet_radius_min:   .byte PLANET_MIN_RADIUS
+planet_radius_max:   .byte PLANET_MAX_RADIUS
 planet_altitude_width: .byte PLANET_ALT_GAUGE_W
 planet_occludes_stars: .byte 0
 planet_occ_cx_lo:    .byte 0
@@ -2481,6 +2653,17 @@ planet_saved_alpha_mag: .byte 0
 planet_saved_alpha_sgn: .byte 0
 planet_saved_beta_mag:  .byte 0
 planet_saved_beta_sgn:  .byte 0
+
+sun_active:         .byte 0
+sun_x_lo:           .byte 0
+sun_x_hi:           .byte 0
+sun_x_sgn:          .byte 0
+sun_y_lo:           .byte 0
+sun_y_hi:           .byte 0
+sun_y_sgn:          .byte 0
+sun_z_lo:           .byte 0
+sun_z_hi:           .byte 0
+sun_z_sgn:          .byte 0
 
 station_active:      .byte 0
 station_safe_zone:   .byte 0

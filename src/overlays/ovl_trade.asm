@@ -1,8 +1,8 @@
 ;=======================================================================================
-; OVLTRADE - trade overlay (market + inventory + buy + sell + equip).
+; OVLTRADE - trade overlay (market + inventory + buy + sell).
 ;
 ; Shares the overlay window at OVL_WINDOW_BASE. ensure_ovltrade_loaded DMAs this
-; overlay's Attic slot into the window before the show_* tail-calls. The 5-entry
+; overlay's Attic slot into the window before the show_* tail-calls. The 4-entry
 ; JMP table at the top of the overlay is the only address resident dispatch
 ; code knows; entry offsets are defined in screen_routes.asm as OVLTRADE_EP_*.
 ;=======================================================================================
@@ -17,10 +17,12 @@ ovl_trade_entry:
         jmp draw_inventory_screen       ; OVLTRADE_EP_INVENTORY = 3
         jmp draw_buy_screen             ; OVLTRADE_EP_BUY       = 6
         jmp draw_sell_screen            ; OVLTRADE_EP_SELL      = 9
-        jmp draw_equip_screen           ; OVLTRADE_EP_EQUIP     = 12
 
         .include "trade_screens.asm"
         .include "dock_helpers.asm"
+TRADE_STRINGS_COMMON = 1
+TRADE_STRINGS_TRADE  = 1
+TRADE_STRINGS_EQUIP  = 0
         .include "trade_strings.asm"
 
         .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLTRADE overflows OVL_WINDOW. Move code or split further."
