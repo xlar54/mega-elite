@@ -231,18 +231,19 @@ Suggested order:
    FRIN dispatcher still skips negative type IDs; full mixed-object dispatch
    remains pending.
 
-9. [~] **Docking** -- first pass wired. `station_check_dock` now follows the
-   upstream ISDK shape more closely: original close cube (all high bytes clear,
-   all low bytes < 128), station nose alignment, an SPS1/TAS2/NORM-shaped
-   planet safe-cone check (`normalised planet z >= 89`, with the C64's omitted
-   z-sign rejection preserved), and `|roofv_x_hi| >= 80` so the slot is roughly
-   horizontal.
+9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
+   upstream ISDK shape but now uses a wider manual-docking gate for playability:
+   original close cube (all high bytes clear, all low bytes < 128), station nose
+   alignment relaxed from `nosev_z_hi >= 214` to `>= 192`, an
+   SPS1/TAS2/NORM-shaped planet safe-cone check relaxed from `normalised planet
+   z >= 89` to `>= 64` (with the C64's omitted z-sign rejection preserved), and
+   `|roofv_x_hi| >= 48` instead of 80 so the slot can be a little less level.
    Successful docking stops the engine, clears flight state, empties FRIN, and
    routes through `bay_init` to the full-screen Status page after replaying the
    same LAUN-style tunnel geometry used on launch, but with stars hidden while
    entering the station; docking now plays the full tunnel sequence after the
-   original docking gate succeeds. Failed close approaches at speed >= 5
-   route through the player death sequence, while slow failures match the
+   manual docking gate succeeds. Failed close approaches at speed >= 8 route
+   through the player death sequence, while slower failures match the
    original MA67/OOPS shape: knock speed down to 1, play a
    collision/shield screech, apply 5 damage to the forward shield, spill any
    leftover into the visible energy banks, and route to the death sequence if
@@ -363,7 +364,7 @@ changes. Manual references in parentheses.
       current-system economy using a cached station-visit random byte.
 - [x] Prices and quantities are cached per current system, so redraws of key
       `7` do not reshuffle the station market.
-- [ ] Highlight illegal items (Slaves, Narcotics, Firearms).
+- [x] Highlight illegal items (Slaves, Narcotics, Firearms).
 
 ### Inventory (key 9) -- p.40
 
@@ -400,8 +401,10 @@ changes. Manual references in parentheses.
 - [~] Multi-digit quantity entry is live for 0..99. Still TODO: user feedback
       when a requested purchase is partially filled due to cash / hold /
       availability.
-- [ ] Selling illegal goods at most stations triggers OFFENDER status (port
-      `MJ` from upstream when implementing).
+- [x] Selling illegal goods marks the commander at least OFFENDER. Launching
+      with contraband now applies upstream BAD weighting
+      `(Slaves + Narcotics) * 2 + Firearms`, and hyperspace arrival halves the
+      hidden FIST-style legal byte.
 
 ### Sell Mode (key 2) -- p.40
 
@@ -481,8 +484,10 @@ changes. Manual references in parentheses.
       flight, ECM-destroy, hit / miss outcomes. Manual p.32.
 - [x] Bounty payment on confirmed bounty-bearing ship kills reads the original
       blueprint bounty bytes and adds them to commander cash.
-- [ ] Full original legal status byte: replace the coarse CLEAN → OFFENDER
-      → FUGITIVE escalation with FIST/BAD-style weighting.
+- [~] Full original legal status byte: contraband now uses a hidden FIST-style
+      byte, BAD cargo weighting, and SOLAR-style hyperspace decay. Still TODO:
+      replace combat's coarse CLEAN → OFFENDER → FUGITIVE escalation with full
+      original FIST/BAD cop weighting.
 - [x] First-pass legal/rating consequences: station hits, innocent traffic,
       and police hits now escalate visible legal status; confirmed ship kills
       update the commander kill counter and visible combat rating thresholds.

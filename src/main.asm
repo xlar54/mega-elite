@@ -318,6 +318,10 @@ act_table:
 ; not in the resident image. screen_routes.asm provides resident draw_*_screen
 ; aliases pointing at the overlay window so the dispatch code stays the same.
 
+; Low-level graphics helpers live in a boot-loaded bank-0 PRG at $1400.
+; Import their fixed labels so resident and overlays can call them directly.
+        .include "../target/lowgfx_imports.lbl"
+
         .include "screen_routes.asm"
         .include "elite_math.asm"
         .include "inwk.asm"
@@ -333,16 +337,5 @@ act_table:
         .include "stars.asm"
         .include "audio.asm"
         .include "static_text.asm"
-
-;=======================================================================================
-; Graphics library (copied from m65-fcm; do not edit in place - re-sync from upstream).
-;=======================================================================================
-        .include "graphics/fcm.asm"
-        .include "graphics/text.asm"
-        .include "graphics/bitmap.asm"
-fill_hline = draw_line
-        .include "graphics/rectangle.asm"
-        .include "graphics/circle.asm"
-        .include "graphics/ellipse.asm"
 
         .cerror * > OVL_WINDOW_BASE, "resident image overlaps OVL_WINDOW_BASE"

@@ -15,6 +15,8 @@
 ; Bank-1 data PRGs loaded by boot_load_overlays:
 ;   THEME.BIN  title music (read by 32-bit indirect from $15000)
 ;   BLUEPRNT   ship blueprint table (staged high in bank 1, then DMAed to $12000)
+; Bank-0 low-memory PRGs loaded by boot_load_overlays:
+;   LOWGFX     graphics helpers linked at $1400 and called via normal JSRs
 ;=======================================================================================
 
 KERNAL_SETBNK      = $FF6B
@@ -253,6 +255,8 @@ ensure_ovltitle_loaded:
 ; THEME.BIN is small enough to stage at $0800 and DMA into bank 1. BLUEPRNT is
 ; staged high in bank 1, then its body is DMA-copied to $2000 so the PRG header
 ; never lands in the MEGA65/C65 reserved $10000-$11FFF physical range.
+; LOWGFX is loaded last through the $0800 staging buffer and DMA-copied to
+; $1400, after all KERNAL/HYPPO LOAD calls that might use low RAM as scratch.
 ;---------------------------------------------------------------------------------------
 boot_load_overlays:
         ; --- OVLNAV ---
@@ -463,7 +467,7 @@ _blo_skip_blueprnt:
         ldx #<OVERLAY_STAGE_ADDR
         ldy #>OVERLAY_STAGE_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_done
+        bcs _blo_skip_theme
         lda #$00
         sta $D707
         .byte $80, $00
@@ -475,6 +479,38 @@ _blo_skip_blueprnt:
         .byte $00
         .word TITLE_MUSIC_ADDR
         .byte TITLE_MUSIC_BANK
+        .byte $00
+        .word $0000
+_blo_skip_theme:
+
+        ; --- LOWGFX (bank-0 low-memory graphics helpers) -> $1400 ---
+        lda #$00
+        ldx #$00
+        jsr KERNAL_SETBNK
+        lda #0
+        ldx #$08
+        ldy #0
+        jsr KERNAL_SETLFS
+        lda #lowgfx_name_end - lowgfx_name
+        ldx #<lowgfx_name
+        ldy #>lowgfx_name
+        jsr KERNAL_SETNAM
+        lda #$40
+        ldx #<OVERLAY_STAGE_ADDR
+        ldy #>OVERLAY_STAGE_ADDR
+        jsr KERNAL_LOAD
+        bcs _blo_done
+        lda #$00
+        sta $D707
+        .byte $80, $00
+        .byte $81, $00
+        .byte $00
+        .byte $00
+        .word LOWGFX_BODY_SIZE
+        .word OVERLAY_STAGE_ADDR + 2
+        .byte $00
+        .word LOWGFX_BASE
+        .byte $00
         .byte $00
         .word $0000
 
@@ -492,6 +528,8 @@ ovlstat_name:   .text "ovlstat"
 ovlstat_name_end:
 ovltitle_name:  .text "ovltitle"
 ovltitle_name_end:
+lowgfx_name:    .text "lowgfx"
+lowgfx_name_end:
 blueprnt_name:  .text "blueprnt"
 blueprnt_name_end:
 theme_name:     .text "theme.bin"

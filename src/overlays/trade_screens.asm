@@ -10,6 +10,11 @@
 
 MARKET_ITEM_COUNT = 17
 MARKET_TONNE_ITEM_COUNT = 13
+MARKET_ITEM_SLAVES = 3
+MARKET_ITEM_NARCOTICS = 6
+MARKET_ITEM_FIREARMS = 10
+TRADE_TEXT_COLOR = $01
+TRADE_ILLEGAL_COLOR = $02
 
 ;---------------------------------------------------------------------------------------
 ; Key 7: Market Prices
@@ -151,7 +156,14 @@ market_draw_one_row:
         sta str_row
         lda #3
         sta str_col
-        lda #$01
+        ldx market_draw_index
+        jsr trade_x_is_illegal
+        bcc _mdor_normal_color
+        lda #TRADE_ILLEGAL_COLOR
+        bra _mdor_color_ready
+_mdor_normal_color:
+        lda #TRADE_TEXT_COLOR
+_mdor_color_ready:
         sta str_color
         jsr draw_petscii_string
 
@@ -522,6 +534,7 @@ _dss_loop:
         bcc _dss_next
         lda trade_quantity
         beq _dss_show_cash
+        jsr trade_register_illegal_sale
         jsr trade_sell_quantity
 _dss_show_cash:
         jsr trade_show_buy_cash
@@ -668,6 +681,27 @@ trade_load_item_unit:
         tax
         lda market_table+1,x
         sta market_factor_unit
+        rts
+
+trade_x_is_illegal:
+        cpx #MARKET_ITEM_SLAVES
+        beq _txii_yes
+        cpx #MARKET_ITEM_NARCOTICS
+        beq _txii_yes
+        cpx #MARKET_ITEM_FIREARMS
+        beq _txii_yes
+        clc
+        rts
+_txii_yes:
+        sec
+        rts
+
+trade_register_illegal_sale:
+        ldx trade_item_index
+        jsr trade_x_is_illegal
+        bcc _tris_done
+        jmp legal_register_trade_illegal
+_tris_done:
         rts
 
 trade_flush_key:

@@ -212,6 +212,8 @@ ENCOUNTER_HOSTILE_NEWB = %00000100      ; NEWB bit 2 = hostile
 ENCOUNTER_PIRATE_NEWB = %00001000       ; NEWB bit 3 = pirate
 ENCOUNTER_HOSTILE_PIRATE_NEWB = %00001100
 ENCOUNTER_FRIENDLY_NEWB = %00100000     ; innocent bystander/trader-style traffic
+LEGAL_RECORD_FUGITIVE = 50              ; upstream FIST >= 50 displays Fugitive
+LEGAL_TRADE_OFFENCE = 1                 ; minimum FIST value for contraband trade
 
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
@@ -1558,12 +1560,12 @@ _sapf_done:
 
 
 ;---------------------------------------------------------------------------------------
-; legal_register_offence - coarse legal-status escalation.
+; legal_register_offence - coarse visible escalation for combat/station crime.
 ;
-; Upstream Elite tracks a finer-grained FIST/BAD value and derives the visible
-; Clean / Offender / Fugitive text from it. Until that full byte lands, keep the
-; same visible direction: each serious offence moves CLEAN -> OFFENDER ->
-; FUGITIVE, and the in-flight condition turns red.
+; Upstream Elite tracks a finer-grained FIST byte and derives the visible
+; Clean / Offender / Fugitive text from it. Keep the existing "serious offences
+; step the visible status" behaviour, but mirror it into a FIST-shaped byte so
+; contraband and hyperspace decay can use the original thresholds.
 ;---------------------------------------------------------------------------------------
 legal_register_offence:
         lda commander_legal_status
@@ -1572,9 +1574,92 @@ legal_register_offence:
         clc
         adc #1
         sta commander_legal_status
+        cmp #LEGAL_FUGITIVE
+        beq _lro_raise_fugitive
+        lda #LEGAL_TRADE_OFFENCE
+        bra _lro_raise_record
+_lro_raise_fugitive:
+        lda #LEGAL_RECORD_FUGITIVE
+_lro_raise_record:
+        jsr legal_raise_record_to_a
 _lro_condition:
         lda #COND_RED
         sta commander_condition
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; legal_register_trade_illegal - mark the commander as at least Offender.
+;
+; Called by the trade overlay when the player sells contraband. This deliberately
+; avoids changing the condition light while docked; the Status page legal line
+; and later police spawning are the visible consequences.
+;---------------------------------------------------------------------------------------
+legal_register_trade_illegal:
+        lda #LEGAL_TRADE_OFFENCE
+        jmp legal_raise_record_to_a
+
+
+;---------------------------------------------------------------------------------------
+; legal_apply_contraband_cargo - upstream BAD/FIST launch consequence.
+;
+; BAD = (slaves + narcotics) * 2 + firearms. Original launch ORs this into FIST,
+; so we do the same, then derive the visible Clean/Offender/Fugitive state.
+;---------------------------------------------------------------------------------------
+legal_apply_contraband_cargo:
+        jsr legal_compute_contraband_badness
+        beq _lacc_done
+        ora commander_legal_record
+        sta commander_legal_record
+        jsr legal_sync_visible_status
+_lacc_done:
+        rts
+
+
+legal_compute_contraband_badness:
+        lda commander_cargo+3           ; Slaves
+        clc
+        adc commander_cargo+6           ; Narcotics
+        asl a
+        adc commander_cargo+10          ; Firearms
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; legal_decay_on_arrival - SOLAR-style legal forgiveness.
+;
+; The original halves FIST on arrival in a new system. This lets an Offender
+; become Clean again after travelling, and lets Fugitive fall back toward
+; Offender over time.
+;---------------------------------------------------------------------------------------
+legal_decay_on_arrival:
+        lsr commander_legal_record
+        jmp legal_sync_visible_status
+
+
+legal_raise_record_to_a:
+        cmp commander_legal_record
+        bcc _lrr_sync
+        beq _lrr_sync
+        sta commander_legal_record
+_lrr_sync:
+        jmp legal_sync_visible_status
+
+
+legal_sync_visible_status:
+        lda commander_legal_record
+        beq _lsvs_clean
+        cmp #LEGAL_RECORD_FUGITIVE
+        bcs _lsvs_fugitive
+        lda #LEGAL_OFFENDER
+        bra _lsvs_store
+_lsvs_clean:
+        lda #LEGAL_CLEAN
+        bra _lsvs_store
+_lsvs_fugitive:
+        lda #LEGAL_FUGITIVE
+_lsvs_store:
+        sta commander_legal_status
         rts
 
 
@@ -2504,6 +2589,10 @@ launch:
         lda #12
         sta player_speed
 
+        ; Launching with contraband applies upstream BAD/FIST weighting:
+        ; (Slaves + Narcotics) * 2 + Firearms.
+        jsr legal_apply_contraband_cargo
+
         ; The launch tunnel is a front-view cockpit transition.
         lda #0
         sta cb_current_view
@@ -2839,6 +2928,7 @@ hyperspace_arrive:
         sta qq11
         lda #COND_GREEN
         sta commander_condition
+        jsr legal_decay_on_arrival
 
         jsr setup_cockpit_chrome
 
@@ -4197,6 +4287,7 @@ reset_new_commander_state:
         sta commander_cargo_capacity
         lda #0
         sta commander_missiles
+        sta commander_legal_record
         lda #LEGAL_CLEAN
         sta commander_legal_status
         lda #RATING_HARMLESS

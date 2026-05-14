@@ -61,9 +61,13 @@ STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll 
 STATION_DOCK_X_MAX  = 127              ; original close cube: all lo bytes < 128
 STATION_DOCK_Y_MAX  = 127
 STATION_DOCK_Z_MAX  = 127
-STATION_DOCK_NOSE_MIN = 214            ; original ISDK: nosev_z_hi >= 214
-STATION_DOCK_ROOF_MIN = 80             ; original uses |roofv_x_hi| >= 80
-STATION_DOCK_CRASH_SPEED = 5           ; original MA62: DELTA >= 5 -> DEATH
+; Manual docking on this port needs a slightly wider gate than original C64
+; ISDK: 24-bit coordinate precision and frame pacing differ enough that the
+; exact original thresholds feel harsher than intended on approach.
+STATION_DOCK_NOSE_MIN = 192            ; original ISDK used 214
+STATION_DOCK_PLANET_MIN = 64           ; original SPS1 z_norm gate used 89
+STATION_DOCK_ROOF_MIN = 48             ; original uses |roofv_x_hi| >= 80
+STATION_DOCK_CRASH_SPEED = 8           ; original MA62 used DELTA >= 5
 STATION_DOCK_RESULT_DOCK  = 1
 STATION_DOCK_RESULT_CRASH = 2
 STATION_DOCK_RESULT_BUMP  = 3
@@ -1047,9 +1051,10 @@ planet_square_unsigned_hi:
 ;
 ; Upstream ISDK only runs once the station is close (all high bytes clear and
 ; low bytes under 128), then checks station hostility, the station nose vector,
-; the SPS1 planet-vector approach cone, and |roofv_x_hi| >= 80 so the entrance
-; is nearly horizontal. We still do not have hostile station state or shield
-; damage, but this keeps the original decision shape:
+; the SPS1 planet-vector approach cone, and |roofv_x_hi| so the entrance is
+; nearly horizontal. The port keeps that decision shape, but uses a wider
+; manual-docking gate so controller granularity and the simplified 16-bit
+; local-space model do not make docking feel unfairly sharp:
 ;
 ;   * not close enough                    -> C=0, A=0
 ;   * close, aligned, safe cone, level slot -> C=1, A=STATION_DOCK_RESULT_DOCK
@@ -1059,8 +1064,9 @@ planet_square_unsigned_hi:
 ;
 ; The planet cone follows the original SPS1/TAS2/NORM shape: scale the current
 ; planet vector into an 8-bit signed vector, normalise it on the $60 = 1.0
-; scale, then accept if z >= 89. The C64 build deliberately omits the sign
-; check, so a negative z byte also passes because bit 7 makes it >= 89.
+; scale, then accept if z >= STATION_DOCK_PLANET_MIN. The C64 build
+; deliberately omits the sign check, so a negative z byte also passes because
+; bit 7 makes it >= the threshold.
 ;---------------------------------------------------------------------------------------
 station_check_dock:
         lda station_active
@@ -1243,7 +1249,7 @@ _scpc_scaled:
 
         ; TIS2 for the z component: z_norm = z * 96 / |v|. If the original
         ; z sign is negative, the C64's omitted sign check makes the later
-        ; CMP #89 pass automatically, so mirror that behaviour directly.
+        ; threshold compare pass automatically, so mirror that behaviour.
         lda scd_z_sgn
         bmi _scpc_yes
 
@@ -1287,7 +1293,7 @@ _scpc_div_wait:
         ora DIVOUT+7
         bne _scpc_yes
         lda DIVOUT+4
-        cmp #89
+        cmp #STATION_DOCK_PLANET_MIN
         bcc _scpc_no
 _scpc_yes:
         sec
