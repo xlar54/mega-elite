@@ -14,11 +14,12 @@
 ; centres a tumbling Cobra in the viewport and waits for Y. Returns when Y
 ; is pressed; STOP also exits.
 ;---------------------------------------------------------------------------------------
-; Attract-screen distance, matching Elite TITLE's ldy #210 + final z_hi=1:
-;   z = 1 * 256 + 210 = 466. Closer than COBRA_Z_MID so the cobra fills
-;   more of the viewport and the natural ~2x silhouette-width variation
-;   between head-on and edge-on poses doesn't read as the ship "jumping".
-LCS_Z_DIST = 466
+; Attract-screen final distance, matching Elite TITLE's ldy #210 + final z_hi=1:
+;   z = 1 * 256 + 210 = 466. The title overlay starts much farther out,
+;   zooms quickly to this distance, then begins the tumble.
+LCS_Z_DIST       = 466
+LCS_Z_START_DIST = 4096
+LCS_ZOOM_STEP    = 96
 
 ; Title-screen tumble fractions added to two absolute angle counters every
 ; frame. Keeping the angles absolute (instead of accumulating MVS4 deltas)
@@ -35,7 +36,14 @@ load_commander_screen:
         sta lcs_pitch_angle
         sta lcs_pitch_frac
 
-        ; --- Cobra A: centred at LCS_Z_DIST, identity orientation, fast tumble ---
+        lda #1
+        sta lcs_zoom_active
+        lda #<LCS_Z_START_DIST
+        sta lcs_zoom_lo
+        lda #>LCS_Z_START_DIST
+        sta lcs_zoom_hi
+
+        ; --- Cobra A: centred, identity orientation; zoom first, then tumble ---
         lda #0
         sta cb_a_wx_lo
         sta cb_a_wx_hi
@@ -44,9 +52,9 @@ load_commander_screen:
         sta cb_a_wy_hi
         sta cb_a_wy_sgn
         sta cb_a_z_sgn
-        lda #<LCS_Z_DIST
+        lda #<LCS_Z_START_DIST
         sta cb_a_zdist
-        lda #>LCS_Z_DIST
+        lda #>LCS_Z_START_DIST
         sta cb_a_zdist+1
 
         lda #<cb_a_nosev
@@ -175,21 +183,20 @@ _lcs_render:
         sta cb_a_wy_hi
         sta cb_a_wy_sgn
         sta cb_a_z_sgn
-        lda #<LCS_Z_DIST
-        sta cb_a_zdist
-        lda #>LCS_Z_DIST
-        sta cb_a_zdist+1
+        jsr lcs_update_zoom_distance
 
-        ; The title Cobra is not a live MVEIT object. Rebuild its orientation
-        ; from absolute angles every frame so the attract loop can run forever
-        ; without the matrix drift that accumulates when TIDY is deliberately
-        ; kept out of this path.
+        ; The title Cobra is not a live MVEIT object. Keep it head-on during
+        ; the incoming zoom, then rebuild its orientation from absolute angles
+        ; every frame so the attract loop can run forever without matrix drift.
+        lda lcs_zoom_active
+        bne _lcs_orientation_ready
         jsr lcs_advance_title_angles
         lda #<cb_a_nosev
         sta cur_orient_ptr
         lda #>cb_a_nosev
         sta cur_orient_ptr+1
         jsr lcs_set_orientation_from_angles
+_lcs_orientation_ready:
 
         jsr cockpit_select_back_buffer
         lda #$00
@@ -237,6 +244,59 @@ _lcs_render:
 
 lcs_done:
         jsr title_music_stop
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; lcs_update_zoom_distance
+;
+; Pull the title Cobra in from the distance, then pin it at the original
+; final title distance for the regular tumble.
+;---------------------------------------------------------------------------------------
+lcs_update_zoom_distance:
+        lda lcs_zoom_active
+        bne lcs_uz_zooming
+
+        lda #<LCS_Z_DIST
+        sta cb_a_zdist
+        lda #>LCS_Z_DIST
+        sta cb_a_zdist+1
+        rts
+
+lcs_uz_zooming:
+        sec
+        lda lcs_zoom_lo
+        sbc #<LCS_ZOOM_STEP
+        sta lcs_zoom_lo
+        lda lcs_zoom_hi
+        sbc #>LCS_ZOOM_STEP
+        sta lcs_zoom_hi
+
+        lda lcs_zoom_hi
+        cmp #>LCS_Z_DIST
+        bcc lcs_uz_clamp
+        bne lcs_uz_store
+        lda lcs_zoom_lo
+        cmp #<LCS_Z_DIST
+        bcc lcs_uz_clamp
+        beq lcs_uz_clamp
+
+lcs_uz_store:
+        lda lcs_zoom_lo
+        sta cb_a_zdist
+        lda lcs_zoom_hi
+        sta cb_a_zdist+1
+        rts
+
+lcs_uz_clamp:
+        lda #0
+        sta lcs_zoom_active
+        lda #<LCS_Z_DIST
+        sta lcs_zoom_lo
+        sta cb_a_zdist
+        lda #>LCS_Z_DIST
+        sta lcs_zoom_hi
+        sta cb_a_zdist+1
         rts
 
 
@@ -433,6 +493,9 @@ lcs_yaw_angle:       .byte 0
 lcs_yaw_frac:        .byte 0
 lcs_pitch_angle:     .byte 0
 lcs_pitch_frac:      .byte 0
+lcs_zoom_active:     .byte 0
+lcs_zoom_lo:         .byte 0
+lcs_zoom_hi:         .byte 0
 lcs_sin_y_mag:       .byte 0
 lcs_sin_y_sgn:       .byte 0
 lcs_cos_y_mag:       .byte 0
