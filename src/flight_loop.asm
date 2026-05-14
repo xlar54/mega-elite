@@ -189,6 +189,10 @@ ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
 ENCOUNTER_POLICE_WANTED_CUTOFF = 64     ; wanted commanders attract cops more often
 ENCOUNTER_POLICE_FUGITIVE_CUTOFF = 128  ; fugitives attract cops roughly twice as often
 ENCOUNTER_LONE_HOSTILE_CUTOFF = 100     ; below this: hunter; otherwise: pirate pack
+ENCOUNTER_MAX_DYNAMIC_ACTIVE = 7        ; leave room for churn/debris/missiles later
+ENCOUNTER_MAX_HOSTILES = 4              ; keep expanded slots from becoming a dogpile
+ENCOUNTER_MAX_PIRATES = 4               ; original packs, but one pack's worth locally
+ENCOUNTER_MAX_POLICE = 4                ; original station cop cap shape
 ENCOUNTER_HOSTILE_SPEED = 8             ; pirates close faster than traders
 ENCOUNTER_HOSTILE_AI    = %11000001     ; AI on, hostile/aggressive enough to chase
 ENCOUNTER_AGGRESSIVE_AI = %01000000     ; original byte #32 aggression bit
@@ -664,7 +668,7 @@ _ac_tick_death:
         ldx #0
 _ac_death_loop:
         lda FRIN,x
-        beq _ac_check_fire
+        beq _ac_death_skip_celestial
         bmi _ac_death_skip_celestial
         stx ac_xsav
         lda ship_expl_lo,x
@@ -684,7 +688,8 @@ _ac_death_next:
         ldx ac_xsav
 _ac_death_skip_celestial:
         inx
-        bra _ac_death_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _ac_death_loop
 
 _ac_check_fire:
         ; Skip the fire path entirely when docked or while viewing a full-screen
@@ -823,14 +828,15 @@ _ac_pitch_dz_done:
         ldx #0
 _ac_tac_loop:
         lda FRIN,x
-        beq _ac_tac_done
+        beq _ac_tac_skip_celestial
         bmi _ac_tac_skip_celestial
         stx ac_xsav
         jsr tactics_update
         ldx ac_xsav
 _ac_tac_skip_celestial:
         inx
-        bra _ac_tac_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _ac_tac_loop
 _ac_tac_done:
 
         ; Hostile laser hits during the tactics loop only set a pending
@@ -899,7 +905,7 @@ _ac_after_speed:
         ldx #0
 _ac_render_ship_loop:
         lda FRIN,x
-        beq _ac_render_ship_done
+        beq _ac_render_ship_skip_celestial
         bmi _ac_render_ship_skip_celestial
         stx ac_xsav
         lda #COBRA_COLOR
@@ -910,7 +916,8 @@ _ac_render_ship_loop:
         ldx ac_xsav
 _ac_render_ship_skip_celestial:
         inx
-        bra _ac_render_ship_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _ac_render_ship_loop
 _ac_render_ship_done:
 
         lda cb_current_view             ; crosshair only in front view; the
@@ -1685,6 +1692,10 @@ station_update_security:
         bcc station_security_done
 
 station_spawn_security_now:
+        jsr encounter_count_slots
+        lda encounter_police_count
+        cmp #ENCOUNTER_MAX_POLICE
+        bcs station_security_done
         jsr find_free_ship_slot
         bcc station_security_done
         stx ac_xsav
@@ -1837,6 +1848,11 @@ encounter_try_benign:
         cmp #ENCOUNTER_BENIGN_CUTOFF
         bcs _etb_no_spawn
 
+        jsr encounter_count_slots
+        lda encounter_active_count
+        cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        bcs _etb_no_spawn
+
         jsr encounter_choose_trader_type
         jsr encounter_spawn_friendly_type
         bcc _etb_no_spawn
@@ -1861,6 +1877,18 @@ _etb_no_spawn:
 encounter_try_police:
         lda commander_legal_status
         beq _etp_no_spawn
+        jsr encounter_count_slots
+        lda encounter_active_count
+        cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        bcs _etp_no_spawn
+        lda encounter_hostile_count
+        cmp #ENCOUNTER_MAX_HOSTILES
+        bcs _etp_no_spawn
+        lda encounter_police_count
+        cmp #ENCOUNTER_MAX_POLICE
+        bcs _etp_no_spawn
+
+        lda commander_legal_status
         cmp #LEGAL_FUGITIVE
         beq _etp_fugitive
 
@@ -1915,6 +1943,14 @@ encounter_try_extra_vessels:
         bcc _ete_no_spawn
 
 _ete_allowed:
+        jsr encounter_count_slots
+        lda encounter_active_count
+        cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        bcs _ete_no_spawn
+        lda encounter_hostile_count
+        cmp #ENCOUNTER_MAX_HOSTILES
+        bcs _ete_no_spawn
+
         jsr encounter_random
         cmp #ENCOUNTER_LONE_HOSTILE_CUTOFF
         bcs _ete_pirate_pack
@@ -1934,6 +1970,42 @@ _ete_pirate_pack:
         clc
         adc #1
         sta encounter_pack_count
+
+        sec
+        lda #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        sbc encounter_active_count
+        sta encounter_headroom
+        lda encounter_pack_count
+        cmp encounter_headroom
+        bcc _ete_cap_hostiles
+        lda encounter_headroom
+        sta encounter_pack_count
+
+_ete_cap_hostiles:
+        sec
+        lda #ENCOUNTER_MAX_HOSTILES
+        sbc encounter_hostile_count
+        sta encounter_headroom
+        lda encounter_pack_count
+        cmp encounter_headroom
+        bcc _ete_cap_pirates
+        lda encounter_headroom
+        sta encounter_pack_count
+
+_ete_cap_pirates:
+        sec
+        lda #ENCOUNTER_MAX_PIRATES
+        sbc encounter_pirate_count
+        sta encounter_headroom
+        lda encounter_pack_count
+        cmp encounter_headroom
+        bcc _ete_pack_count_ready
+        lda encounter_headroom
+        sta encounter_pack_count
+
+_ete_pack_count_ready:
+        lda encounter_pack_count
+        beq _ete_no_spawn
         lda #0
         sta encounter_spawn_count
 
@@ -2120,6 +2192,55 @@ orient_ship_toward_player:
 
 
 ;---------------------------------------------------------------------------------------
+; encounter_count_slots - count current dynamic traffic by coarse role.
+;
+; The expanded slot table gives the spawner enough room to create real packs,
+; so spawning decisions need active-density caps. Count only the dynamic range;
+; planet/station reserve the high slots and are handled elsewhere.
+;---------------------------------------------------------------------------------------
+encounter_count_slots:
+        lda #0
+        sta encounter_active_count
+        sta encounter_hostile_count
+        sta encounter_pirate_count
+        sta encounter_police_count
+
+        ldx #0
+_ecs_loop:
+        lda FRIN,x
+        beq _ecs_next
+
+        inc encounter_active_count
+        cmp #SHIP_TYPE_VIPER
+        bne _ecs_check_newb
+        inc encounter_police_count
+
+_ecs_check_newb:
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        pha
+        and #ENCOUNTER_HOSTILE_NEWB
+        beq _ecs_check_pirate
+        inc encounter_hostile_count
+
+_ecs_check_pirate:
+        pla
+        and #ENCOUNTER_PIRATE_NEWB
+        beq _ecs_next
+        inc encounter_pirate_count
+
+_ecs_next:
+        inx
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcc _ecs_loop
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; encounter_random - small private 8-bit LFSR for encounter scheduling.
 ;---------------------------------------------------------------------------------------
 encounter_random:
@@ -2139,6 +2260,11 @@ encounter_roll:  .byte 0
 encounter_pack_count:.byte 0
 encounter_spawn_count:.byte 0
 encounter_type:  .byte 0
+encounter_headroom:.byte 0
+encounter_active_count:.byte 0
+encounter_hostile_count:.byte 0
+encounter_pirate_count:.byte 0
+encounter_police_count:.byte 0
 rsl_slot:       .byte 0
 crk_slot:       .byte 0
 mark_ship_slot:  .byte 0
@@ -2251,9 +2377,9 @@ sv_out_sgn:   .byte 0
 ;   cb_visible_page = 0.
 ;
 ; Spawns:
-;   No test combat ships. FRIN+2 = planet marker, FRIN+3 = station marker,
-;   FRIN+4 = terminator. Hostile-station/security logic later fills the first
-;   free ship slots with Vipers when needed.
+;   No test combat ships. The low dynamic slots start empty; the high reserved
+;   FRIN entries hold planet/station markers. Hostile-station/security logic
+;   later fills free dynamic slots with Vipers when needed.
 ;
 ; Drains the MEGA65 ASCII queue at $D610 three times to discard any
 ; stale keys queued by the title or save/load screens.
@@ -2315,25 +2441,17 @@ launch:
         lda #0                          ; front view
         jsr set_view_label
 
-        ; Reset the supported active ship range. Celestial slots are appended
-        ; in their reserved positions so the ship-only walkers skip negative
-        ; type IDs while security Vipers can still occupy the low slots later.
-        ldx #0
-_launch_clear_ship_slots:
-        jsr despawn_ship
-        inx
-        cpx #SHIP_LUT_COUNT
-        bcc _launch_clear_ship_slots
+        ; Reset every slot. Celestial slots are re-added in their reserved
+        ; high positions so ship-only walkers skip their negative type IDs
+        ; while traffic can occupy the low dynamic range.
+        jsr clear_all_ship_slots
 
         jsr planet_init                 ; first-pass system body for flight
         jsr station_init                ; launch station starts directly behind
         lda #SHIP_TYPE_PLANET
-        sta FRIN+2
+        sta FRIN+CELESTIAL_PLANET_SLOT
         lda #SHIP_TYPE_STATION
-        sta FRIN+3
-        lda #0
-        sta FRIN+4                      ; null terminator
-        sta FRIN+5
+        sta FRIN+CELESTIAL_STATION_SLOT
 
         ; Always start in the front view (F1) regardless of where the
         ; previous run left things. cb_current_view is set before the
@@ -2679,12 +2797,7 @@ hyperspace_arrive:
         lda #0
         jsr set_view_label
 
-        ldx #0
-_hsa_clear_ship_slots:
-        jsr despawn_ship
-        inx
-        cpx #SHIP_LUT_COUNT
-        bcc _hsa_clear_ship_slots
+        jsr clear_all_ship_slots
 
         jsr planet_init_hyperspace
         ; Match upstream's SSPR flow after hyperspace: there is no station
@@ -2696,11 +2809,7 @@ _hsa_clear_ship_slots:
         sta station_hostile
         sta station_scan_visible
         lda #SHIP_TYPE_PLANET
-        sta FRIN+2
-        lda #0
-        sta FRIN+3
-        sta FRIN+4
-        sta FRIN+5
+        sta FRIN+CELESTIAL_PLANET_SLOT
 
         lda #0
         sta $D610
@@ -3468,13 +3577,8 @@ player_dock_sequence:
         sta compass_target_is_station
         sta hyp_countdown
 
-        ; Clear the active FRIN list; launch will rebuild the bubble.
-        sta FRIN
-        sta FRIN+1
-        sta FRIN+2
-        sta FRIN+3
-        sta FRIN+4
-        sta FRIN+5
+        ; Clear the active slots; launch will rebuild the bubble.
+        jsr clear_all_ship_slots
 
         jsr dock_tunnel_animation
         jsr engine_stop
@@ -3615,6 +3719,8 @@ death_setup_scene:
         sta compass_target_is_station
         sta planet_occludes_stars
         sta mcnt
+
+        jsr clear_all_ship_slots
 
         ldx #0
 _dss_loop:
@@ -3848,12 +3954,8 @@ _rncs_clear_cargo:
         sta compass_target_is_station
         sta planet_occludes_stars
         sta mcnt
-        sta FRIN
-        sta FRIN+1
-        sta FRIN+2
-        sta FRIN+3
-        sta FRIN+4
-        sta FRIN+5
+
+        jsr clear_all_ship_slots
 
         jsr reset_dashboard_state
         jmp galaxy_init_defaults

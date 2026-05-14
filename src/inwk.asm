@@ -12,7 +12,10 @@
 ; Per-ship persistent state lives in K%, a NOSH-element table of NI-byte
 ; ship slots. The active-slot list is FRIN[0..NOSH] (zero-terminated). A
 ; slot X is "alive" iff FRIN[X] != 0; the byte at FRIN[X] is the ship type
-; (used as an index into the ship blueprint table).
+; (used as an index into the ship blueprint table). Current resident code
+; treats FRIN as a slot-indexed table and scans all NOSH entries, so holes from
+; despawned ships do not hide later ships. FRIN+NOSH remains a zero sentinel
+; for future literal ports of upstream zero-terminated walkers.
 ;
 ; Original per-frame main-loop pattern (MAL1 in upstream elite-source.asm):
 ;

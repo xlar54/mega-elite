@@ -38,9 +38,9 @@ ATTIC_OVLTRADE_ADDR = $6000             ; Attic[$80_00_6000]
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
 ; OVL_WINDOW_SIZE - 1 (= $BFFF). Keep this comfortably above the resident
-; image end; the resident build is currently close to $A700.
-OVL_WINDOW_BASE    = $A800
-OVL_WINDOW_SIZE    = $1800              ; 6144 bytes = OVL_WINDOW_BASE..$BFFF
+; image end; the resident build is currently close to $A900.
+OVL_WINDOW_BASE    = $AB00
+OVL_WINDOW_SIZE    = $1500              ; 5376 bytes = OVL_WINDOW_BASE..$BFFF
 
 ; Entry offsets into each overlay's JMP table. Each entry is 3 bytes.
 OVLNAV_EP_GALACTIC_CHART = 0
@@ -129,7 +129,7 @@ show_equip_screen:
 ; The MEGA65 boot map maps blocks $8000, $A000 and $E000 to ROM at $30000+,
 ; so KERNAL/HYPPO LOAD calls in boot_load_overlays work normally. After the
 ; boot loader runs we want $8000-$BFFF visible as bank 0 RAM (our resident
-; code extends past $8000 and the overlay window lives at $A800) but $E000
+; code extends past $8000 and the overlay window lives at OVL_WINDOW_BASE) but $E000
 ; must still expose KERNAL for the BASIC-restore path on quit.
 ;
 ; MAPH=$83: only bit 7 set, keeps block 7 ($E000-$FFFF) mapped to $3E000;

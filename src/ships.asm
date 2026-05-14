@@ -2,9 +2,9 @@
 ; ships.asm - per-ship persistent state and spawn routines for the cobras.
 ;
 ; A ship's core live state now physically lives in the Elite-shaped K_PCT slot
-; table from inwk.asm. The cb_a_* / cb_b_* names below are aliases into
-; K_PCT[0] / K_PCT[1], so the existing LUT-driven routines keep working while
-; storage matches the original K% slot model:
+; table from inwk.asm. The cb_a_* / cb_b_* names below are legacy aliases into
+; K_PCT[0] / K_PCT[1], while the slot LUTs cover all NOSH entries so encounter
+; traffic can use more of the original local bubble.
 ;
 ;   * world-relative position (lo/hi/sgn per axis)
 ;   * orientation block (nosev/roofv/sidev, 16-bit sign-mag per component)
@@ -27,15 +27,16 @@
 ;     camera, with HP/death state reset.
 ;   * despawn_ship clears FRIN[X] and the radar cache for a slot.
 ;
-; The LUTs cover the first five slots so the death animation can spawn the
-; same five cargo/alloy debris objects the original uses without special-case
-; render code. Live traffic stays in the first two contiguous FRIN slots while
-; planet/station occupy FRIN+2/3; this avoids hidden ships behind a zero
-; terminator until we implement a packed FRIN list.
+; The LUTs cover all K% slots. Live traffic uses the low dynamic slots;
+; planet/station reserve the top two slots until they migrate into the generic
+; ship walker. FRIN is treated as a slot-indexed table, not a packed
+; zero-terminated list, so holes from despawned ships do not hide later ships.
 ;=======================================================================================
 
-SHIP_LUT_COUNT       = 5                ; first five K% slots have metadata LUT rows
-DYNAMIC_SHIP_SLOT_COUNT = 2             ; live traffic uses contiguous low FRIN slots
+SHIP_LUT_COUNT       = NOSH             ; all K% slots have metadata LUT rows
+CELESTIAL_PLANET_SLOT  = 11             ; high reserved K% slot for planet/sun
+CELESTIAL_STATION_SLOT = 12             ; high reserved K% slot for station
+DYNAMIC_SHIP_SLOT_COUNT = CELESTIAL_PLANET_SLOT ; low slots available to traffic
 SHIP_TYPE_NONE             = 0
 SHIP_TYPE_MISSILE          = 1
 SHIP_TYPE_CORIOLIS         = 2
@@ -110,11 +111,27 @@ _ffss_found:
 
 
 ;---------------------------------------------------------------------------------------
+; clear_all_ship_slots - deactivate every LUT-backed slot and preserve a zero
+; sentinel at FRIN+NOSH for any future literal FRIN walkers.
+;---------------------------------------------------------------------------------------
+clear_all_ship_slots:
+        ldx #0
+_cass_loop:
+        jsr despawn_ship
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _cass_loop
+        lda #0
+        sta FRIN+SHIP_LUT_COUNT
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; spawn_ship - activate and initialise slot X as ship type A.
 ;
 ; Inputs:  X = slot index (0..SHIP_LUT_COUNT-1), A = SHIP_TYPE_*
-; Normal encounter/security callers allocate only 0..DYNAMIC_SHIP_SLOT_COUNT-1
-; for now; death/debris code can still address all LUT-backed slots directly.
+; Normal encounter/security callers allocate 0..DYNAMIC_SHIP_SLOT_COUNT-1;
+; death/debris code can still address all LUT-backed slots directly.
 ; Outputs: FRIN[X] = type, slot persistent state initialised.
 ;---------------------------------------------------------------------------------------
 spawn_ship:
@@ -201,6 +218,8 @@ despawn_ship:
         lda #0
         sta FRIN,x
         sta ship_speed_max,x
+        sta ship_fire_visible,x
+        sta ship_fire_x_lo,x
         jsr clear_ship_scan_cache
         rts
 
@@ -473,6 +492,14 @@ cb_b_blueprint_ptr:  .word 0
 cb_c_blueprint_ptr:  .word 0
 cb_d_blueprint_ptr:  .word 0
 cb_e_blueprint_ptr:  .word 0
+cb_f_blueprint_ptr:  .word 0
+cb_g_blueprint_ptr:  .word 0
+cb_h_blueprint_ptr:  .word 0
+cb_i_blueprint_ptr:  .word 0
+cb_j_blueprint_ptr:  .word 0
+cb_k_blueprint_ptr:  .word 0
+cb_l_blueprint_ptr:  .word 0
+cb_m_blueprint_ptr:  .word 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -512,6 +539,54 @@ cb_e_cam_y_hi:       .byte 0
 cb_e_cam_y_sgn:      .byte 0
 cb_e_cam_z_hi:       .byte 0
 cb_e_cam_z_sgn:      .byte 0
+cb_f_cam_x_hi:       .byte 0
+cb_f_cam_x_sgn:      .byte 0
+cb_f_cam_y_hi:       .byte 0
+cb_f_cam_y_sgn:      .byte 0
+cb_f_cam_z_hi:       .byte 0
+cb_f_cam_z_sgn:      .byte 0
+cb_g_cam_x_hi:       .byte 0
+cb_g_cam_x_sgn:      .byte 0
+cb_g_cam_y_hi:       .byte 0
+cb_g_cam_y_sgn:      .byte 0
+cb_g_cam_z_hi:       .byte 0
+cb_g_cam_z_sgn:      .byte 0
+cb_h_cam_x_hi:       .byte 0
+cb_h_cam_x_sgn:      .byte 0
+cb_h_cam_y_hi:       .byte 0
+cb_h_cam_y_sgn:      .byte 0
+cb_h_cam_z_hi:       .byte 0
+cb_h_cam_z_sgn:      .byte 0
+cb_i_cam_x_hi:       .byte 0
+cb_i_cam_x_sgn:      .byte 0
+cb_i_cam_y_hi:       .byte 0
+cb_i_cam_y_sgn:      .byte 0
+cb_i_cam_z_hi:       .byte 0
+cb_i_cam_z_sgn:      .byte 0
+cb_j_cam_x_hi:       .byte 0
+cb_j_cam_x_sgn:      .byte 0
+cb_j_cam_y_hi:       .byte 0
+cb_j_cam_y_sgn:      .byte 0
+cb_j_cam_z_hi:       .byte 0
+cb_j_cam_z_sgn:      .byte 0
+cb_k_cam_x_hi:       .byte 0
+cb_k_cam_x_sgn:      .byte 0
+cb_k_cam_y_hi:       .byte 0
+cb_k_cam_y_sgn:      .byte 0
+cb_k_cam_z_hi:       .byte 0
+cb_k_cam_z_sgn:      .byte 0
+cb_l_cam_x_hi:       .byte 0
+cb_l_cam_x_sgn:      .byte 0
+cb_l_cam_y_hi:       .byte 0
+cb_l_cam_y_sgn:      .byte 0
+cb_l_cam_z_hi:       .byte 0
+cb_l_cam_z_sgn:      .byte 0
+cb_m_cam_x_hi:       .byte 0
+cb_m_cam_x_sgn:      .byte 0
+cb_m_cam_y_hi:       .byte 0
+cb_m_cam_y_sgn:      .byte 0
+cb_m_cam_z_hi:       .byte 0
+cb_m_cam_z_sgn:      .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -539,69 +614,135 @@ cb_e_scan_x:        .byte 0
 cb_e_scan_dot_y:    .byte 0
 cb_e_scan_base_y:   .byte 0
 cb_e_scan_visible:  .byte 0
+cb_f_scan_x:        .byte 0
+cb_f_scan_dot_y:    .byte 0
+cb_f_scan_base_y:   .byte 0
+cb_f_scan_visible:  .byte 0
+cb_g_scan_x:        .byte 0
+cb_g_scan_dot_y:    .byte 0
+cb_g_scan_base_y:   .byte 0
+cb_g_scan_visible:  .byte 0
+cb_h_scan_x:        .byte 0
+cb_h_scan_dot_y:    .byte 0
+cb_h_scan_base_y:   .byte 0
+cb_h_scan_visible:  .byte 0
+cb_i_scan_x:        .byte 0
+cb_i_scan_dot_y:    .byte 0
+cb_i_scan_base_y:   .byte 0
+cb_i_scan_visible:  .byte 0
+cb_j_scan_x:        .byte 0
+cb_j_scan_dot_y:    .byte 0
+cb_j_scan_base_y:   .byte 0
+cb_j_scan_visible:  .byte 0
+cb_k_scan_x:        .byte 0
+cb_k_scan_dot_y:    .byte 0
+cb_k_scan_base_y:   .byte 0
+cb_k_scan_visible:  .byte 0
+cb_l_scan_x:        .byte 0
+cb_l_scan_dot_y:    .byte 0
+cb_l_scan_base_y:   .byte 0
+cb_l_scan_visible:  .byte 0
+cb_m_scan_x:        .byte 0
+cb_m_scan_dot_y:    .byte 0
+cb_m_scan_base_y:   .byte 0
+cb_m_scan_visible:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship pointer LUTs. Indexed by K% slot. Slots 2 and 3 are normally
-; occupied by planet/station negative FRIN markers and skipped by ship walkers;
-; the death scene temporarily reuses them as ordinary debris slots while the
-; celestials are inactive, matching Elite's "spawn five objects then run M%"
-; death-screen shape.
+; Per-ship pointer LUTs. Indexed by K% slot. Slots 11 and 12 are normally
+; occupied by planet/station negative FRIN markers and skipped by ship walkers.
+; The death scene reuses the first five dynamic slots as ordinary debris slots
+; while the celestials are inactive, matching Elite's "spawn five objects then
+; run M%" death-screen shape.
 ;---------------------------------------------------------------------------------------
-ship_orient_lo:  .byte <(K_PCT + 0*NI + INWK_NOSEV_X_LO), <(K_PCT + 1*NI + INWK_NOSEV_X_LO)
-                 .byte <(K_PCT + 2*NI + INWK_NOSEV_X_LO), <(K_PCT + 3*NI + INWK_NOSEV_X_LO)
-                 .byte <(K_PCT + 4*NI + INWK_NOSEV_X_LO)
-ship_orient_hi:  .byte >(K_PCT + 0*NI + INWK_NOSEV_X_LO), >(K_PCT + 1*NI + INWK_NOSEV_X_LO)
-                 .byte >(K_PCT + 2*NI + INWK_NOSEV_X_LO), >(K_PCT + 3*NI + INWK_NOSEV_X_LO)
-                 .byte >(K_PCT + 4*NI + INWK_NOSEV_X_LO)
-ship_pos_lo:     .byte <(K_PCT + 0*NI + INWK_X_LO), <(K_PCT + 1*NI + INWK_X_LO)
-                 .byte <(K_PCT + 2*NI + INWK_X_LO), <(K_PCT + 3*NI + INWK_X_LO)
-                 .byte <(K_PCT + 4*NI + INWK_X_LO)
-ship_pos_hi:     .byte >(K_PCT + 0*NI + INWK_X_LO), >(K_PCT + 1*NI + INWK_X_LO)
-                 .byte >(K_PCT + 2*NI + INWK_X_LO), >(K_PCT + 3*NI + INWK_X_LO)
-                 .byte >(K_PCT + 4*NI + INWK_X_LO)
-ship_self_lo:    .byte <(K_PCT + 0*NI + INWK_ALPHA), <(K_PCT + 1*NI + INWK_ALPHA)
-                 .byte <(K_PCT + 2*NI + INWK_ALPHA), <(K_PCT + 3*NI + INWK_ALPHA)
-                 .byte <(K_PCT + 4*NI + INWK_ALPHA)
-ship_self_hi:    .byte >(K_PCT + 0*NI + INWK_ALPHA), >(K_PCT + 1*NI + INWK_ALPHA)
-                 .byte >(K_PCT + 2*NI + INWK_ALPHA), >(K_PCT + 3*NI + INWK_ALPHA)
-                 .byte >(K_PCT + 4*NI + INWK_ALPHA)
-ship_speed_lo:   .byte <(K_PCT + 0*NI + INWK_SPEED), <(K_PCT + 1*NI + INWK_SPEED)
-                 .byte <(K_PCT + 2*NI + INWK_SPEED), <(K_PCT + 3*NI + INWK_SPEED)
-                 .byte <(K_PCT + 4*NI + INWK_SPEED)
-ship_speed_hi:   .byte >(K_PCT + 0*NI + INWK_SPEED), >(K_PCT + 1*NI + INWK_SPEED)
-                 .byte >(K_PCT + 2*NI + INWK_SPEED), >(K_PCT + 3*NI + INWK_SPEED)
-                 .byte >(K_PCT + 4*NI + INWK_SPEED)
-ship_expl_lo:    .byte <(K_PCT + 0*NI + INWK_EXPL), <(K_PCT + 1*NI + INWK_EXPL)
-                 .byte <(K_PCT + 2*NI + INWK_EXPL), <(K_PCT + 3*NI + INWK_EXPL)
-                 .byte <(K_PCT + 4*NI + INWK_EXPL)
-ship_expl_hi:    .byte >(K_PCT + 0*NI + INWK_EXPL), >(K_PCT + 1*NI + INWK_EXPL)
-                 .byte >(K_PCT + 2*NI + INWK_EXPL), >(K_PCT + 3*NI + INWK_EXPL)
-                 .byte >(K_PCT + 4*NI + INWK_EXPL)
-ship_energy_lo:  .byte <(K_PCT + 0*NI + INWK_ENERGY), <(K_PCT + 1*NI + INWK_ENERGY)
-                 .byte <(K_PCT + 2*NI + INWK_ENERGY), <(K_PCT + 3*NI + INWK_ENERGY)
-                 .byte <(K_PCT + 4*NI + INWK_ENERGY)
-ship_energy_hi:  .byte >(K_PCT + 0*NI + INWK_ENERGY), >(K_PCT + 1*NI + INWK_ENERGY)
-                 .byte >(K_PCT + 2*NI + INWK_ENERGY), >(K_PCT + 3*NI + INWK_ENERGY)
-                 .byte >(K_PCT + 4*NI + INWK_ENERGY)
-ship_init_x_sgn: .byte COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN
-ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW
-ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr, <cb_c_blueprint_ptr
-                  .byte <cb_d_blueprint_ptr, <cb_e_blueprint_ptr
-ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr, >cb_c_blueprint_ptr
-                  .byte >cb_d_blueprint_ptr, >cb_e_blueprint_ptr
-ship_cam_dest_lo:  .byte <cb_a_cam_x_hi, <cb_b_cam_x_hi, <cb_c_cam_x_hi, <cb_d_cam_x_hi, <cb_e_cam_x_hi
-ship_cam_dest_hi:  .byte >cb_a_cam_x_hi, >cb_b_cam_x_hi, >cb_c_cam_x_hi, >cb_d_cam_x_hi, >cb_e_cam_x_hi
-ship_scan_lo:      .byte <cb_a_scan_x, <cb_b_scan_x, <cb_c_scan_x, <cb_d_scan_x, <cb_e_scan_x
-ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x, >cb_e_scan_x
+ship_orient_lo:  .byte <(K_PCT + 0*NI + INWK_NOSEV_X_LO), <(K_PCT + 1*NI + INWK_NOSEV_X_LO), <(K_PCT + 2*NI + INWK_NOSEV_X_LO), <(K_PCT + 3*NI + INWK_NOSEV_X_LO)
+                 .byte <(K_PCT + 4*NI + INWK_NOSEV_X_LO), <(K_PCT + 5*NI + INWK_NOSEV_X_LO), <(K_PCT + 6*NI + INWK_NOSEV_X_LO), <(K_PCT + 7*NI + INWK_NOSEV_X_LO)
+                 .byte <(K_PCT + 8*NI + INWK_NOSEV_X_LO), <(K_PCT + 9*NI + INWK_NOSEV_X_LO), <(K_PCT + 10*NI + INWK_NOSEV_X_LO), <(K_PCT + 11*NI + INWK_NOSEV_X_LO)
+                 .byte <(K_PCT + 12*NI + INWK_NOSEV_X_LO)
+ship_orient_hi:  .byte >(K_PCT + 0*NI + INWK_NOSEV_X_LO), >(K_PCT + 1*NI + INWK_NOSEV_X_LO), >(K_PCT + 2*NI + INWK_NOSEV_X_LO), >(K_PCT + 3*NI + INWK_NOSEV_X_LO)
+                 .byte >(K_PCT + 4*NI + INWK_NOSEV_X_LO), >(K_PCT + 5*NI + INWK_NOSEV_X_LO), >(K_PCT + 6*NI + INWK_NOSEV_X_LO), >(K_PCT + 7*NI + INWK_NOSEV_X_LO)
+                 .byte >(K_PCT + 8*NI + INWK_NOSEV_X_LO), >(K_PCT + 9*NI + INWK_NOSEV_X_LO), >(K_PCT + 10*NI + INWK_NOSEV_X_LO), >(K_PCT + 11*NI + INWK_NOSEV_X_LO)
+                 .byte >(K_PCT + 12*NI + INWK_NOSEV_X_LO)
+ship_pos_lo:     .byte <(K_PCT + 0*NI + INWK_X_LO), <(K_PCT + 1*NI + INWK_X_LO), <(K_PCT + 2*NI + INWK_X_LO), <(K_PCT + 3*NI + INWK_X_LO)
+                 .byte <(K_PCT + 4*NI + INWK_X_LO), <(K_PCT + 5*NI + INWK_X_LO), <(K_PCT + 6*NI + INWK_X_LO), <(K_PCT + 7*NI + INWK_X_LO)
+                 .byte <(K_PCT + 8*NI + INWK_X_LO), <(K_PCT + 9*NI + INWK_X_LO), <(K_PCT + 10*NI + INWK_X_LO), <(K_PCT + 11*NI + INWK_X_LO)
+                 .byte <(K_PCT + 12*NI + INWK_X_LO)
+ship_pos_hi:     .byte >(K_PCT + 0*NI + INWK_X_LO), >(K_PCT + 1*NI + INWK_X_LO), >(K_PCT + 2*NI + INWK_X_LO), >(K_PCT + 3*NI + INWK_X_LO)
+                 .byte >(K_PCT + 4*NI + INWK_X_LO), >(K_PCT + 5*NI + INWK_X_LO), >(K_PCT + 6*NI + INWK_X_LO), >(K_PCT + 7*NI + INWK_X_LO)
+                 .byte >(K_PCT + 8*NI + INWK_X_LO), >(K_PCT + 9*NI + INWK_X_LO), >(K_PCT + 10*NI + INWK_X_LO), >(K_PCT + 11*NI + INWK_X_LO)
+                 .byte >(K_PCT + 12*NI + INWK_X_LO)
+ship_self_lo:    .byte <(K_PCT + 0*NI + INWK_ALPHA), <(K_PCT + 1*NI + INWK_ALPHA), <(K_PCT + 2*NI + INWK_ALPHA), <(K_PCT + 3*NI + INWK_ALPHA)
+                 .byte <(K_PCT + 4*NI + INWK_ALPHA), <(K_PCT + 5*NI + INWK_ALPHA), <(K_PCT + 6*NI + INWK_ALPHA), <(K_PCT + 7*NI + INWK_ALPHA)
+                 .byte <(K_PCT + 8*NI + INWK_ALPHA), <(K_PCT + 9*NI + INWK_ALPHA), <(K_PCT + 10*NI + INWK_ALPHA), <(K_PCT + 11*NI + INWK_ALPHA)
+                 .byte <(K_PCT + 12*NI + INWK_ALPHA)
+ship_self_hi:    .byte >(K_PCT + 0*NI + INWK_ALPHA), >(K_PCT + 1*NI + INWK_ALPHA), >(K_PCT + 2*NI + INWK_ALPHA), >(K_PCT + 3*NI + INWK_ALPHA)
+                 .byte >(K_PCT + 4*NI + INWK_ALPHA), >(K_PCT + 5*NI + INWK_ALPHA), >(K_PCT + 6*NI + INWK_ALPHA), >(K_PCT + 7*NI + INWK_ALPHA)
+                 .byte >(K_PCT + 8*NI + INWK_ALPHA), >(K_PCT + 9*NI + INWK_ALPHA), >(K_PCT + 10*NI + INWK_ALPHA), >(K_PCT + 11*NI + INWK_ALPHA)
+                 .byte >(K_PCT + 12*NI + INWK_ALPHA)
+ship_speed_lo:   .byte <(K_PCT + 0*NI + INWK_SPEED), <(K_PCT + 1*NI + INWK_SPEED), <(K_PCT + 2*NI + INWK_SPEED), <(K_PCT + 3*NI + INWK_SPEED)
+                 .byte <(K_PCT + 4*NI + INWK_SPEED), <(K_PCT + 5*NI + INWK_SPEED), <(K_PCT + 6*NI + INWK_SPEED), <(K_PCT + 7*NI + INWK_SPEED)
+                 .byte <(K_PCT + 8*NI + INWK_SPEED), <(K_PCT + 9*NI + INWK_SPEED), <(K_PCT + 10*NI + INWK_SPEED), <(K_PCT + 11*NI + INWK_SPEED)
+                 .byte <(K_PCT + 12*NI + INWK_SPEED)
+ship_speed_hi:   .byte >(K_PCT + 0*NI + INWK_SPEED), >(K_PCT + 1*NI + INWK_SPEED), >(K_PCT + 2*NI + INWK_SPEED), >(K_PCT + 3*NI + INWK_SPEED)
+                 .byte >(K_PCT + 4*NI + INWK_SPEED), >(K_PCT + 5*NI + INWK_SPEED), >(K_PCT + 6*NI + INWK_SPEED), >(K_PCT + 7*NI + INWK_SPEED)
+                 .byte >(K_PCT + 8*NI + INWK_SPEED), >(K_PCT + 9*NI + INWK_SPEED), >(K_PCT + 10*NI + INWK_SPEED), >(K_PCT + 11*NI + INWK_SPEED)
+                 .byte >(K_PCT + 12*NI + INWK_SPEED)
+ship_expl_lo:    .byte <(K_PCT + 0*NI + INWK_EXPL), <(K_PCT + 1*NI + INWK_EXPL), <(K_PCT + 2*NI + INWK_EXPL), <(K_PCT + 3*NI + INWK_EXPL)
+                 .byte <(K_PCT + 4*NI + INWK_EXPL), <(K_PCT + 5*NI + INWK_EXPL), <(K_PCT + 6*NI + INWK_EXPL), <(K_PCT + 7*NI + INWK_EXPL)
+                 .byte <(K_PCT + 8*NI + INWK_EXPL), <(K_PCT + 9*NI + INWK_EXPL), <(K_PCT + 10*NI + INWK_EXPL), <(K_PCT + 11*NI + INWK_EXPL)
+                 .byte <(K_PCT + 12*NI + INWK_EXPL)
+ship_expl_hi:    .byte >(K_PCT + 0*NI + INWK_EXPL), >(K_PCT + 1*NI + INWK_EXPL), >(K_PCT + 2*NI + INWK_EXPL), >(K_PCT + 3*NI + INWK_EXPL)
+                 .byte >(K_PCT + 4*NI + INWK_EXPL), >(K_PCT + 5*NI + INWK_EXPL), >(K_PCT + 6*NI + INWK_EXPL), >(K_PCT + 7*NI + INWK_EXPL)
+                 .byte >(K_PCT + 8*NI + INWK_EXPL), >(K_PCT + 9*NI + INWK_EXPL), >(K_PCT + 10*NI + INWK_EXPL), >(K_PCT + 11*NI + INWK_EXPL)
+                 .byte >(K_PCT + 12*NI + INWK_EXPL)
+ship_energy_lo:  .byte <(K_PCT + 0*NI + INWK_ENERGY), <(K_PCT + 1*NI + INWK_ENERGY), <(K_PCT + 2*NI + INWK_ENERGY), <(K_PCT + 3*NI + INWK_ENERGY)
+                 .byte <(K_PCT + 4*NI + INWK_ENERGY), <(K_PCT + 5*NI + INWK_ENERGY), <(K_PCT + 6*NI + INWK_ENERGY), <(K_PCT + 7*NI + INWK_ENERGY)
+                 .byte <(K_PCT + 8*NI + INWK_ENERGY), <(K_PCT + 9*NI + INWK_ENERGY), <(K_PCT + 10*NI + INWK_ENERGY), <(K_PCT + 11*NI + INWK_ENERGY)
+                 .byte <(K_PCT + 12*NI + INWK_ENERGY)
+ship_energy_hi:  .byte >(K_PCT + 0*NI + INWK_ENERGY), >(K_PCT + 1*NI + INWK_ENERGY), >(K_PCT + 2*NI + INWK_ENERGY), >(K_PCT + 3*NI + INWK_ENERGY)
+                 .byte >(K_PCT + 4*NI + INWK_ENERGY), >(K_PCT + 5*NI + INWK_ENERGY), >(K_PCT + 6*NI + INWK_ENERGY), >(K_PCT + 7*NI + INWK_ENERGY)
+                 .byte >(K_PCT + 8*NI + INWK_ENERGY), >(K_PCT + 9*NI + INWK_ENERGY), >(K_PCT + 10*NI + INWK_ENERGY), >(K_PCT + 11*NI + INWK_ENERGY)
+                 .byte >(K_PCT + 12*NI + INWK_ENERGY)
+ship_init_x_sgn: .byte COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN, COBRA_B_X_SGN
+                 .byte COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN, COBRA_B_X_SGN
+                 .byte COBRA_A_X_SGN, COBRA_B_X_SGN, COBRA_A_X_SGN, COBRA_B_X_SGN
+                 .byte COBRA_A_X_SGN
+ship_init_yaw:   .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
+                 .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
+                 .byte COBRA_A_INIT_YAW, COBRA_B_INIT_YAW, COBRA_A_INIT_YAW, COBRA_B_INIT_YAW
+                 .byte COBRA_A_INIT_YAW
+ship_blueprint_lo: .byte <cb_a_blueprint_ptr, <cb_b_blueprint_ptr, <cb_c_blueprint_ptr, <cb_d_blueprint_ptr
+                  .byte <cb_e_blueprint_ptr, <cb_f_blueprint_ptr, <cb_g_blueprint_ptr, <cb_h_blueprint_ptr
+                  .byte <cb_i_blueprint_ptr, <cb_j_blueprint_ptr, <cb_k_blueprint_ptr, <cb_l_blueprint_ptr
+                  .byte <cb_m_blueprint_ptr
+ship_blueprint_hi: .byte >cb_a_blueprint_ptr, >cb_b_blueprint_ptr, >cb_c_blueprint_ptr, >cb_d_blueprint_ptr
+                  .byte >cb_e_blueprint_ptr, >cb_f_blueprint_ptr, >cb_g_blueprint_ptr, >cb_h_blueprint_ptr
+                  .byte >cb_i_blueprint_ptr, >cb_j_blueprint_ptr, >cb_k_blueprint_ptr, >cb_l_blueprint_ptr
+                  .byte >cb_m_blueprint_ptr
+ship_cam_dest_lo:  .byte <cb_a_cam_x_hi, <cb_b_cam_x_hi, <cb_c_cam_x_hi, <cb_d_cam_x_hi
+                  .byte <cb_e_cam_x_hi, <cb_f_cam_x_hi, <cb_g_cam_x_hi, <cb_h_cam_x_hi
+                  .byte <cb_i_cam_x_hi, <cb_j_cam_x_hi, <cb_k_cam_x_hi, <cb_l_cam_x_hi
+                  .byte <cb_m_cam_x_hi
+ship_cam_dest_hi:  .byte >cb_a_cam_x_hi, >cb_b_cam_x_hi, >cb_c_cam_x_hi, >cb_d_cam_x_hi
+                  .byte >cb_e_cam_x_hi, >cb_f_cam_x_hi, >cb_g_cam_x_hi, >cb_h_cam_x_hi
+                  .byte >cb_i_cam_x_hi, >cb_j_cam_x_hi, >cb_k_cam_x_hi, >cb_l_cam_x_hi
+                  .byte >cb_m_cam_x_hi
+ship_scan_lo:      .byte <cb_a_scan_x, <cb_b_scan_x, <cb_c_scan_x, <cb_d_scan_x
+                  .byte <cb_e_scan_x, <cb_f_scan_x, <cb_g_scan_x, <cb_h_scan_x
+                  .byte <cb_i_scan_x, <cb_j_scan_x, <cb_k_scan_x, <cb_l_scan_x
+                  .byte <cb_m_scan_x
+ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x
+                  .byte >cb_e_scan_x, >cb_f_scan_x, >cb_g_scan_x, >cb_h_scan_x
+                  .byte >cb_i_scan_x, >cb_j_scan_x, >cb_k_scan_x, >cb_l_scan_x
+                  .byte >cb_m_scan_x
 
 ; Per-slot enemy-laser visible counter. tactics_update writes
 ; ENEMY_FIRE_VIS_FRAMES here when this slot fires; the per-ship render in
 ; animate_cobra decrements it and draws a red line from the ship's projected
 ; centre to a per-slot bottom-edge impact point while the counter is non-zero.
-ship_fire_visible: .fill 5, 0
-ship_fire_x_lo:    .fill 5, 0          ; impact-point x (low byte) along ENEMY_FIRE_IMPACT_Y
-ship_speed_max:    .fill 5, 0          ; cached blueprint header byte $0f
+ship_fire_visible: .fill SHIP_LUT_COUNT, 0
+ship_fire_x_lo:    .fill SHIP_LUT_COUNT, 0 ; impact-point x (low byte) along ENEMY_FIRE_IMPACT_Y
+ship_speed_max:    .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0f
 
 
 ;---------------------------------------------------------------------------------------

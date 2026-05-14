@@ -157,7 +157,7 @@ select_laser_target:
         ldx #0
 _slt_loop:
         lda FRIN,x
-        beq _slt_done
+        beq _slt_next_slot
         bmi _slt_skip_celestial
         stx laser_scan_slot
 
@@ -208,8 +208,10 @@ _slt_accept:
 _slt_next:
         ldx laser_scan_slot
 _slt_skip_celestial:
+_slt_next_slot:
         inx
-        bra _slt_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _slt_loop
 
 _slt_done:
         lda laser_target_slot
@@ -2311,9 +2313,9 @@ SCAN_STATION_COLOR = $0d                ; green, matching original scacol[SST]
 
 
 ;---------------------------------------------------------------------------------------
-; scanner_update - update both cobras' radar dots+sticks once per frame.
-; Called from _ac_render after redraw_sp_bar; reads cb_*_wx_*, cb_*_wy_*,
-; and cb_a_zdist / cb_b_zdist for current world positions.
+; scanner_update - update active ships' radar dots+sticks once per frame.
+; Called from _ac_render after redraw_sp_bar; reads each slot's camera-frame
+; snapshot via the ship_cam_dest_* LUTs.
 ;---------------------------------------------------------------------------------------
 scanner_update:
         lda bitmap_draw_bank
@@ -2329,12 +2331,13 @@ scanner_update:
         ldx #0
 _su_undraw_loop:
         lda FRIN,x
-        beq _su_undraw_done
+        beq _su_undraw_skip_celestial
         bmi _su_undraw_skip_celestial
         jsr _su_undraw_one
 _su_undraw_skip_celestial:
         inx
-        bra _su_undraw_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _su_undraw_loop
 _su_undraw_done:
         jsr _su_undraw_station
 
@@ -2348,7 +2351,7 @@ _su_undraw_done:
         ldx #0
 _su_redraw_loop:
         lda FRIN,x
-        beq _su_redraw_done
+        beq _su_redraw_skip_celestial
         bmi _su_redraw_skip_celestial
         stx su_slot
         lda ship_expl_lo,x
@@ -2378,7 +2381,8 @@ _su_redraw_live:
         jsr _su_redraw_one
 _su_redraw_skip_celestial:
         inx
-        bra _su_redraw_loop
+        cpx #SHIP_LUT_COUNT
+        bcc _su_redraw_loop
 _su_redraw_done:
         jsr _su_redraw_station
 

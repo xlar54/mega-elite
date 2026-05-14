@@ -59,12 +59,12 @@ STATION_DOCK_RESULT_DOCK  = 1
 STATION_DOCK_RESULT_CRASH = 2
 STATION_DOCK_RESULT_BUMP  = 3
 
-; Reserve real K% slots for celestial bodies. FRIN carries negative type
-; markers for these slots, while current ship-only walkers skip them and the
-; specialised planet/station update and render routines below handle them.
-; Their INWK-shaped core state now lives in the same slot table as ships.
-CELESTIAL_PLANET_SLOT  = 2
-CELESTIAL_STATION_SLOT = 3
+; Reserve real K% slots for celestial bodies. Slot numbers are defined in
+; ships.asm so dynamic encounter allocation can reserve the same high slots.
+; FRIN carries negative type markers here, while current ship-only walkers skip
+; them and the specialised planet/station update and render routines below
+; handle them. Their INWK-shaped core state now lives in the same slot table as
+; ships.
 PLANET_SLOT            = K_PCT + CELESTIAL_PLANET_SLOT * NI
 STATION_SLOT           = K_PCT + CELESTIAL_STATION_SLOT * NI
 
@@ -575,10 +575,7 @@ station_maybe_spawn:
         bcs _sms_reject
 
         lda #SHIP_TYPE_STATION
-        sta FRIN+3
-        lda #0
-        sta FRIN+4
-        sta FRIN+5
+        sta FRIN+CELESTIAL_STATION_SLOT
         rts
 
 _sms_reject:
@@ -797,9 +794,7 @@ _srf_remove:
         sta station_hostile
         sta station_scan_visible
         sta compass_target_is_station
-        sta FRIN+3
-        sta FRIN+4
-        sta FRIN+5
+        sta FRIN+CELESTIAL_STATION_SLOT
         sec
         rts
 

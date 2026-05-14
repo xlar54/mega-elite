@@ -1013,9 +1013,9 @@ _mva_beta_done:
         ; instead of all ships piling onto the same frame.
         inc mcnt
 
-        ; Walk FRIN, advancing every active ship. A slot whose INWK+31
-        ; explosion timer is non-zero is frozen so its explosion doesn't
-        ; drift mid-flash.
+        ; Walk the slot-indexed FRIN table, advancing every active ship. A
+        ; slot whose INWK+31 explosion timer is non-zero is frozen so its
+        ; explosion doesn't drift mid-flash.
         ;
         ; mveit_advance_one clobbers X (uses it for LUT lookups, calls
         ; into TIDY/MVS4/MVS5 that don't preserve X), so save the loop
@@ -1024,7 +1024,7 @@ _mva_beta_done:
         ldx #0
 _mva_loop:
         lda FRIN,x
-        beq _mva_done
+        beq _mva_skip_celestial
         bmi _mva_skip_celestial
         stx mva_xsav
 
@@ -1044,7 +1044,8 @@ _mva_skip_restore:
         ldx mva_xsav
 _mva_skip_celestial:
         inx
-        bra _mva_loop
+        cpx #NOSH
+        bcc _mva_loop
 _mva_done:
         jmp planet_update
 

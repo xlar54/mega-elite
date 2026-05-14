@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-12
+Last updated: 2026-05-13
 
 ## Current Baseline
 
@@ -18,13 +18,17 @@ Last updated: 2026-05-12
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
 - [x] Core live ship state lives in Elite-shaped K% slots. Dynamic combat/debris
-      ships use the low `K_PCT` slots; planet/station reserve `K_PCT[2..3]`;
-      the first five slots now have ship metadata LUT rows so the death
-      animation can reuse the original's five object slots.
+      ships use the low `K_PCT` slots; planet/station reserve high `K_PCT`
+      slots; the first five dynamic slots still support the original death
+      animation's five debris objects.
 - [x] Dynamic ships spawn through `spawn_ship` / `respawn_ship` /
       `despawn_ship` / `find_free_ship_slot` with `ship_type_*` defaults
       instead of hand-poking `FRIN+0/1`. `tactics_update`, `mveit_advance`,
       scanner, and renderer all walk FRIN.
+- [x] Dynamic slot system expanded to the original `NOSH=13` storage: slots
+      0..10 are allocator-visible traffic slots, slots 11/12 reserve
+      planet/station, and resident FRIN walkers scan the slot-indexed table
+      instead of stopping at the first zero.
 - [x] F1/F3/F5/F7 view switching rotates all active FRIN slots rather than only
       the first two combat slots; ship positions and orientation blocks use the
       same 90-degree axis transform.
@@ -82,7 +86,7 @@ Last updated: 2026-05-12
       planet now also owns an Elite-shaped orientation block and draws
       near-half meridian/equator details from projected conjugate vectors when
       its circle fully fits in the viewport. Planet and station core
-      position/orientation data now live in reserved K% slots 2 and 3. FRIN
+      position/orientation data now live in reserved high K% slots. FRIN
       carries negative type markers for those slots, and the current ship-only
       walkers skip them while their specialised update/render routines remain
       in `celestial.asm` until full planet/station dispatch is ported. After
@@ -102,13 +106,15 @@ Last updated: 2026-05-12
       trader/shuttle traffic can appear with AI disabled; wanted commanders
       attract Vipers; and the extra-vessel path uses the original 35% roll,
       government gate, bounty-hunter set, and Sidewinder-through-pirate-Cobra
-      pack range from the full SHIPS.bin roster. Hostiles get AI enabled, NEWB
-      hostile bit 2 set, chase the player, obey the original laser range cube,
-      and fire into the front or aft shields/energy based on relative position.
-      The fixed launch/hyperspace dummy combat ships are gone. Still TODO: full
-      original FIST/BAD cop weighting, more simultaneous dynamic ship slots,
-      Thargoid/mission special cases, and legal-status consequences for killing
-      cops/innocents.
+      pack range from the full SHIPS.bin roster. Expanded-slot encounter caps
+      keep ambient traffic to 7 active ships, 4 hostiles/pirates, and 4 police
+      Vipers. Hostiles get AI enabled, NEWB hostile bit 2 set, chase the player,
+      obey the original laser range cube, and fire into the front or aft
+      shields/energy based on relative position. The fixed launch/hyperspace
+      dummy combat ships are gone. Still TODO: full
+      original FIST/BAD cop weighting, Thargoid/mission special cases,
+      mixed-object dispatch for missiles/cargo/asteroids, and legal-status
+      consequences for killing cops/innocents.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -583,8 +589,8 @@ Thargon, Transporter, Viper, Worm.
       original skips detail when the circle does not fit. Still needs
       playtest/tuning of the detail cadence, system-driven spawn/distance,
       crash interaction, and full FRIN dispatch for planet/sun/station
-      slots; planet/station core storage is already in reserved K% slots 2
-      and 3 with negative FRIN type markers.
+      slots; planet/station core storage is already in reserved high K% slots
+      with negative FRIN type markers.
 - [ ] Sun disc with bright core + rim shading.
 - [ ] Coriolis station wireframe + rotating texture.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
