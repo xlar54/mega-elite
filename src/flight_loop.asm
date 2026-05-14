@@ -197,8 +197,6 @@ DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a 
 DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
 ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
 ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
-ENCOUNTER_POLICE_WANTED_CUTOFF = 64     ; wanted commanders attract cops more often
-ENCOUNTER_POLICE_FUGITIVE_CUTOFF = 128  ; fugitives attract cops roughly twice as often
 ENCOUNTER_LONE_HOSTILE_CUTOFF = 100     ; below this: hunter; otherwise: pirate pack
 ENCOUNTER_MAX_DYNAMIC_ACTIVE = 7        ; leave room for churn/debris/missiles later
 ENCOUNTER_MAX_HOSTILES = 4              ; keep expanded slots from becoming a dogpile
@@ -212,8 +210,10 @@ ENCOUNTER_HOSTILE_NEWB = %00000100      ; NEWB bit 2 = hostile
 ENCOUNTER_PIRATE_NEWB = %00001000       ; NEWB bit 3 = pirate
 ENCOUNTER_HOSTILE_PIRATE_NEWB = %00001100
 ENCOUNTER_FRIENDLY_NEWB = %00100000     ; innocent bystander/trader-style traffic
+ENCOUNTER_POLICE_NEWB = %01000000       ; NEWB bit 6 = police/copper
 LEGAL_RECORD_FUGITIVE = 50              ; upstream FIST >= 50 displays Fugitive
-LEGAL_TRADE_OFFENCE = 1                 ; minimum FIST value for contraband trade
+LEGAL_RECORD_MINOR_OFFENCE = 1          ; minimum FIST value for visible Offender
+LEGAL_RECORD_POLICE_KILL = 64           ; upstream cop kills OR bit 6 into FIST
 
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
 COBRA_VP_BOT    = 136
@@ -306,7 +306,8 @@ DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
 DOCK_TUNNEL_START_FRAME = 0            ; docking plays the full tunnel sequence
-HYPERSPACE_COUNTDOWN_DELAY = 15         ; vblanks per visible countdown number
+HYPERSPACE_COUNTDOWN_INITIAL_DELAY = 15 ; original QQ22 first countdown hold
+HYPERSPACE_COUNTDOWN_TICK_DELAY = 5     ; original QQ22 hold after first tick
 STATION_BUMP_DAMAGE = 5                ; original MA67/OOPS small station dent
 
 animate_cobra:
@@ -821,6 +822,7 @@ _ac_drain:
         lda game_exit_reason
         cmp #GAME_EXIT_TITLE
         beq _ac_leave_loop
+        jsr hyperspace_countdown_tick
         jmp _ac_render
 
 _ac_render:
@@ -988,12 +990,14 @@ _ac_render_screen:
         ; than launching a new bubble.
         jsr decay_enemy_laser_visibility ; age off-screen shot flashes in real time
         jsr engine_stop                 ; original has no continuous engine drone here
+        jsr hyperspace_draw_countdown_if_active
         jsr audio_update_frame
         jsr wait_vblank                 ; match cockpit cadence even without 3D rendering
         jmp _ac_loop
 
 _ac_render_chrome:
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
+        jsr hyperspace_draw_countdown_if_active
         jsr redraw_sp_bar               ; live throttle gauge
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
@@ -1030,6 +1034,9 @@ _ac_leave_loop:
 ; the same visible action as pressing "6" after steering the crosshair.
 ;---------------------------------------------------------------------------------------
 handle_chart_joystick:
+        lda hyp_countdown
+        bne _hcj_done                   ; original TT102 locks chart cursor during countdown
+
         ; Fire button edge: select once per press.
         lda ac_joy_state
         and #$10
@@ -1364,11 +1371,14 @@ _dbk_in_system_jump:
         jmp in_system_jump
 
 _dbk_require_chart:
+        lda hyp_countdown
+        bne _drc_no                     ; destination is locked once countdown starts
         lda qq11
         cmp #VIEW_GAL_CHART
         beq _drc_yes
         cmp #VIEW_LOCAL_CHART
         beq _drc_yes
+_drc_no:
         clc
         rts
 _drc_yes:
@@ -1441,6 +1451,7 @@ bay_init:
         lda #VIEW_STATUS
         sta qq11
         lda #0
+        sta hyp_countdown
         sta $D610                       ; discard stale flight key repeats
 
         rts
@@ -1560,29 +1571,15 @@ _sapf_done:
 
 
 ;---------------------------------------------------------------------------------------
-; legal_register_offence - coarse visible escalation for combat/station crime.
+; legal_register_offence - minor visible offence.
 ;
-; Upstream Elite tracks a finer-grained FIST byte and derives the visible
-; Clean / Offender / Fugitive text from it. Keep the existing "serious offences
-; step the visible status" behaviour, but mirror it into a FIST-shaped byte so
-; contraband and hyperspace decay can use the original thresholds.
+; This keeps the first-pass station/innocent-trader consequence while making
+; the hidden FIST-style byte the source of truth. Serious offences use the more
+; specific helpers below.
 ;---------------------------------------------------------------------------------------
 legal_register_offence:
-        lda commander_legal_status
-        cmp #LEGAL_FUGITIVE
-        bcs _lro_condition
-        clc
-        adc #1
-        sta commander_legal_status
-        cmp #LEGAL_FUGITIVE
-        beq _lro_raise_fugitive
-        lda #LEGAL_TRADE_OFFENCE
-        bra _lro_raise_record
-_lro_raise_fugitive:
-        lda #LEGAL_RECORD_FUGITIVE
-_lro_raise_record:
+        lda #LEGAL_RECORD_MINOR_OFFENCE
         jsr legal_raise_record_to_a
-_lro_condition:
         lda #COND_RED
         sta commander_condition
         rts
@@ -1596,8 +1593,13 @@ _lro_condition:
 ; and later police spawning are the visible consequences.
 ;---------------------------------------------------------------------------------------
 legal_register_trade_illegal:
-        lda #LEGAL_TRADE_OFFENCE
+        lda #LEGAL_RECORD_MINOR_OFFENCE
         jmp legal_raise_record_to_a
+
+
+legal_register_police_kill:
+        lda #LEGAL_RECORD_POLICE_KILL
+        jmp legal_or_record_with_a
 
 
 ;---------------------------------------------------------------------------------------
@@ -1609,9 +1611,7 @@ legal_register_trade_illegal:
 legal_apply_contraband_cargo:
         jsr legal_compute_contraband_badness
         beq _lacc_done
-        ora commander_legal_record
-        sta commander_legal_record
-        jsr legal_sync_visible_status
+        jsr legal_or_record_with_a
 _lacc_done:
         rts
 
@@ -1643,6 +1643,12 @@ legal_raise_record_to_a:
         beq _lrr_sync
         sta commander_legal_record
 _lrr_sync:
+        jmp legal_sync_visible_status
+
+
+legal_or_record_with_a:
+        ora commander_legal_record
+        sta commander_legal_record
         jmp legal_sync_visible_status
 
 
@@ -1723,6 +1729,9 @@ _crk_done:
 
 _crk_count:
         jsr combat_award_bounty
+        ldx crk_slot
+        jsr combat_register_kill_legal
+        ldx crk_slot
         inc commander_kill_count
         bne _crk_update_rating
         inc commander_kill_count+1
@@ -1807,6 +1816,27 @@ _crk_harmless:
 _crk_store:
         sta commander_rating
         ldx crk_slot
+        rts
+
+
+combat_register_kill_legal:
+        lda FRIN,x
+        cmp #SHIP_TYPE_VIPER
+        bne _crkl_check_innocent
+        jmp legal_register_police_kill
+
+_crkl_check_innocent:
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #ENCOUNTER_FRIENDLY_NEWB
+        beq _crkl_done
+        lda #LEGAL_RECORD_MINOR_OFFENCE
+        jmp legal_raise_record_to_a
+_crkl_done:
         rts
 
 
@@ -1938,7 +1968,7 @@ station_spawn_security_now:
         lda #%11110001
         sta (cur_pos_ptr),y
         ldy #INWK_NEWB
-        lda #%00000100
+        lda #(ENCOUNTER_HOSTILE_NEWB | ENCOUNTER_POLICE_NEWB)
         sta (cur_pos_ptr),y
 
         ; Copy the station's orientation so the Viper exits through the slot
@@ -2028,15 +2058,16 @@ _etb_no_spawn:
 
 
 ;---------------------------------------------------------------------------------------
-; encounter_try_police - wanted commanders attract Vipers. This is the first
-; coarse slice of the original BAD/FIST police logic: offenders have a modest
-; chance, fugitives have a larger one.
+; encounter_try_police - wanted commanders attract Vipers.
+;
+; The cutoff now follows upstream MTT1 more closely: use the hidden FIST-style
+; badness byte directly as the random threshold. If cops are already present,
+; fold in BAD*2 from live contraband, matching the original "they scanned us"
+; shape.
 ;
 ; Returns: C set if a Viper spawned, C clear otherwise.
 ;---------------------------------------------------------------------------------------
 encounter_try_police:
-        lda commander_legal_status
-        beq _etp_no_spawn
         jsr encounter_count_slots
         lda encounter_active_count
         cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
@@ -2048,24 +2079,18 @@ encounter_try_police:
         cmp #ENCOUNTER_MAX_POLICE
         bcs _etp_no_spawn
 
-        lda commander_legal_status
-        cmp #LEGAL_FUGITIVE
-        beq _etp_fugitive
-
+        jsr encounter_compute_police_badness
+        beq _etp_no_spawn
+        sta encounter_badness
         jsr encounter_random
-        cmp #ENCOUNTER_POLICE_WANTED_CUTOFF
-        bra _etp_check_roll
-
-_etp_fugitive:
-        jsr encounter_random
-        cmp #ENCOUNTER_POLICE_FUGITIVE_CUTOFF
-
-_etp_check_roll:
+        cmp encounter_badness
         bcs _etp_no_spawn
 
         lda #SHIP_TYPE_VIPER
         jsr encounter_spawn_hostile_type
         bcc _etp_no_spawn
+        ldx encounter_slot
+        jsr mark_ship_police
 
         lda #1
         sta encounter_delay
@@ -2074,6 +2099,23 @@ _etp_check_roll:
 
 _etp_no_spawn:
         clc
+        rts
+
+
+encounter_compute_police_badness:
+        lda commander_legal_record
+        sta encounter_badness
+        lda encounter_police_count
+        beq _ecpb_return
+        jsr legal_compute_contraband_badness
+        asl a                           ; cops nearby scan the hold: BAD * 2
+        bcc _ecpb_no_sat
+        lda #$ff
+_ecpb_no_sat:
+        ora encounter_badness
+        sta encounter_badness
+_ecpb_return:
+        lda encounter_badness
         rts
 
 
@@ -2320,6 +2362,22 @@ mark_ship_pirate:
         rts
 
 
+mark_ship_police:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        ora #ENCOUNTER_POLICE_NEWB
+        sta (cur_pos_ptr),y
+
+        ldx mark_ship_slot
+        rts
+
+
 mark_ship_friendly:
         stx mark_ship_slot
         lda ship_pos_lo,x
@@ -2425,6 +2483,7 @@ encounter_active_count:.byte 0
 encounter_hostile_count:.byte 0
 encounter_pirate_count:.byte 0
 encounter_police_count:.byte 0
+encounter_badness:    .byte 0
 rsl_slot:       .byte 0
 crk_slot:       .byte 0
 mark_ship_slot:  .byte 0
@@ -2574,6 +2633,7 @@ launch:
         sta cb_fire_cd
         sta cb_fire_flash
         sta cb_death_flash
+        sta hyp_countdown
         sta BORDERCOL
 
         lda #COBRA_HP_MAX
@@ -2644,6 +2704,8 @@ launch:
 hyperspace_jump:
         bit qq12
         bmi _hj_done                    ; docked ships cannot hyperspace
+        lda hyp_countdown
+        bne _hj_done                    ; already counting down
 
         lda qq11
         beq _hj_view_ok                 ; space view
@@ -2666,19 +2728,7 @@ _hj_view_ok:
         cmp hyperspace_distance_lo
         bcc _hj_range_fail
 
-        jsr hyperspace_countdown_animation
-
-        sec
-        lda commander_fuel_tenths
-        sbc hyperspace_distance_lo
-        sta commander_fuel_tenths
-
-        jsr hyperspace_tunnel_animation
-
-        jsr galaxy_commit_hyperspace_system
-        jsr galaxy_cursor_recall_current
-
-        jsr hyperspace_arrive
+        jmp hyperspace_start_countdown
 _hj_done:
         rts
 
@@ -2689,15 +2739,50 @@ _hj_range_fail:
 
 
 ;---------------------------------------------------------------------------------------
-; hyperspace_countdown_animation - first-pass QQ22-style countdown.
+; hyperspace_start_countdown / hyperspace_countdown_tick - QQ22-style countdown.
 ;
-; Upstream starts the on-screen counter at 15, then TT102 ticks it down before
-; calling TT18. Keep this blocking version short and readable for now: print
-; the visible number at the top-left of the active view, print
-; "HYPERSPACE -<system>" along the bottom, and keep SID updates alive while
-; waiting.
+; Upstream starts QQ22+1 at 15 and then TT102 ticks QQ22 once per main-loop
+; pass, so the universe keeps moving while the visible counter runs. Mirror
+; that shape here: H only arms the countdown; animate_cobra calls the tick
+; helper every frame and only enters the blocking tunnel when the counter ends.
 ;---------------------------------------------------------------------------------------
-hyperspace_countdown_animation:
+hyperspace_start_countdown:
+        lda hyperspace_distance_lo
+        sta hyp_jump_distance_lo
+        lda hyperspace_distance_hi
+        sta hyp_jump_distance_hi
+        lda #15
+        sta hyp_countdown
+        lda #HYPERSPACE_COUNTDOWN_INITIAL_DELAY
+        sta hyp_delay
+        jmp hyperspace_draw_countdown
+
+
+hyperspace_countdown_tick:
+        lda hyp_countdown
+        beq _hct_done
+        dec hyp_delay
+        bne _hct_done
+
+        dec hyp_countdown
+        beq hyperspace_finish_jump
+
+        lda #HYPERSPACE_COUNTDOWN_TICK_DELAY
+        sta hyp_delay
+        jsr hyperspace_draw_countdown
+_hct_done:
+        rts
+
+
+hyperspace_draw_countdown_if_active:
+        lda hyp_countdown
+        beq _hdcia_done
+        jmp hyperspace_draw_countdown
+_hdcia_done:
+        rts
+
+
+hyperspace_update_countdown_rows:
         lda #1
         sta hyp_count_row
 
@@ -2709,47 +2794,12 @@ _hca_space_label_row:
         lda #16
 _hca_store_label_row:
         sta hyp_label_row
-
-        lda #15
-        sta hyp_countdown
-_hca_outer:
-        jsr hyperspace_draw_countdown
-        lda #HYPERSPACE_COUNTDOWN_DELAY
-        sta hyp_delay
-_hca_delay:
-        jsr audio_update_frame
-        jsr wait_vblank
-        dec hyp_delay
-        bne _hca_delay
-        dec hyp_countdown
-        bne _hca_outer
-
-        lda #<hyperspace_blank_text
-        sta str_ptr
-        lda #>hyperspace_blank_text
-        sta str_ptr+1
-        lda hyp_label_row
-        sta str_row
-        lda #3
-        sta str_col
-        lda #$01
-        sta str_color
-        jsr draw_petscii_string
-
-        lda #<hyperspace_count_blank_text
-        sta str_ptr
-        lda #>hyperspace_count_blank_text
-        sta str_ptr+1
-        lda hyp_count_row
-        sta str_row
-        lda #3
-        sta str_col
-        lda #$01
-        sta str_color
-        jmp draw_petscii_string
+        rts
 
 
 hyperspace_draw_countdown:
+        jsr hyperspace_update_countdown_rows
+
         lda #<hyperspace_blank_text
         sta str_ptr
         lda #>hyperspace_blank_text
@@ -2823,6 +2873,23 @@ _hdc_have_ones:
         ldy #4
         ldz #$01
         jmp draw_petscii
+
+
+hyperspace_finish_jump:
+        lda #0
+        sta hyp_countdown
+
+        sec
+        lda commander_fuel_tenths
+        sbc hyp_jump_distance_lo
+        sta commander_fuel_tenths
+
+        jsr hyperspace_tunnel_animation
+
+        jsr galaxy_commit_hyperspace_system
+        jsr galaxy_cursor_recall_current
+
+        jmp hyperspace_arrive
 
 
 ;---------------------------------------------------------------------------------------
@@ -2928,6 +2995,8 @@ hyperspace_arrive:
         sta qq11
         lda #COND_GREEN
         sta commander_condition
+        lda #0
+        sta hyp_countdown
         jsr legal_decay_on_arrival
 
         jsr setup_cockpit_chrome
@@ -2992,6 +3061,8 @@ hyperspace_arrive:
 in_system_jump:
         bit qq12
         bmi _isj_done                   ; docked ships cannot use torus
+        lda hyp_countdown
+        bne _isj_done                   ; hyperspace countdown owns the drive
         lda qq11
         cmp #VIEW_SPACE
         bne _isj_done                   ; only the live cockpit owns J for now
@@ -3680,6 +3751,8 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
+hyp_jump_distance_lo:.byte 0
+hyp_jump_distance_hi:.byte 0
 jump_saved_speed:    .byte 0
 jump_ticks:          .byte 0
 psb_damage:          .byte 0
@@ -4006,6 +4079,7 @@ player_death_sequence:
         lda #0
         sta qq12
         sta cb_current_view
+        sta hyp_countdown
 
         lda #0
         sta cb_visible_page

@@ -59,7 +59,8 @@ hyperspace_label_text:
 hyperspace_count_blank_text:
         .text "   ", $00
 hyperspace_blank_text:
-        .text "                                     ", $00
+        .fill 36, $20                  ; columns 3-38, keep col 39 border intact
+        .byte $00
 
 ;---------------------------------------------------------------------------------------
 ; Procedural system-name digram table (upstream `cpl` pairs). Read by

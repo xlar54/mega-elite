@@ -17,6 +17,7 @@ draw_circle:
         lda #0
         sta _cr_x
         lda circ_r
+        beq _cr_done
         sta _cr_y
 
         sec

@@ -110,11 +110,11 @@ Last updated: 2026-05-14
       keep ambient traffic to 7 active ships, 4 hostiles/pirates, and 4 police
       Vipers. Hostiles get AI enabled, NEWB hostile bit 2 set, chase the player,
       obey the original laser range cube, and fire into the front or aft
-      shields/energy based on relative position. The fixed launch/hyperspace
-      dummy combat ships are gone. Still TODO: full
-      original FIST/BAD cop weighting, Thargoid/mission special cases,
-      mixed-object dispatch for missiles/cargo/asteroids, and legal-status
-      consequences for killing cops/innocents.
+      shields/energy based on relative position. Hidden FIST/BAD-style legal
+      badness now feeds contraband launch checks, cop kills, hyperspace decay,
+      and ambient Viper weighting. The fixed launch/hyperspace dummy combat
+      ships are gone. Still TODO: Thargoid/mission special cases and
+      mixed-object dispatch for missiles/cargo/asteroids.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -212,12 +212,13 @@ Suggested order:
 7. [~] **Hyperspace jump (H)** -- first playable slice is wired. `H` works
    while flying from the space view or either chart, rejects current-system
    jumps, checks selected-system distance against `commander_fuel_tenths`,
-   runs a compact `HYPERSPACE - <system>` countdown, plays a dedicated
-   hyperspace sound row, draws an expanding ring tunnel in the cockpit
-   viewport, consumes fuel, commits the selected hyperspace system as the
-   current system, invalidates the station market cache, recalls the chart
-   cursor to the new current system, and rebuilds the flight bubble without
-   replaying the launch tunnel. Hyperspace arrival now starts stationless,
+   runs a TT102/QQ22-style live `HYPERSPACE - <system>` countdown while the
+   normal flight loop keeps updating, locks the chart cursor during the
+   countdown, plays a dedicated hyperspace sound row, draws an expanding ring
+   tunnel in the cockpit viewport, consumes fuel, commits the selected
+   hyperspace system as the current system, invalidates the station market
+   cache, recalls the chart cursor to the new current system, and rebuilds the
+   flight bubble without replaying the launch tunnel. Hyperspace arrival now starts stationless,
    then the planet approach triggers an SSPR/NWSPS-shaped station spawn;
    tech level 10+ systems use a Dodo station, lower-tech systems use Coriolis.
    Still TODO: exact upstream break-pattern tunnel, misjump chance, and
@@ -265,8 +266,9 @@ Suggested order:
     (Food..Minerals count against the 20t/35t hold; Gold/Platinum/Gems/Alien
     Items use the original `tnpr` 200-unit threshold), and cash; sell mode
     walks owned cargo with quantity prompts and supports partial selling.
-    Still TODO: illegal-goods legal-status effects and exact original edge
-    cases for special cargo units.
+    Illegal rows are highlighted, illegal sales mark the commander Offender,
+    and contraband in the hold feeds BAD/FIST launch and police weighting.
+    Still TODO: exact original edge cases for special cargo units.
 
 11. [~] **Equipment shop (3)** -- the manual price table at p.32. Pulse $400,
     Beam $1000, ECM $600, Fuel scoops $525, Escape capsule $1000, Energy
@@ -455,9 +457,9 @@ changes. Manual references in parentheses.
       from those in-flight pages to the cockpit. In-flight pages suppress live
       rendering and firing but keep MVEIT/collision checks running, so it is
       still possible to crash into a planet/station while reading a screen.
-- [~] `H` Hyperspace -- first-pass jump is live from space/charts with a
-      compact countdown, ring tunnel, and sound. Original break-pattern,
-      countdown timing, and misjump path still TODO.
+- [~] `H` Hyperspace -- jump is live from space/charts with a non-blocking
+      TT102/QQ22-style countdown, ring tunnel, and sound. Original
+      break-pattern and misjump path still TODO.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [~] `J` In-system jump -- first-pass torus burst fast-forwards the normal
       MVEIT/celestial path, freezes the screen while moving, restores throttle,
@@ -484,15 +486,16 @@ changes. Manual references in parentheses.
       flight, ECM-destroy, hit / miss outcomes. Manual p.32.
 - [x] Bounty payment on confirmed bounty-bearing ship kills reads the original
       blueprint bounty bytes and adds them to commander cash.
-- [~] Full original legal status byte: contraband now uses a hidden FIST-style
-      byte, BAD cargo weighting, and SOLAR-style hyperspace decay. Still TODO:
-      replace combat's coarse CLEAN → OFFENDER → FUGITIVE escalation with full
-      original FIST/BAD cop weighting.
-- [x] First-pass legal/rating consequences: station hits, innocent traffic,
-      and police hits now escalate visible legal status; confirmed ship kills
+- [~] Full original legal status byte: contraband and combat now use a hidden
+      FIST-style byte, BAD cargo weighting, SOLAR-style hyperspace decay,
+      police kills OR in bit 6 for immediate FUGITIVE status, and ambient Viper
+      spawning uses the hidden badness byte as its random cutoff. Still TODO:
+      exact mission/Thargoid/cop edge cases and save/load persistence.
+- [x] First-pass legal/rating consequences: station hits and innocent traffic
+      raise the hidden legal record and visible status; confirmed ship kills
       update the commander kill counter and visible combat rating thresholds.
-- [x] Police Vipers spawn when legal status is OFFENDER+ (first-pass
-      random encounter hook).
+- [x] Police Vipers spawn from the hidden FIST/BAD badness byte instead of the
+      coarse visible status enum.
 - [ ] Shields (fore + aft) -- regenerate from energy banks; energy banks
       regenerate from radiation absorption when not firing.
 - [ ] "ENERGY LOW" message when 4th bank tapped.
