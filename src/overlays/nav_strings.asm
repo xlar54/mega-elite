@@ -11,6 +11,7 @@
 ;---------------------------------------------------------------------------------------
 gal_chart_title:         .text "GALACTIC CHART   1", $00
 gal_chart_distance_label:.text "Distance:", $00
+gal_chart_distance_field_blank:.text "       ", $00
 local_chart_title:       .text "SHORT RANGE CHART", $00
 status_light_years_suffix: .text " Light Years", $00
 

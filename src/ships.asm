@@ -166,11 +166,8 @@ spawn_ship:
         ; Cache the original blueprint speed cap (header byte $0f) per slot.
         ; MVEIT uses this when applying INWK+28 acceleration, matching Elite's
         ; per-blueprint max-speed clamp without reading bank 1 every frame.
-        lda ss_bp_lo
-        sta cb_dma_bp_src
-        lda ss_bp_hi
-        sta cb_dma_bp_src+1
-        jsr load_blueprint_to_cache
+        ldx ss_slot
+        jsr load_slot_blueprint_to_cache
         ldy #$0f
         lda blueprint_cache,y
         ldx ss_slot

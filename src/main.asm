@@ -67,7 +67,6 @@ SID                     = $D400
 ; $1F800-$1FFFF on real hardware.
 SCREEN_RAM              = $16000
 SCREEN_RAM_ALT          = $16800
-VIC_DEBUG_SHADOW        = SCREEN_RAM_ALT ; normal RAM mirror of key video regs
 CHAR_DATA               = $40000
 CHAR_DATA_ALT           = $50000
 CHAR_CODE_BASE          = $1000

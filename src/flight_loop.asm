@@ -179,6 +179,9 @@ IN_SYSTEM_JUMP_STATION_LOCK_MASK = %10000000
 CABIN_TEMP_BASE = 30                   ; original deep-space CABTMP value
 CABIN_TEMP_CHECK_PHASE = 20            ; original sun check phase in mcnt & 31
 CABIN_TEMP_CHECK_MASK = $1f
+LASER_TEMP_BASE = 8                    ; dashboard LT resting width
+LASER_TEMP_HEAT = 12                   ; compact per-shot GNTMP-style heat
+LASER_TEMP_OVERHEAT = 48               ; block firing while LT is in the red
 ENEMY_FIRE_RATE_MASK = $0f              ; hostile fire on (mcnt EOR slot) & mask == 0
 ENEMY_FIRE_DAMAGE   = 1                 ; FS-then-energy damage per enemy laser hit
 ENEMY_FIRE_VIS_FRAMES = 4               ; frames an enemy laser line stays visible after a shot
@@ -666,7 +669,14 @@ _ac_after_held_input:
         bit qq12
         bmi _ac_drain
 
-        ; -------- Pulse-laser cooldowns + death flash bookkeeping --------
+        ; -------- Pulse-laser heat/cooldown + death flash bookkeeping --------
+        lda dash_left_levels+4          ; LT bar doubles as compact gun temp
+        cmp #LASER_TEMP_BASE
+        beq _ac_tick_fire_cd
+        dec dash_left_levels+4
+        ldx #4
+        jsr redraw_left_bar_if_visible
+_ac_tick_fire_cd:
         lda cb_fire_cd
         beq _ac_tick_flash
         dec cb_fire_cd
@@ -724,6 +734,12 @@ _ac_check_fire:
 _ac_fire_pressed:
         lda cb_fire_cd
         bne _ac_drain                   ; still cooling
+        lda dash_left_levels+4
+        cmp #LASER_TEMP_OVERHEAT
+        bcs _ac_drain                   ; laser overheated
+        clc
+        adc #LASER_TEMP_HEAT
+        sta dash_left_levels+4
 
         ; Arm cooldown + visible-flash.
         lda #FIRE_COOLDOWN
@@ -1419,10 +1435,11 @@ bay_init:
         jsr engine_stop
         lda #$FF
         sta qq12
-        lda #COND_DOCKED
-        sta commander_condition
+        stz commander_condition
         lda #VIEW_STATUS
         sta qq11
+        lda #0
+        sta $D610                       ; discard stale flight key repeats
 
         rts
 
@@ -1601,8 +1618,8 @@ _rsl_done:
 ;
 ; Original Elite tracks a commander kill counter and derives the visible rank
 ; from thresholds. Count actual ship kills and leave cargo/alloy/junk/celestial
-; objects out. Bounties and special Thargoid/asteroid handling are still
-; separate TODOs.
+; objects out. Bounty-bearing ships also pay their blueprint bounty into cash.
+; Special Thargoid/asteroid handling is still a separate TODO.
 ;---------------------------------------------------------------------------------------
 combat_register_kill:
         stx crk_slot
@@ -1620,6 +1637,7 @@ _crk_done:
         rts
 
 _crk_count:
+        jsr combat_award_bounty
         inc commander_kill_count
         bne _crk_update_rating
         inc commander_kill_count+1
@@ -1704,6 +1722,27 @@ _crk_harmless:
 _crk_store:
         sta commander_rating
         ldx crk_slot
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; combat_award_bounty - add blueprint bounty (bytes $0a/$0b) to commander cash.
+;
+; Original Elite pays bounty from the killed ship's blueprint in Cr * 10.
+; Zero low byte means no bounty/message; we skip the on-screen cash message for
+; now, but keep the cash economy behaviour.
+;---------------------------------------------------------------------------------------
+combat_award_bounty:
+        jsr load_slot_blueprint_to_cache
+        lda blueprint_cache+$0a
+        beq _cab_done
+        clc
+        adc commander_cash_tenths
+        sta commander_cash_tenths
+        lda blueprint_cache+$0b
+        adc commander_cash_tenths+1
+        sta commander_cash_tenths+1
+_cab_done:
         rts
 
 
@@ -2993,10 +3032,11 @@ _isjml_clear:
 ; update_cabin_temperature - original-shaped sun heat gate.
 ;
 ; Every 32 flight ticks, original Elite resets CABTMP to 30, skips sun heat in
-; station safe space, then sets temperature from the sun distance. This compact
-; port uses max(|axis_hi|)/2 as the distance proxy to keep resident code under
-; the overlay window, but preserves the baseline, cadence, rise and fatal
-; off-scale overflow behavior.
+; station safe space, then sets temperature from the sun distance. Original MAS2
+; only lets sun heat through when all three sign bytes are zero; this compact
+; port keeps that gate and uses max(|axis_hi|)/2 as the distance proxy to keep
+; resident code under the overlay window, while preserving the baseline,
+; cadence, rise and fatal off-scale overflow behavior.
 ;
 ; Returns C=1 for fatal overheat, C=0 otherwise.
 ;---------------------------------------------------------------------------------------
@@ -3014,6 +3054,11 @@ _uct_check:
         lda sun_active
         beq _uct_base
 
+        lda sun_x_sgn
+        ora sun_y_sgn
+        ora sun_z_sgn
+        bne _uct_base
+
         lda sun_x_hi
         cmp sun_y_hi
         bcs _uct_y_ok
@@ -3025,6 +3070,7 @@ _uct_y_ok:
 _uct_have_dist:
         lsr
         eor #$ff
+        clc
         adc #CABIN_TEMP_BASE
         bcc _uct_store_hot
 
@@ -4694,6 +4740,7 @@ cur_faces_hi:        .byte 0
 cur_num_verts:       .byte 0
 cur_num_edges:       .byte 0
 cur_num_faces:       .byte 0
+render_dist_reduced: .byte 0            ; LL9 XX4-style z distance for visibility gates
 
 ; (Old cb_*_yaw_angle/rate state was removed -- per-ship rotation rates now
 ; live as direct mutations of nosev/roofv/sidev in MVEIT, matching Elite.)

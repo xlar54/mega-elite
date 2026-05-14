@@ -21,21 +21,7 @@ LCS_Z_DIST       = 466
 LCS_Z_START_DIST = 4096
 LCS_ZOOM_STEP    = 96
 
-; Title-screen tumble fractions added to two absolute angle counters every
-; frame. Keeping the angles absolute (instead of accumulating MVS4 deltas)
-; means the basis never drifts.
-LCS_TITLE_YAW_FRAC_STEP   = 176         ; 0.688 angle units/frame ~= 48 deg/sec
-LCS_TITLE_PITCH_FRAC_STEP = 132         ; 0.516 angle units/frame ~= 36 deg/sec
-
 load_commander_screen:
-        ; Reset title-loop tumble angles so every re-entry starts from the
-        ; same pose.
-        lda #0
-        sta lcs_yaw_angle
-        sta lcs_yaw_frac
-        sta lcs_pitch_angle
-        sta lcs_pitch_frac
-
         lda #1
         sta lcs_zoom_active
         lda #<LCS_Z_START_DIST
@@ -66,11 +52,9 @@ load_commander_screen:
 
         lda #0
         sta cb_a_speed
-        ; Title-screen tumble: cb_a_self_alpha/beta (the MVS5 fixed-step
-        ; counters) are unused in the attract loop -- it drives rotation
-        ; via MVS4 with a small alpha/beta below. Set to 0 so they don't
-        ; accidentally compose if the loop later changes shape.
-        lda #0
+        ; Original TITLE uses permanent roll/pitch counters ($7f) and runs
+        ; the normal MVEIT ship-rotation path for the attract Cobra.
+        lda #$7F
         sta cb_a_self_alpha
         sta cb_a_self_beta
 
@@ -80,7 +64,7 @@ load_commander_screen:
         sta cb_a_blueprint_ptr+1
 
         ; --- Cobra B: parked far away with no motion or self-rotation, never
-        ;     drawn during attract. mveit_advance still touches it harmlessly.
+        ;     drawn during attract.
         lda #0
         sta cb_b_wx_lo
         sta cb_b_wx_hi
@@ -185,17 +169,14 @@ _lcs_render:
         sta cb_a_z_sgn
         jsr lcs_update_zoom_distance
 
-        ; The title Cobra is not a live MVEIT object. Keep it head-on during
-        ; the incoming zoom, then rebuild its orientation from absolute angles
-        ; every frame so the attract loop can run forever without matrix drift.
+        ; Keep the Cobra head-on during the incoming zoom. Once it reaches the
+        ; normal title distance, use the same MVEIT self-rotation path that the
+        ; original TITLE routine uses for its permanent roll/pitch counters.
         lda lcs_zoom_active
         bne _lcs_orientation_ready
-        jsr lcs_advance_title_angles
-        lda #<cb_a_nosev
-        sta cur_orient_ptr
-        lda #>cb_a_nosev
-        sta cur_orient_ptr+1
-        jsr lcs_set_orientation_from_angles
+        inc mcnt
+        ldx #0
+        jsr mveit_advance_one
 _lcs_orientation_ready:
 
         jsr cockpit_select_back_buffer
@@ -301,209 +282,12 @@ lcs_uz_clamp:
 
 
 ;---------------------------------------------------------------------------------------
-; lcs_advance_title_angles / lcs_set_orientation_from_angles
-;
-; The attract-screen Cobra is deliberately not a live MVEIT object: we pin its
-; centre at a fixed z each frame and only need a pleasant title tumble. Earlier
-; builds accumulated MVS4 rotations without TIDY, which eventually let the basis
-; drift into a sheared matrix and the ship collapsed into long diagonal lines.
-;
-; Instead, keep two absolute angle counters and rebuild an orthonormal yaw+pitch
-; basis every frame:
-;   nosev = ( sin(yaw)*cos(pitch),  sin(pitch),  cos(yaw)*cos(pitch) )
-;   roofv = (-sin(yaw)*sin(pitch),  cos(pitch), -cos(yaw)*sin(pitch) )
-;   sidev = ( cos(yaw),             0,          -sin(yaw) )
-;
-; The resulting vectors are written in the same $6000-scale 16-bit
-; signed-magnitude layout as normal ship orientation blocks, so the renderer
-; remains unchanged.
-;---------------------------------------------------------------------------------------
-lcs_advance_title_angles:
-        lda lcs_yaw_frac
-        clc
-        adc #LCS_TITLE_YAW_FRAC_STEP
-        sta lcs_yaw_frac
-        bcc lcs_ata_pitch
-        inc lcs_yaw_angle
-lcs_ata_pitch:
-        lda lcs_pitch_frac
-        clc
-        adc #LCS_TITLE_PITCH_FRAC_STEP
-        sta lcs_pitch_frac
-        bcc lcs_ata_done
-        inc lcs_pitch_angle
-lcs_ata_done:
-        rts
-
-
-lcs_set_orientation_from_angles:
-        lda lcs_yaw_angle
-        jsr smooth_signed_sin
-        sta lcs_sin_y_mag
-        stx lcs_sin_y_sgn
-        lda lcs_yaw_angle
-        clc
-        adc #64                         ; cos(yaw) = sin(yaw + pi/2)
-        jsr smooth_signed_sin
-        sta lcs_cos_y_mag
-        stx lcs_cos_y_sgn
-
-        lda lcs_pitch_angle
-        jsr smooth_signed_sin
-        sta lcs_sin_p_mag
-        stx lcs_sin_p_sgn
-        lda lcs_pitch_angle
-        clc
-        adc #64                         ; cos(pitch) = sin(pitch + pi/2)
-        jsr smooth_signed_sin
-        sta lcs_cos_p_mag
-        stx lcs_cos_p_sgn
-
-        ldy #0
-
-        ; --- nosev = (sinY*cosP, sinP, cosY*cosP) ---
-        lda lcs_sin_y_sgn
-        eor lcs_cos_p_sgn
-        sta lcs_pack_sgn
-        lda lcs_sin_y_mag
-        sta lcs_mul_a
-        lda lcs_cos_p_mag
-        sta lcs_mul_b
-        jsr lcs_mul_trig_mags
-        jsr lcs_pack_axis
-
-        lda lcs_sin_p_sgn
-        sta lcs_pack_sgn
-        lda lcs_sin_p_mag
-        jsr lcs_pack_axis
-
-        lda lcs_cos_y_sgn
-        eor lcs_cos_p_sgn
-        sta lcs_pack_sgn
-        lda lcs_cos_y_mag
-        sta lcs_mul_a
-        lda lcs_cos_p_mag
-        sta lcs_mul_b
-        jsr lcs_mul_trig_mags
-        jsr lcs_pack_axis
-
-        ; --- roofv = (-sinY*sinP, cosP, -cosY*sinP) ---
-        lda lcs_sin_y_sgn
-        eor lcs_sin_p_sgn
-        eor #$80
-        sta lcs_pack_sgn
-        lda lcs_sin_y_mag
-        sta lcs_mul_a
-        lda lcs_sin_p_mag
-        sta lcs_mul_b
-        jsr lcs_mul_trig_mags
-        jsr lcs_pack_axis
-
-        lda lcs_cos_p_sgn
-        sta lcs_pack_sgn
-        lda lcs_cos_p_mag
-        jsr lcs_pack_axis
-
-        lda lcs_cos_y_sgn
-        eor lcs_sin_p_sgn
-        eor #$80
-        sta lcs_pack_sgn
-        lda lcs_cos_y_mag
-        sta lcs_mul_a
-        lda lcs_sin_p_mag
-        sta lcs_mul_b
-        jsr lcs_mul_trig_mags
-        jsr lcs_pack_axis
-
-        ; --- sidev = (cosY, 0, -sinY) ---
-        lda lcs_cos_y_sgn
-        sta lcs_pack_sgn
-        lda lcs_cos_y_mag
-        jsr lcs_pack_axis
-
-        jsr lcs_pack_zero
-
-        lda lcs_sin_y_sgn
-        eor #$80
-        sta lcs_pack_sgn
-        lda lcs_sin_y_mag
-        jsr lcs_pack_axis
-        rts
-
-
-; Multiply two 0..255 trig magnitudes and return the /256 product in A.
-lcs_mul_trig_mags:
-        lda lcs_mul_a
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
-        lda lcs_mul_b
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT+1
-        rts
-
-
-; Convert magnitude A + sign lcs_pack_sgn into a $6000-scale orient component.
-lcs_pack_axis:
-        sta MULTINA
-        lda #0
-        sta MULTINA+1
-        sta MULTINA+2
-        sta MULTINA+3
-        lda #ORIENT_ONE_HI
-        sta MULTINB
-        lda #0
-        sta MULTINB+1
-        sta MULTINB+2
-        sta MULTINB+3
-        lda MULTOUT
-        sta (cur_orient_ptr),y
-        iny
-        lda MULTOUT+1
-        and #$7F
-        ora lcs_pack_sgn
-        sta (cur_orient_ptr),y
-        iny
-        rts
-
-
-lcs_pack_zero:
-        lda #0
-        sta (cur_orient_ptr),y
-        iny
-        sta (cur_orient_ptr),y
-        iny
-        rts
-
-
-;---------------------------------------------------------------------------------------
 ; Title-screen strings + scratch state. All overlay-local.
 ;---------------------------------------------------------------------------------------
 elite_banner:        .text "---- E L I T E ----", $00
 load_cmdr_text:      .text "Load New Commander (Y/N)?", $00
 copyright_text:      .text "(C) D.Braben & I.Bell 1985", $00
 
-lcs_yaw_angle:       .byte 0
-lcs_yaw_frac:        .byte 0
-lcs_pitch_angle:     .byte 0
-lcs_pitch_frac:      .byte 0
 lcs_zoom_active:     .byte 0
 lcs_zoom_lo:         .byte 0
 lcs_zoom_hi:         .byte 0
-lcs_sin_y_mag:       .byte 0
-lcs_sin_y_sgn:       .byte 0
-lcs_cos_y_mag:       .byte 0
-lcs_cos_y_sgn:       .byte 0
-lcs_sin_p_mag:       .byte 0
-lcs_sin_p_sgn:       .byte 0
-lcs_cos_p_mag:       .byte 0
-lcs_cos_p_sgn:       .byte 0
-lcs_mul_a:           .byte 0
-lcs_mul_b:           .byte 0
-lcs_pack_sgn:        .byte 0

@@ -799,6 +799,20 @@ _cf_scale_done:
         sta _cf_cysgn
         lda target_cz_world_sgn
         sta _cf_czsgn
+        ; Original LL9's XX4: z distance reduced to 0..31 for blueprint
+        ; visibility thresholds. Reuse _cf_czhi after the scale loop.
+        lda target_cz_world_hi
+        cmp #16
+        bcs _cf_dist_far
+        lda target_cz_world_lo
+        asl
+        lda target_cz_world_hi
+        rol
+        bra _cf_dist_store
+_cf_dist_far:
+        lda #31
+_cf_dist_store:
+        sta render_dist_reduced
 
         ldx #0
 _cf_loop:
@@ -817,6 +831,9 @@ _cf_loop:
         ldy #0
         lda (cb_vptr),y
         sta cb_sign
+        and #$1F
+        cmp render_dist_reduced
+        bcc _cf_visible                 ; beyond face threshold -> always show
         ldy #1
         lda (cb_vptr),y
         sta rv_xmag                    ; nx
@@ -1214,6 +1231,8 @@ _dca_render_on:
         ; Parse the active blueprint header into per-render scratch (vertex,
         ; edge, face pointers + counts).
         jsr setup_blueprint_state
+        lda #1
+        sta face_visible+15             ; original XX2+15 always visible sentinel
         ; Bake the active ship's orientation into camera frame once per frame.
         ; All vertex and face-normal multiplies below pull from eff_*.
         jsr compute_effective_orientation
@@ -1293,6 +1312,13 @@ _dc_map_done:
         lda cur_edges_hi
         adc #0
         sta cb_eptr+1
+
+        ; edge[0] = visibility distance. If the reduced distance is larger,
+        ; original LL9 skips the edge before consulting adjacent faces.
+        ldy #0
+        lda (cb_eptr),y
+        cmp render_dist_reduced
+        bcc _dc_skip
 
         ; edge[1] = face1 | (face2 << 4). Skip if both faces are back-facing.
         ldy #1
@@ -2270,6 +2296,26 @@ cb_dma_bp_src:       .word 0            ; 16-bit input to load_blueprint_to_cach
 
 
 ;---------------------------------------------------------------------------------------
+; load_slot_blueprint_to_cache - load the blueprint currently assigned to slot X.
+;
+; ship_blueprint_lo/hi point at the slot's resident pointer variable; that
+; variable holds the bank-1 blueprint address consumed by load_blueprint_to_cache.
+;---------------------------------------------------------------------------------------
+load_slot_blueprint_to_cache:
+        lda ship_blueprint_lo,x
+        sta cur_self_ptr
+        lda ship_blueprint_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda (cur_self_ptr),y
+        sta cb_dma_bp_src
+        iny
+        lda (cur_self_ptr),y
+        sta cb_dma_bp_src+1
+        jmp load_blueprint_to_cache
+
+
+;---------------------------------------------------------------------------------------
 ; render_one_ship - draw a single ship from its slot index, with per-frame
 ; setup (target world position, blueprint pointer, camera-frame cache for
 ; the radar) all derived from the ship_* LUTs. Mirrors the per-ship
@@ -2368,17 +2414,7 @@ _ros_blueprint:
         ; and it DMA-copies the blueprint into the resident blueprint_cache
         ; and sets cur_blueprint_ptr = blueprint_cache for the renderer.
         ldx ros_slot
-        lda ship_blueprint_lo,x
-        sta ros_bp_ptr
-        lda ship_blueprint_hi,x
-        sta ros_bp_ptr+1
-        ldy #0
-        lda (ros_bp_ptr),y
-        sta cb_dma_bp_src
-        iny
-        lda (ros_bp_ptr),y
-        sta cb_dma_bp_src+1
-        jsr load_blueprint_to_cache
+        jsr load_slot_blueprint_to_cache
 
         jmp draw_cobra_at               ; tail call
 

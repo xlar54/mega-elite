@@ -149,6 +149,7 @@ draw_chart_distance:
 
         DRAWSTR hyperspace_system_name, 20, 3, $01
         DRAWSTR gal_chart_distance_label, 21, 3, $01
+        DRAWSTR gal_chart_distance_field_blank, 21, 12, $01
 
         lda hyperspace_distance_lo
         sta gal_chart_tenths_lo

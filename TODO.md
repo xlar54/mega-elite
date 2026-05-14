@@ -479,8 +479,10 @@ changes. Manual references in parentheses.
       that view has a laser. Heat per slot, cool-down on overheat.
 - [ ] Missile state machine: count (0..4), targetted (yellow), locked (red),
       flight, ECM-destroy, hit / miss outcomes. Manual p.32.
-- [ ] Bounty payment on confirmed pirate / Thargoid / asteroid kill;
-      legal status transitions CLEAN → OFFENDER → FUGITIVE.
+- [x] Bounty payment on confirmed bounty-bearing ship kills reads the original
+      blueprint bounty bytes and adds them to commander cash.
+- [ ] Full original legal status byte: replace the coarse CLEAN → OFFENDER
+      → FUGITIVE escalation with FIST/BAD-style weighting.
 - [x] First-pass legal/rating consequences: station hits, innocent traffic,
       and police hits now escalate visible legal status; confirmed ship kills
       update the commander kill counter and visible combat rating thresholds.
@@ -613,10 +615,13 @@ Thargon, Transporter, Viper, Worm.
 - [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Still
       needs the fatal planet-impact threshold wired into the Death and new
       commander flow above.
-- [~] Cabin temperature (CT) -- original-shaped 32-frame sun heat check now
-      updates the CT bar and routes off-scale heat to death. Still TODO:
-      fuel-scoop collection/messages.
-- [ ] Laser temperature (LT) -- per active laser.
+- [~] Cabin temperature (CT) -- 32-frame sun heat check now keeps the original
+      sign-byte gate, updates the CT bar, and routes off-scale heat to death.
+      Still TODO: replace the compact max-axis proxy with MAS3 squared-distance
+      heat once resident space allows it, and add fuel-scoop collection/messages.
+- [~] Laser temperature (LT) -- compact first-pass gun temp uses the LT bar as
+      live heat storage: cools toward baseline, heats per shot, and blocks fire
+      while overheated. Still TODO: full per-view/per-laser GNTMP/LASCT model.
 - [ ] Fuel level (FU) -- updates after hyperjump / scooping.
 - [ ] Energy bank gauges (1, 2, 3, 4) -- drain on damage / firing /
       ECM, regen passively.
@@ -663,6 +668,9 @@ Thargon, Transporter, Viper, Worm.
       environment. Treat as local noise unless it blocks a command.
 - [ ] Build prints VICE / AppData / OpenCBM warnings while still succeeding;
       check the assembler output and D81 write before treating as failed.
+- [ ] Avoid `STZ` writes to VIC-IV I/O registers on real hardware; use
+      `lda #0` / `sta register` instead. Xemu accepted `stz $D063`, but a
+      real MEGA65 left the screen-pointer megabyte byte nonzero.
 - [ ] **MEGA65 hardware divider integer quotient is at `DIVOUT+4..+7`, not
       `DIVOUT+0..+3` (which is the fractional part).** Bit us once already.
 - [ ] HW multiply / divide share `MULTINA` / `MULTINB` -- keep math
