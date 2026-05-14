@@ -16,7 +16,7 @@
 ;     1     sfxelas   We were hit by a laser  (placeholder)
 ;     2     sfxhit    Other ship is exploding (cobra death)
 ;     3     sfxexpl   We died / collision     (placeholder)
-;     4     sfxhyp1   Hyperspace drive engaged
+;     4     sfxhyp1   Hyperspace whoosh
 ;
 ; Sounds 5..15 from the upstream tables are stubbed out (frequency 0,
 ; counter 0) so audio_play with a higher index is a no-op rather than a
@@ -228,28 +228,28 @@ SFXCNT:
         .byte 14                        ; 1 sfxelas
         .byte 12                        ; 2 sfxhit
         .byte 80                        ; 3 sfxexpl
-        .byte 128                       ; 4 sfxhyp1
+        .byte 150                       ; 4 sfxhyp1, about 3 seconds at 50 Hz
 
 SFXFQ:
         .byte 16                        ; 0 sfxplas (upstream 69, ~2 octaves down)
         .byte 72                        ; 1 sfxelas
         .byte 208                       ; 2 sfxhit
         .byte 81                        ; 3 sfxexpl
-        .byte 128                       ; 4 sfxhyp1
+        .byte 24                        ; 4 sfxhyp1
 
 SFXCR:
         .byte %01000001                 ; 0 sfxplas (pulse + gate)
         .byte %00010001                 ; 1 sfxelas (triangle + gate)
         .byte %10000001                 ; 2 sfxhit  (noise + gate)
         .byte %10000001                 ; 3 sfxexpl (noise + gate)
-        .byte %01000001                 ; 4 sfxhyp1 (pulse + gate)
+        .byte %10000001                 ; 4 sfxhyp1 (noise + gate)
 
 SFXATK:
         .byte $01                       ; 0 sfxplas
         .byte $09                       ; 1 sfxelas
         .byte $20                       ; 2 sfxhit
         .byte $08                       ; 3 sfxexpl
-        .byte $18                       ; 4 sfxhyp1
+        .byte $06                       ; 4 sfxhyp1
 
 SFXSUS:
         .byte $D3                       ; 0 sfxplas (sustain D, release 3
@@ -257,14 +257,14 @@ SFXSUS:
         .byte $F1                       ; 1 sfxelas
         .byte $E5                       ; 2 sfxhit
         .byte $FB                       ; 3 sfxexpl
-        .byte $D8                       ; 4 sfxhyp1
+        .byte $E9                       ; 4 sfxhyp1
 
 SFXFRCH:
         .byte 254                       ; 0 sfxplas (-2 per frame: pitch drop)
         .byte 254                       ; 1 sfxelas (-2)
         .byte 243                       ; 2 sfxhit  (-13: fast drop, thump)
         .byte 255                       ; 3 sfxexpl (-1)
-        .byte 68                        ; 4 sfxhyp1
+        .byte 1                         ; 4 sfxhyp1, rising noise wash
 
 
 ;---------------------------------------------------------------------------------------

@@ -214,8 +214,8 @@ Suggested order:
    jumps, checks selected-system distance against `commander_fuel_tenths`,
    runs a TT102/QQ22-style live `HYPERSPACE - <system>` countdown while the
    normal flight loop keeps updating, locks the chart cursor during the
-   countdown, plays a dedicated hyperspace sound row, draws an expanding ring
-   tunnel in the cockpit viewport, consumes fuel, commits the selected
+   countdown, plays a dedicated hyperspace whoosh row, draws a roughly
+   three-second random star-streak tunnel in the cockpit viewport, consumes fuel, commits the selected
    hyperspace system as the current system, invalidates the station market
    cache, recalls the chart cursor to the new current system, and rebuilds the
    flight bubble without replaying the launch tunnel. Hyperspace arrival now starts stationless,
@@ -458,7 +458,7 @@ changes. Manual references in parentheses.
       rendering and firing but keep MVEIT/collision checks running, so it is
       still possible to crash into a planet/station while reading a screen.
 - [~] `H` Hyperspace -- jump is live from space/charts with a non-blocking
-      TT102/QQ22-style countdown, ring tunnel, and sound. Original
+      TT102/QQ22-style countdown, random star-streak tunnel, and whoosh sound. Original
       break-pattern and misjump path still TODO.
 - [ ] `CTRL-H` Galactic hyperdrive.
 - [~] `J` In-system jump -- first-pass torus burst fast-forwards the normal

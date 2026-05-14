@@ -308,6 +308,7 @@ LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accel
 DOCK_TUNNEL_START_FRAME = 0            ; docking plays the full tunnel sequence
 HYPERSPACE_COUNTDOWN_INITIAL_DELAY = 15 ; original QQ22 first countdown hold
 HYPERSPACE_COUNTDOWN_TICK_DELAY = 5     ; original QQ22 hold after first tick
+HYPERSPACE_TUNNEL_FRAMES = 150          ; about three seconds at 50 Hz
 STATION_BUMP_DAMAGE = 5                ; original MA67/OOPS small station dent
 
 animate_cobra:
@@ -2893,12 +2894,12 @@ hyperspace_finish_jump:
 
 
 ;---------------------------------------------------------------------------------------
-; hyperspace_tunnel_animation - compact LL164/HFS2-style ring tunnel.
+; hyperspace_tunnel_animation - compact star-streak tunnel.
 ;
-; The exact break-pattern tunnel is still future work. This draws expanding
-; clipped rings in the cockpit viewport, with a dedicated hyperspace sound row
-; ticking underneath. It is intentionally small and uses draw_circle rather
-; than filled graphics so it remains cheap on the MEGA65.
+; The exact break-pattern tunnel is still future work. This keeps a small pool
+; of randomised white streaks moving away from the cockpit centre. Each streak
+; has its own direction, age, and speed, then respawns near the centre once it
+; reaches the edge, giving a continuous jump-tunnel rush for the whole trip.
 ;---------------------------------------------------------------------------------------
 hyperspace_tunnel_animation:
         jsr engine_stop
@@ -2906,6 +2907,8 @@ hyperspace_tunnel_animation:
 
         lda #4
         jsr audio_play
+
+        jsr hyperspace_init_streaks
 
         lda #0
         sta hyp_tunnel_frame
@@ -2929,20 +2932,7 @@ _hta_loop:
         lda #COBRA_VP_RIGHT_LO
         sta plot_clip_right_lo
 
-        lda hyp_tunnel_frame
-        jsr hyperspace_draw_ring
-        lda hyp_tunnel_frame
-        clc
-        adc #26
-        jsr hyperspace_draw_ring
-        lda hyp_tunnel_frame
-        clc
-        adc #52
-        jsr hyperspace_draw_ring
-        lda hyp_tunnel_frame
-        clc
-        adc #78
-        jsr hyperspace_draw_ring
+        jsr hyperspace_draw_streaks
 
         lda #0
         sta plot_clip_enabled
@@ -2955,33 +2945,182 @@ _hta_loop:
         jsr wait_vblank
         jsr cockpit_flip_buffers
 
-        clc
+        inc hyp_tunnel_frame
         lda hyp_tunnel_frame
-        adc #2
-        sta hyp_tunnel_frame
-        cmp #156
+        cmp #HYPERSPACE_TUNNEL_FRAMES
         bcc _hta_loop
         rts
 
 
-hyperspace_draw_ring:
-        and #$7f
-        cmp #8
-        bcc _hdr_done
-        sta circ_r
-        lda #160
-        sta circ_cx
-        lda #0
-        sta circ_cx+1
-        lda #82
-        sta circ_cy
-        lda #$01
-        sta circ_col
-        clc
-        jsr draw_circle
-_hdr_done:
+hyperspace_init_streaks:
+        lda encounter_seed
+        eor hyperspace_system_index
+        eor hyp_jump_distance_lo
+        bne _his_seed_ok
+        lda #$5a
+_his_seed_ok:
+        sta hyp_streak_seed
+
+        ldx #0
+_his_loop:
+        stx hyp_streak_slot
+        jsr hyperspace_respawn_streak
+        jsr hyperspace_random
+        and #$0f
+        ldx hyp_streak_slot
+        sta hyp_streak_age,x
+        inx
+        cpx #HYPERSPACE_STREAK_COUNT
+        bcc _his_loop
         rts
 
+
+hyperspace_draw_streaks:
+        ldx #0
+_hds_loop:
+        stx hyp_streak_slot
+
+        lda hyp_streak_age,x
+        clc
+        adc hyp_streak_speed,x
+        sta hyp_streak_age,x
+        cmp #HYPERSPACE_STREAK_MAX_AGE
+        bcc _hds_draw
+        jsr hyperspace_respawn_streak
+
+_hds_draw:
+        jsr hyperspace_draw_one_streak
+        ldx hyp_streak_slot
+        inx
+        cpx #HYPERSPACE_STREAK_COUNT
+        bcc _hds_loop
+        rts
+
+
+hyperspace_respawn_streak:
+        jsr hyperspace_random
+        and #$1f
+        cmp #HYPERSPACE_STREAK_COUNT
+        bcc _hrs_dir_ok
+        sec
+        sbc #8
+_hrs_dir_ok:
+        ldx hyp_streak_slot
+        sta hyp_streak_dir,x
+
+        jsr hyperspace_random
+        and #$03
+        ldx hyp_streak_slot
+        sta hyp_streak_age,x
+
+        jsr hyperspace_random
+        and #$03
+        bne _hrs_speed_ok
+        lda #1
+_hrs_speed_ok:
+        ldx hyp_streak_slot
+        sta hyp_streak_speed,x
+        rts
+
+
+hyperspace_draw_one_streak:
+        ldx hyp_streak_slot
+        lda hyp_streak_dir,x
+        sta hyp_streak_dir_tmp
+        lda hyp_streak_age,x
+        lsr
+        and #$07
+        sta hyp_streak_head_stage
+        tax
+        lda hyp_streak_stage_offset,x
+        clc
+        adc hyp_streak_dir_tmp
+        tax
+
+        lda hyp_streak_x_lo,x
+        sta line_x1
+        lda hyp_streak_x_hi,x
+        sta line_x1+1
+        lda hyp_streak_y,x
+        sta line_y1
+
+        lda hyp_streak_head_stage
+        cmp #2
+        bcc _hdos_tail_center
+        sec
+        sbc #2
+        tax
+        lda hyp_streak_stage_offset,x
+        clc
+        adc hyp_streak_dir_tmp
+        tax
+        lda hyp_streak_x_lo,x
+        sta line_x0
+        lda hyp_streak_x_hi,x
+        sta line_x0+1
+        lda hyp_streak_y,x
+        sta line_y0
+        bra _hdos_tail_ready
+
+_hdos_tail_center:
+        lda #160
+        sta line_x0
+        lda #0
+        sta line_x0+1
+        lda #82
+        sta line_y0
+
+_hdos_tail_ready:
+        lda #$01
+        sta line_col
+        jmp draw_line
+
+
+hyperspace_random:
+        lda hyp_streak_seed
+        asl
+        bcc _hr_no_eor
+        eor #$1d
+_hr_no_eor:
+        sta hyp_streak_seed
+        rts
+
+HYPERSPACE_STREAK_COUNT = 24
+HYPERSPACE_STREAK_STAGES = 8
+HYPERSPACE_STREAK_MAX_AGE = 16
+
+hyp_streak_stage_offset:
+        .byte 0, 24, 48, 72, 96, 120, 144, 168
+
+hyp_streak_x_lo:
+        .byte $a0,$a4,$a8,$ab,$ae,$b0,$b1,$b0,$ae,$ab,$a8,$a4,$a0,$9c,$98,$95,$92,$90,$8f,$90,$92,$95,$98,$9c
+        .byte $a0,$a8,$af,$b6,$bc,$c1,$c2,$c1,$bc,$b6,$af,$a8,$a0,$98,$91,$8a,$84,$7f,$7e,$7f,$84,$8a,$91,$98
+        .byte $a0,$ab,$b6,$c1,$ca,$d2,$d3,$d2,$ca,$c1,$b6,$ab,$a0,$95,$8a,$7f,$76,$6e,$6d,$6e,$76,$7f,$8a,$95
+        .byte $a0,$af,$be,$cc,$d8,$e2,$e4,$e2,$d8,$cc,$be,$af,$a0,$91,$82,$74,$68,$5e,$5c,$5e,$68,$74,$82,$91
+        .byte $a0,$b3,$c6,$d7,$e6,$f2,$f5,$f2,$e6,$d7,$c6,$b3,$a0,$8d,$7a,$69,$5a,$4e,$4b,$4e,$5a,$69,$7a,$8d
+        .byte $a0,$b6,$cd,$e2,$f4,$03,$06,$03,$f4,$e2,$cd,$b6,$a0,$8a,$73,$5e,$4c,$3d,$3a,$3d,$4c,$5e,$73,$8a
+        .byte $a0,$ba,$d4,$ed,$02,$14,$17,$14,$02,$ed,$d4,$ba,$a0,$86,$6c,$53,$3e,$2c,$29,$2c,$3e,$53,$6c,$86
+        .byte $a0,$be,$dc,$f8,$10,$24,$28,$24,$10,$f8,$dc,$be,$a0,$82,$64,$48,$30,$1c,$18,$1c,$30,$48,$64,$82
+
+hyp_streak_x_hi:
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$00,$01,$01,$01,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$01,$01,$01,$01,$01,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+        .byte $00,$00,$00,$00,$01,$01,$01,$01,$01,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00,$00
+
+hyp_streak_y:
+        .byte $4a,$4a,$4a,$4b,$4d,$50,$52,$54,$57,$58,$59,$59,$59,$59,$59,$58,$57,$54,$52,$50,$4d,$4b,$4a,$4a
+        .byte $42,$42,$42,$44,$48,$4d,$52,$57,$5c,$5f,$60,$60,$60,$60,$60,$5f,$5c,$57,$52,$4d,$48,$44,$42,$42
+        .byte $3a,$3a,$3b,$3e,$43,$4a,$52,$5a,$61,$66,$66,$66,$66,$66,$66,$66,$61,$5a,$52,$4a,$43,$3e,$3b,$3a
+        .byte $32,$32,$33,$37,$3e,$48,$52,$5c,$66,$6c,$6d,$6d,$6d,$6d,$6d,$6c,$66,$5c,$52,$48,$3e,$37,$33,$32
+        .byte $2a,$2a,$2b,$30,$39,$46,$52,$5e,$6b,$72,$74,$74,$74,$74,$74,$72,$6b,$5e,$52,$46,$39,$30,$2b,$2a
+        .byte $22,$22,$24,$2a,$34,$43,$52,$61,$70,$79,$7a,$7a,$7a,$7a,$7a,$79,$70,$61,$52,$43,$34,$2a,$24,$22
+        .byte $1a,$1a,$1c,$23,$2f,$40,$52,$64,$75,$80,$81,$81,$81,$81,$81,$80,$75,$64,$52,$40,$2f,$23,$1c,$1a
+        .byte $12,$12,$14,$1c,$2a,$3e,$52,$66,$7a,$86,$88,$88,$88,$88,$88,$86,$7a,$66,$52,$3e,$2a,$1c,$14,$12
 
 ;---------------------------------------------------------------------------------------
 ; hyperspace_arrive - rebuild the in-flight scene at the new system.
@@ -3751,6 +3890,13 @@ hyp_count_row:       .byte 0
 hyp_label_row:       .byte 0
 hyp_delay:           .byte 0
 hyp_tunnel_frame:    .byte 0
+hyp_streak_slot:     .byte 0
+hyp_streak_dir_tmp:  .byte 0
+hyp_streak_head_stage:.byte 0
+hyp_streak_seed:     .byte $5a
+hyp_streak_dir:      .fill HYPERSPACE_STREAK_COUNT, 0
+hyp_streak_age:      .fill HYPERSPACE_STREAK_COUNT, 0
+hyp_streak_speed:    .fill HYPERSPACE_STREAK_COUNT, 0
 hyp_jump_distance_lo:.byte 0
 hyp_jump_distance_hi:.byte 0
 jump_saved_speed:    .byte 0
