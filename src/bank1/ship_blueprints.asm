@@ -2,8 +2,8 @@
 ; ship_blueprints.asm - bank-1 ship blueprint data.
 ;
 ; Assembles as a CBM PRG linked at $0000. boot_load_overlays KERNAL-loads this
-; PRG directly into bank 1 with the two-byte PRG header placed at $1FFE, so the
-; body starts at bank-1 $2000. The renderer reads blueprints via
+; PRG into a temporary bank-1 staging area, then DMA-copies the body to bank-1
+; $2000. The renderer reads blueprints via
 ; load_blueprint_to_cache (DMA from bank 1 -> resident blueprint_cache); it
 ; never reads bank 1 directly.
 ;

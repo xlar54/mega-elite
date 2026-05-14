@@ -38,8 +38,15 @@ VIC_SDBDRWD             = $D05C
 VIC4_SCRNPTRLSB         = $D060
 VIC4_SCRNPTRMSB         = $D061
 VIC4_SCRBPTRBNK         = $D062
+VIC4_SCRNPTRMB          = $D063
 VIC4_COLPTRLSB          = $D064
 VIC4_COLPTRMSB          = $D065
+VIC4_COLPTRBNK          = $D066
+VIC4_COLPTRMB           = $D067
+VIC4_CHARPTRLSB         = $D068
+VIC4_CHARPTRMSB         = $D069
+VIC4_CHARPTRBNK         = $D06A
+VIC4_CHARPTRMB          = $D06B
 VIC4_TEXTXPOS           = $D04C
 VIC4_TEXTYPOS           = $D04E
 VIC4_CHRCOUNT           = $D05E
@@ -55,8 +62,12 @@ DIVBUSY                 = $D70F
 ; block at SID + 7*voice. Master volume / filter type is at SID+$18.
 SID                     = $D400
 
-SCREEN_RAM              = $10000
-SCREEN_RAM_ALT          = $12000
+; Runtime display buffers must avoid the C65 KERNAL/DOS variable range at
+; $10000-$11FFF, bank-1 blueprints at $12000, and the color-RAM mirror at
+; $1F800-$1FFFF on real hardware.
+SCREEN_RAM              = $16000
+SCREEN_RAM_ALT          = $16800
+VIC_DEBUG_SHADOW        = SCREEN_RAM_ALT ; normal RAM mirror of key video regs
 CHAR_DATA               = $40000
 CHAR_DATA_ALT           = $50000
 CHAR_CODE_BASE          = $1000

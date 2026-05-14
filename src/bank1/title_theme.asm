@@ -4,7 +4,7 @@
 ; Built as a separate CBM PRG by 64tass and written to disk as THEME.BIN. At boot
 ; the loader KERNAL-LOADs the PRG into chip-RAM staging at $0800 (the PRG header
 ; lands at $0800-$0801), then F018B DMA-copies bytes $0802..end into bank 1 at
-; $1000 (physical $11000). The title music player reads from bank 1 via a 4-byte
+; $5000 (physical $15000). The title music player reads from bank 1 via a 4-byte
 ; ZP pointer using the 45GS02 32-bit indirect addressing mode.
 ;
 ; Source byte count: 2931 bytes (verbatim from upstream C.THEME.bin).

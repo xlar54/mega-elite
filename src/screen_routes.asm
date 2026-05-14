@@ -13,8 +13,8 @@
 ;   OVLTITLE  attract/title loop                          (boot + death restart)
 ;
 ; Bank-1 data PRGs loaded by boot_load_overlays:
-;   THEME.BIN  title music (read by 32-bit indirect from $11000)
-;   BLUEPRNT   ship blueprint table (loaded directly into bank 1)
+;   THEME.BIN  title music (read by 32-bit indirect from $15000)
+;   BLUEPRNT   ship blueprint table (staged high in bank 1, then DMAed to $12000)
 ;=======================================================================================
 
 KERNAL_SETBNK      = $FF6B
@@ -68,16 +68,17 @@ draw_buy_screen         = OVL_WINDOW_BASE + OVLTRADE_EP_BUY
 draw_sell_screen        = OVL_WINDOW_BASE + OVLTRADE_EP_SELL
 draw_equip_screen       = OVL_WINDOW_BASE + OVLEQUIP_EP_EQUIP
 
-; Title music data lives in chip-RAM bank 1 at $1000 (physical $0001_1000).
+; Title music data lives in chip-RAM bank 1 at $5000 (physical $0001_5000).
 ; The 45GS02 player reads via 32-bit indirect through a 4-byte ZP pointer.
 TITLE_MUSIC_BANK   = $01
-TITLE_MUSIC_ADDR   = $1000
+TITLE_MUSIC_ADDR   = $5000
 
 ; Ship blueprints in bank 1 starting at $2000. See render.asm for the
 ; per-blueprint offsets and the blueprint_cache buffer.
 SHIP_BLUEPRINTS_BANK = $01
 SHIP_BLUEPRINTS_ADDR = $2000
-SHIP_BLUEPRINTS_LOAD_ADDR = SHIP_BLUEPRINTS_ADDR - 2 ; PRG header lands before body
+SHIP_BLUEPRINTS_SIZE = $202D            ; body bytes: bank-1 $2000-$402C
+SHIP_BLUEPRINTS_STAGE_ADDR = $D000      ; header/body land at bank-1 $D000-$F02E
 
 
 ;---------------------------------------------------------------------------------------
@@ -249,9 +250,9 @@ ensure_ovltitle_loaded:
 ; current MAP), then F018B DMA-copy the body (skipping the 2-byte PRG header)
 ; into that overlay's Attic slot. Each subsequent overlay's load overwrites
 ; the previous one's bytes in the window, but the Attic copies persist.
-; THEME.BIN is small enough to stage at $0800 and DMA into bank 1; BLUEPRNT is
-; the full SHIPS.bin block, so it KERNAL-LOADs directly into bank 1 with the
-; PRG header placed just before SHIP_BLUEPRINTS_ADDR.
+; THEME.BIN is small enough to stage at $0800 and DMA into bank 1. BLUEPRNT is
+; staged high in bank 1, then its body is DMA-copied to $2000 so the PRG header
+; never lands in the MEGA65/C65 reserved $10000-$11FFF physical range.
 ;---------------------------------------------------------------------------------------
 boot_load_overlays:
         ; --- OVLNAV ---
@@ -427,12 +428,26 @@ _blo_skip_ovltitle:
         ldy #>blueprnt_name
         jsr KERNAL_SETNAM
         lda #$40
-        ldx #<SHIP_BLUEPRINTS_LOAD_ADDR
-        ldy #>SHIP_BLUEPRINTS_LOAD_ADDR
+        ldx #<SHIP_BLUEPRINTS_STAGE_ADDR
+        ldy #>SHIP_BLUEPRINTS_STAGE_ADDR
         jsr KERNAL_LOAD
+        bcs _blo_skip_blueprnt
+        lda #$00
+        sta $D707
+        .byte $80, $00
+        .byte $81, $00
+        .byte $00
+        .byte $00
+        .word SHIP_BLUEPRINTS_SIZE
+        .word SHIP_BLUEPRINTS_STAGE_ADDR + 2
+        .byte SHIP_BLUEPRINTS_BANK
+        .word SHIP_BLUEPRINTS_ADDR
+        .byte SHIP_BLUEPRINTS_BANK
+        .byte $00
+        .word $0000
 _blo_skip_blueprnt:
 
-        ; --- THEME.BIN (title music) -> bank 1 $1000 ---
+        ; --- THEME.BIN (title music) -> bank 1 $5000 ---
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK

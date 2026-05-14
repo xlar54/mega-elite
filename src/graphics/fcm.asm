@@ -86,20 +86,25 @@ _ssm_setup_pointers:
         sta VIC4_SCRNPTRMSB
         lda #`SCREEN_RAM
         sta VIC4_SCRBPTRBNK
-        stz $D063
+        lda #$00
+        sta VIC4_SCRNPTRMB
 
         ; Color RAM pointer
         lda #$00
         sta VIC4_COLPTRLSB
         sta VIC4_COLPTRMSB
+        sta VIC4_COLPTRBNK
+        sta VIC4_COLPTRMB
 
         ; CHARPTR = $2D800 (ROM charset for PETSCII)
         lda #$00
-        sta $D068
+        sta VIC4_CHARPTRLSB
         lda #$d8
-        sta $D069
+        sta VIC4_CHARPTRMSB
         lda #$02
-        sta $D06A
+        sta VIC4_CHARPTRBNK
+        lda #$00
+        sta VIC4_CHARPTRMB
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -109,12 +114,59 @@ _ssm_screen_on:
         lda $D011
         ora #%00010000          ; set DEN
         sta $D011
-        rts
+        jmp shadow_video_regs
 
 _ssm_screen_off:
         lda $D011
         and #%11101111          ; clear DEN
         sta $D011
+        rts
+
+;---------------------------------------------------------------------------------------
+; shadow_video_regs - Mirror key VIC-IV state into normal RAM for hardware monitor use.
+;
+; $16800-$16817 mirrors $D054-$D06B. Extra one-off state follows:
+;   $16818 = $D07B (display rows)
+;   $16819 = $D031 (VIC-III control)
+;   $1681A = $D011 (VIC-II control 1)
+;   $1681B = $D016 (VIC-II control 2)
+;---------------------------------------------------------------------------------------
+shadow_video_regs:
+        lda #<VIC_DEBUG_SHADOW
+        sta PTR
+        lda #>VIC_DEBUG_SHADOW
+        sta PTR+1
+        lda #`VIC_DEBUG_SHADOW
+        sta PTR+2
+        lda #0
+        sta PTR+3
+        ldx #0
+_svr_loop:
+        lda VIC4_CTRL,x                 ; $D054..$D06B
+        ldz #0
+        sta [PTR],z
+        inc PTR
+        bne _svr_next
+        inc PTR+1
+        bne _svr_next
+        inc PTR+2
+_svr_next:
+        inx
+        cpx #$18
+        bne _svr_loop
+
+        lda VIC4_DISPROWS
+        ldz #0
+        sta [PTR],z
+        lda VIC3_CTRL
+        ldz #1
+        sta [PTR],z
+        lda $D011
+        ldz #2
+        sta [PTR],z
+        lda $D016
+        ldz #3
+        sta [PTR],z
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -157,15 +209,17 @@ restore_default_screen:
         sta VIC4_SCRNPTRMSB
         lda #$00
         sta VIC4_SCRBPTRBNK
-        stz $D063
+        sta VIC4_SCRNPTRMB
 
         ; Restore CHARPTR to ROM charset ($2D000)
         lda #$00
-        sta $D068
+        sta VIC4_CHARPTRLSB
         lda #$D0
-        sta $D069
+        sta VIC4_CHARPTRMSB
         lda #$02
-        sta $D06A
+        sta VIC4_CHARPTRBNK
+        lda #$00
+        sta VIC4_CHARPTRMB
 
         ; Restore DISPROWS
         lda #25

@@ -355,14 +355,14 @@ _es_done:
 ;---------------------------------------------------------------------------------------
 ; Title-screen music. Dave Dunn's original Elite background-music interpreter,
 ; trimmed to the title-screen use case. The packed music data lives in chip-RAM
-; bank 1 at $1000 (physical $0001_1000); the player reads it via 32-bit indirect
-; addressing through a 4-byte ZP pointer (45GS02 `lda [zp],z`), so the music
-; data stays out of chip-RAM bank 0 entirely.
+; bank 1 at TITLE_MUSIC_ADDR; the player reads it via 32-bit indirect addressing
+; through a 4-byte ZP pointer (45GS02 `lda [zp],z`), so the music data stays out
+; of chip-RAM bank 0 entirely.
 ;---------------------------------------------------------------------------------------
 TITLE_MUSIC_ZP        = $F4             ; 4-byte ZP pointer at $F4-$F7
-TITLE_MUSIC_INIT_LO   = $FF             ; bank-1 $1000-1 = $0FFF (predecremented;
-TITLE_MUSIC_INIT_HI   = $0F             ; fetch_byte pre-increments before each read)
-TITLE_MUSIC_BANK_BYTE = $01             ; bank 1 of MB 0
+TITLE_MUSIC_INIT_LO   = <(TITLE_MUSIC_ADDR - 1)
+TITLE_MUSIC_INIT_HI   = >(TITLE_MUSIC_ADDR - 1)
+TITLE_MUSIC_BANK_BYTE = TITLE_MUSIC_BANK
 TITLE_MUSIC_MB_BYTE   = $00             ; megabyte 0
 
 title_music_start:
@@ -381,9 +381,9 @@ _tms_clear:
         dex
         bne _tms_clear                  ; match upstream: clear SID+$01..+$18
 
-        ; Point the 4-byte ZP pointer at bank-1 $0FFF (pre-decremented;
+        ; Point the 4-byte ZP pointer just before TITLE_MUSIC_ADDR;
         ; title_music_fetch_byte pre-increments before each read so the first
-        ; byte fetched is at bank-1 $1000).
+        ; byte fetched is the first byte of the packed theme.
         lda #TITLE_MUSIC_INIT_LO
         sta TITLE_MUSIC_ZP
         lda #TITLE_MUSIC_INIT_HI
@@ -525,9 +525,9 @@ title_music_ro7:
 title_music_ro9:
         lda #0
         sta title_music_bd_buff
-        lda #TITLE_MUSIC_INIT_LO        ; reset the music pointer back to
-        sta TITLE_MUSIC_ZP              ; the predecremented start ($0FFF in
-        lda #TITLE_MUSIC_INIT_HI        ; bank 1).
+        lda #TITLE_MUSIC_INIT_LO        ; reset the music pointer back to the
+        sta TITLE_MUSIC_ZP              ; predecremented start in bank 1.
+        lda #TITLE_MUSIC_INIT_HI
         sta TITLE_MUSIC_ZP+1
         jmp title_music_skip1
 
