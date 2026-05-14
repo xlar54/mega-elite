@@ -334,3 +334,5 @@ fill_hline = draw_line
         .include "graphics/rectangle.asm"
         .include "graphics/circle.asm"
         .include "graphics/ellipse.asm"
+
+        .cerror * >= OVL_WINDOW_BASE, "resident image overlaps OVL_WINDOW_BASE"

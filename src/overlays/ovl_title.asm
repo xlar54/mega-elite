@@ -21,4 +21,4 @@ ovl_title_entry:
 
         .include "title_screen.asm"
 
-        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLTITLE overflows OVL_WINDOW ($A600..$BFFF). Move code or split further."
+        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLTITLE overflows OVL_WINDOW. Move code or split further."

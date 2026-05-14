@@ -315,14 +315,16 @@ _dl_done:
 ; THIS slot.
 ;
 ; Projection reuses project_rotated with rx = ry = rz = 0 (= ship centre) and
-; cb_idx = ENEMY_FIRE_VIS_SLOT (vertex_screen_* slot 27, past every blueprint).
-; project_rotated marks the slot invalid if the ship is behind the camera or
-; too close to the near plane, in which case the line is skipped entirely.
+; cb_idx = ENEMY_FIRE_VIS_SLOT. This runs after the ship edge walk, so it can
+; safely reuse vertex scratch. project_rotated marks the slot invalid if the
+; ship is behind the camera or too close to the near plane, in which case the
+; line is skipped entirely.
 ;
 ; The cockpit-viewport plot clip set up earlier in animate_cobra keeps the line
 ; from bleeding over the dashboard chrome.
 ;---------------------------------------------------------------------------------------
 draw_enemy_laser:
+        stx del_slot
         lda ship_fire_visible,x
         beq _del_done
         dec ship_fire_visible,x
@@ -351,6 +353,7 @@ draw_enemy_laser:
         ; Impact endpoint: x in a lower-middle band of the cockpit window.
         ; Hits and misses both avoid the viewport corners; the tactics code
         ; decides separately whether this visible shot damages the player.
+        ldx del_slot
         lda ship_fire_x_lo,x
         sta line_x1
         lda #0
@@ -382,7 +385,10 @@ draw_enemy_laser:
         lda #0
         sta plot_clip_enabled
 _del_done:
+        ldx del_slot
         rts
+
+del_slot: .byte 0
 
 
 ;---------------------------------------------------------------------------------------
@@ -669,25 +675,39 @@ _rsb_have_col:
 
 
 ;---------------------------------------------------------------------------------------
-; redraw_fs_bar - repaint the front-shield gauge after collision damage.
+; redraw_fs_bar / redraw_as_bar - repaint one shield gauge after damage.
 ;
-; FS is normally part of the static dashboard, unlike SP/RL/DC/AL which are
-; refreshed every flight frame. Station bumps can change dash_left_levels[0]
-; mid-flight, so erase and redraw just that row when damage is actually applied.
+; Shields are normally part of the static dashboard, unlike SP/RL/DC/AL which
+; are refreshed every flight frame. Station bumps and enemy lasers can change
+; dash_left_levels[0..1] mid-flight, so erase and redraw only the damaged row.
 ;---------------------------------------------------------------------------------------
 redraw_fs_bar:
+        ldx #0
+        bra redraw_shield_bar
+
+redraw_as_bar:
+        ldx #1
+
+redraw_shield_bar:
+        stx rsb_shield_idx
         lda bitmap_draw_bank
         pha
         lda #`CHAR_DATA
         sta bitmap_draw_bank
 
-        ; Erase the FS bar at max width.
+        ; Erase the shield bar at max width.
+        ldx rsb_shield_idx
+        txa
+        asl
+        asl
+        asl
+        clc
+        adc #DASH_BAR_Y0
+        sta rect_y
         lda #DASH_LBAR_X
         sta rect_x
         lda #0
         sta rect_x+1
-        lda #DASH_BAR_Y0
-        sta rect_y
         lda #DASH_GAUGE_W
         sta rect_w
         lda #0
@@ -699,8 +719,9 @@ redraw_fs_bar:
         sec
         jsr draw_rect
 
-        ; Draw current front-shield fill.
-        lda dash_left_levels
+        ; Draw current shield fill.
+        ldx rsb_shield_idx
+        lda dash_left_levels,x
         cmp #DASH_GAUGE_W+1
         bcc _rfs_width_ok
         lda #DASH_GAUGE_W
@@ -716,6 +737,8 @@ _rfs_width_ok:
         pla
         sta bitmap_draw_bank
         rts
+
+rsb_shield_idx: .byte 0
 
 
 ;---------------------------------------------------------------------------------------

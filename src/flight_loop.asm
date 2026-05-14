@@ -174,20 +174,28 @@ STATION_SECURITY_MOUTH_OFFSET = 160     ; Coriolis slot face offset along statio
 ENEMY_FIRE_RATE_MASK = $0f              ; hostile ships fire on mcnt & mask == 0 (~3 Hz)
 ENEMY_FIRE_DAMAGE   = 1                 ; FS-then-energy damage per enemy laser hit
 ENEMY_FIRE_VIS_FRAMES = 4               ; frames an enemy laser line stays visible after a shot
-ENEMY_FIRE_VIS_SLOT = 27                ; reuse the last (unused) vertex_screen slot for the muzzle projection
+ENEMY_FIRE_VIS_SLOT = 0                 ; draw_enemy_laser reuses vertex scratch after ship rendering
 ENEMY_FIRE_VIS_COLOR = $02              ; red (PETSCII red == colour 2)
 ENEMY_FIRE_IMPACT_Y = COBRA_VP_BOT      ; enemy lasers terminate near the bottom viewport
 ENEMY_FIRE_HIT_X_BASE = COBRA_CX - 20   ; real hits land within +/-20 px of centre
 ENEMY_FIRE_MISS_LEFT_X_BASE = COBRA_CX - 64
 ENEMY_FIRE_MISS_RIGHT_X_BASE = COBRA_CX + 33
+ENEMY_FIRE_RANGE_MASK = %11100000       ; original TACTICS: x_hi|y_hi|z_hi must be < $20
 STATION_LASER_HIT_RADIUS = 224          ; broad body cone for angering the station
 DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a hit
 DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
 ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
 ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
 ENCOUNTER_POLICE_WANTED_CUTOFF = 64     ; wanted commanders attract cops more often
+ENCOUNTER_POLICE_FUGITIVE_CUTOFF = 128  ; fugitives attract cops roughly twice as often
+ENCOUNTER_LONE_HOSTILE_CUTOFF = 100     ; below this: hunter; otherwise: pirate pack
 ENCOUNTER_HOSTILE_SPEED = 8             ; pirates close faster than traders
 ENCOUNTER_HOSTILE_AI    = %11000001     ; AI on, hostile/aggressive enough to chase
+ENCOUNTER_AGGRESSIVE_AI = %01000000     ; original byte #32 aggression bit
+ENCOUNTER_PACIFIED_AI_MASK = %10000001  ; safe-zone pirates keep only passive AI bits
+ENCOUNTER_HOSTILE_NEWB = %00000100      ; NEWB bit 2 = hostile
+ENCOUNTER_PIRATE_NEWB = %00001000       ; NEWB bit 3 = pirate
+ENCOUNTER_HOSTILE_PIRATE_NEWB = %00001100
 ENCOUNTER_FRIENDLY_NEWB = %00100000     ; innocent bystander/trader-style traffic
 
 COBRA_VP_TOP    = 16                    ; viewport bounds for edge clipping
@@ -1547,19 +1555,22 @@ _rsl_done:
 ; combat_register_kill - count confirmed ship kills toward combat rating.
 ;
 ; Original Elite tracks a commander kill counter and derives the visible rank
-; from thresholds. This first pass counts actual ship kills (Cobra, Sidewinder,
-; Viper) and leaves cargo/alloy/celestial objects out. Bounties and special
-; Thargoid/asteroid handling are still separate TODOs.
+; from thresholds. Count actual ship kills and leave cargo/alloy/junk/celestial
+; objects out. Bounties and special Thargoid/asteroid handling are still
+; separate TODOs.
 ;---------------------------------------------------------------------------------------
 combat_register_kill:
         stx crk_slot
         lda FRIN,x
         cmp #SHIP_TYPE_COBRA
-        beq _crk_count
-        cmp #SHIP_TYPE_SIDEWINDER
-        beq _crk_count
-        cmp #SHIP_TYPE_VIPER
-        beq _crk_count
+        bcc _crk_done
+        cmp #SHIP_TYPE_COUGAR+1
+        bcs _crk_done
+        cmp #SHIP_TYPE_ROCK_HERMIT
+        beq _crk_done
+        bra _crk_count
+
+_crk_done:
         ldx crk_slot
         rts
 
@@ -1781,9 +1792,9 @@ station_security_done:
 ; Upstream only considers new traffic when the main-loop counter wraps, then
 ; tries benign traffic/junk, police, and extra vessels weighted by government.
 ; This first playable slice keeps the same cadence and danger weighting with
-; the ship types we currently have loaded:
-;   * friendly Cobra/Sidewinder traffic: AI disabled, NEWB innocent bit set
-;   * pirate Cobra/Sidewinder traffic: AI enabled + NEWB hostile bit set
+; the original SHIPS.bin roster now loaded:
+;   * friendly trader/shuttle traffic: AI disabled, NEWB innocent bit set
+;   * pirate pack and hunter traffic: AI enabled + NEWB hostile bit set
 ;   * wanted commanders can also attract Vipers
 ;
 ; Station security Vipers are still handled by station_update_security above.
@@ -1792,93 +1803,234 @@ maybe_spawn_encounter:
         lda mcnt
         bne _mse_done                   ; only once per 256 flight frames
 
-        lda encounter_delay
-        beq _mse_can_try
-        dec encounter_delay
-        rts
-
-_mse_can_try:
         lda station_safe_zone
         bne _mse_done                   ; original skips ambient spawns in S zone
 
-        jsr find_free_ship_slot
-        bcc _mse_done
-        stx encounter_slot
+        jsr encounter_try_benign
+        bcs _mse_done
 
-        ; Wanted commanders get occasional police attention. We only have the
-        ; coarse legal-status enum so far, so offender/fugitive share a simple
-        ; Viper chance until full FIST/BAD state lands.
-        lda commander_legal_status
-        beq _mse_not_wanted
-        jsr encounter_random
-        cmp #ENCOUNTER_POLICE_WANTED_CUTOFF
-        bcs _mse_not_wanted
+        jsr encounter_try_police
+        bcs _mse_done
 
-        ldx encounter_slot
-        lda #SHIP_TYPE_VIPER
-        jsr spawn_ship
-        ldx encounter_slot
-        jsr mark_ship_hostile
-        ldx encounter_slot
-        jsr orient_ship_toward_player
-        lda #1
-        sta encounter_delay
+        lda encounter_delay
+        beq _mse_can_try_extra
+        dec encounter_delay
         rts
 
-_mse_not_wanted:
+_mse_can_try_extra:
+        jsr encounter_try_extra_vessels
+_mse_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; encounter_try_benign - low-rate friendly traffic, TT100-style 13% gate.
+; Asteroids/cargo are not general ambient encounters yet, so use trader and
+; shuttle-style ship blueprints here.
+;
+; Returns: C set if a ship spawned, C clear otherwise.
+;---------------------------------------------------------------------------------------
+encounter_try_benign:
+        jsr encounter_random
+        cmp #ENCOUNTER_BENIGN_CUTOFF
+        bcs _etb_no_spawn
+
+        jsr encounter_choose_trader_type
+        jsr encounter_spawn_friendly_type
+        bcc _etb_no_spawn
+
+        lda #1
+        sta encounter_delay
+        sec
+        rts
+
+_etb_no_spawn:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; encounter_try_police - wanted commanders attract Vipers. This is the first
+; coarse slice of the original BAD/FIST police logic: offenders have a modest
+; chance, fugitives have a larger one.
+;
+; Returns: C set if a Viper spawned, C clear otherwise.
+;---------------------------------------------------------------------------------------
+encounter_try_police:
+        lda commander_legal_status
+        beq _etp_no_spawn
+        cmp #LEGAL_FUGITIVE
+        beq _etp_fugitive
+
+        jsr encounter_random
+        cmp #ENCOUNTER_POLICE_WANTED_CUTOFF
+        bra _etp_check_roll
+
+_etp_fugitive:
+        jsr encounter_random
+        cmp #ENCOUNTER_POLICE_FUGITIVE_CUTOFF
+
+_etp_check_roll:
+        bcs _etp_no_spawn
+
+        lda #SHIP_TYPE_VIPER
+        jsr encounter_spawn_hostile_type
+        bcc _etp_no_spawn
+
+        lda #1
+        sta encounter_delay
+        sec
+        rts
+
+_etp_no_spawn:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; encounter_try_extra_vessels - hostile random ships. Mirrors the original
+; "extra vessels" shape: a delay byte, a 35% roll, and a government gate where
+; anarchy/feudal systems let many more hostiles through. Lone hunters use the
+; bounty-hunter set; pirate packs use the original
+; contiguous Sidewinder..Cobra Mk III pirate pack range.
+;
+; Returns: C set if at least one ship spawned, C clear otherwise.
+;---------------------------------------------------------------------------------------
+encounter_try_extra_vessels:
         ; Dangerous systems spawn pirates more often. This mirrors the
         ; original shape: first a 35% "extra vessels" chance, then a
         ; government gate where low government numbers let more ships through.
         jsr encounter_random
         sta encounter_roll
         cmp #ENCOUNTER_HOSTILE_CUTOFF
-        bcs _mse_try_benign
+        bcs _ete_no_spawn
 
+        lda current_government
+        beq _ete_allowed
         lda encounter_roll
         and #7
         cmp current_government
-        bcc _mse_try_benign
+        bcc _ete_no_spawn
 
+_ete_allowed:
         jsr encounter_random
-        and #1
-        beq _mse_pirate_sidewinder
-        lda #SHIP_TYPE_COBRA
-        bra _mse_spawn_hostile
-_mse_pirate_sidewinder:
-        lda #SHIP_TYPE_SIDEWINDER
-_mse_spawn_hostile:
+        cmp #ENCOUNTER_LONE_HOSTILE_CUTOFF
+        bcs _ete_pirate_pack
+
+        jsr encounter_choose_hunter_type
+        jsr encounter_spawn_hostile_type
+        bcc _ete_no_spawn
+
+        lda #2
+        sta encounter_delay
+        sec
+        rts
+
+_ete_pirate_pack:
+        jsr encounter_random
+        and #3
+        clc
+        adc #1
+        sta encounter_pack_count
+        lda #0
+        sta encounter_spawn_count
+
+_ete_pack_loop:
+        jsr encounter_choose_pirate_type
+        jsr encounter_spawn_hostile_type
+        bcc _ete_pack_done
+
         ldx encounter_slot
+        jsr mark_ship_pirate
+        inc encounter_spawn_count
+        dec encounter_pack_count
+        bne _ete_pack_loop
+
+_ete_pack_done:
+        lda encounter_spawn_count
+        beq _ete_no_spawn
+
+        lda #2
+        sta encounter_delay
+        sec
+        rts
+
+_ete_no_spawn:
+        clc
+        rts
+
+
+encounter_choose_trader_type:
+        jsr encounter_random
+        and #7
+        tax
+        lda encounter_trader_types,x
+        rts
+
+
+encounter_choose_hunter_type:
+        jsr encounter_random
+        and #7
+        tax
+        lda encounter_hunter_types,x
+        rts
+
+
+encounter_choose_pirate_type:
+        jsr encounter_random
+        and #7
+        clc
+        adc #SHIP_TYPE_SIDEWINDER       ; Sidewinder..Cobra Mk III pirate
+        rts
+
+
+encounter_trader_types:
+        .byte SHIP_TYPE_COBRA, SHIP_TYPE_PYTHON, SHIP_TYPE_BOA, SHIP_TYPE_ANACONDA
+        .byte SHIP_TYPE_SHUTTLE, SHIP_TYPE_TRANSPORTER, SHIP_TYPE_COBRA, SHIP_TYPE_PYTHON
+
+encounter_hunter_types:
+        .byte SHIP_TYPE_COBRA_PIRATE, SHIP_TYPE_ASP_MK2, SHIP_TYPE_PYTHON_PIRATE
+        .byte SHIP_TYPE_FER_DE_LANCE, SHIP_TYPE_MORAY, SHIP_TYPE_ASP_MK2
+        .byte SHIP_TYPE_PYTHON_PIRATE, SHIP_TYPE_FER_DE_LANCE
+
+
+encounter_spawn_hostile_type:
+        sta encounter_type
+        jsr find_free_ship_slot
+        bcc _esht_no_slot
+        stx encounter_slot
+
+        ldx encounter_slot
+        lda encounter_type
         jsr spawn_ship
         ldx encounter_slot
         jsr mark_ship_hostile
         ldx encounter_slot
         jsr orient_ship_toward_player
-        lda #2
-        sta encounter_delay
+        sec
         rts
 
-_mse_try_benign:
-        ; Low-rate friendly traffic. Asteroids/cargo are not general ambient
-        ; encounters yet, so use the two loaded ship blueprints as traders.
-        jsr encounter_random
-        cmp #ENCOUNTER_BENIGN_CUTOFF
-        bcs _mse_done
+_esht_no_slot:
+        clc
+        rts
 
-        jsr encounter_random
-        and #1
-        beq _mse_friendly_sidewinder
-        lda #SHIP_TYPE_COBRA
-        bra _mse_spawn_friendly
-_mse_friendly_sidewinder:
-        lda #SHIP_TYPE_SIDEWINDER
-_mse_spawn_friendly:
+
+encounter_spawn_friendly_type:
+        sta encounter_type
+        jsr find_free_ship_slot
+        bcc _esft_no_slot
+        stx encounter_slot
+
         ldx encounter_slot
+        lda encounter_type
         jsr spawn_ship
         ldx encounter_slot
         jsr mark_ship_friendly
-        lda #1
-        sta encounter_delay
-_mse_done:
+        sec
+        rts
+
+_esft_no_slot:
+        clc
         rts
 
 
@@ -1902,7 +2054,7 @@ mark_ship_hostile:
 
         ldy #INWK_NEWB
         lda (cur_pos_ptr),y
-        ora #%00000100                  ; NEWB bit 2 = hostile
+        ora #ENCOUNTER_HOSTILE_NEWB
         sta (cur_pos_ptr),y
 
         ldy #INWK_SPEED
@@ -1914,6 +2066,22 @@ mark_ship_hostile:
 _msh_speed_ok:
         lda #COND_RED
         sta commander_condition
+        ldx mark_ship_slot
+        rts
+
+
+mark_ship_pirate:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        ora #ENCOUNTER_PIRATE_NEWB
+        sta (cur_pos_ptr),y
+
         ldx mark_ship_slot
         rts
 
@@ -1966,6 +2134,9 @@ encounter_seed:  .byte $5a
 encounter_delay: .byte 0
 encounter_slot:  .byte 0
 encounter_roll:  .byte 0
+encounter_pack_count:.byte 0
+encounter_spawn_count:.byte 0
+encounter_type:  .byte 0
 rsl_slot:       .byte 0
 crk_slot:       .byte 0
 mark_ship_slot:  .byte 0
@@ -3123,12 +3294,12 @@ _paed_survived:
 ;---------------------------------------------------------------------------------------
 ; player_apply_laser_hit - hostile-ship laser strike against the player.
 ;
-; Apply ENEMY_FIRE_DAMAGE first to the forward shield bar, then spill any
-; remainder into the right-panel energy banks via player_apply_energy_damage,
-; matching the OOPS path used by station-bump damage. Plays the same audio
-; cue (sound #1) as the bump-shield hit. Sets enemy_kill_pending if the hit
-; drains all energy banks; animate_cobra resolves the actual death sequence
-; on the next iteration so we never tear out of the active tactics loop.
+; Apply ENEMY_FIRE_DAMAGE first to the front or aft shield bar depending on
+; enemy_laser_rear_hit, then spill any remainder into the right-panel energy
+; banks via player_apply_energy_damage. Plays the same audio cue (sound #1) as
+; the bump-shield hit. Sets enemy_kill_pending if the hit drains all energy
+; banks; animate_cobra resolves the actual death sequence on the next
+; iteration so we never tear out of the active tactics loop.
 ;---------------------------------------------------------------------------------------
 player_apply_laser_hit:
         lda #1                          ; shield/laser-hit screech
@@ -3139,19 +3310,42 @@ player_apply_laser_hit:
 
         lda #ENEMY_FIRE_DAMAGE
         sta psb_damage
+        lda enemy_laser_rear_hit
+        bne _palh_aft
+
+        ; Front-half hostile fire hits the forward shield.
         lda dash_left_levels            ; FS bar
         cmp psb_damage
-        bcc _palh_spill
+        bcc _palh_front_spill
         sec
         sbc psb_damage
         sta dash_left_levels
         jmp redraw_fs_bar               ; tail call
 
-_palh_spill:
-        sta psb_tmp                     ; remaining damage = damage - old FS
+_palh_front_spill:
+        sta psb_tmp                     ; old FS width; remainder computed below
         lda #0
         sta dash_left_levels
         jsr redraw_fs_bar
+        bra _palh_spill_to_energy
+
+_palh_aft:
+        ; Rear-half hostile fire hits the aft shield.
+        lda dash_left_levels+1          ; AS bar
+        cmp psb_damage
+        bcc _palh_aft_spill
+        sec
+        sbc psb_damage
+        sta dash_left_levels+1
+        jmp redraw_as_bar               ; tail call
+
+_palh_aft_spill:
+        sta psb_tmp                     ; old AS width; remainder computed below
+        lda #0
+        sta dash_left_levels+1
+        jsr redraw_as_bar
+
+_palh_spill_to_energy:
         sec
         lda psb_damage
         sbc psb_tmp
@@ -3164,6 +3358,7 @@ _palh_done:
         rts
 
 enemy_kill_pending: .byte 0
+enemy_laser_rear_hit:.byte 0
 damage_border_flash: .byte 0
 
 
@@ -3557,6 +3752,7 @@ reset_new_commander_state:
         lda #EQUIP_FRONT_PULSE
         sta commander_equipment_flags
 
+        lda #0
         ldx #COMMANDER_CARGO_SLOTS-1
 _rncs_clear_cargo:
         sta commander_cargo,x

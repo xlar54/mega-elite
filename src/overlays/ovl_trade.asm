@@ -23,4 +23,4 @@ ovl_trade_entry:
         .include "dock_helpers.asm"
         .include "trade_strings.asm"
 
-        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLTRADE overflows OVL_WINDOW ($A600..$BFFF). Move code or split further."
+        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLTRADE overflows OVL_WINDOW. Move code or split further."

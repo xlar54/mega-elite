@@ -20,4 +20,4 @@ ovl_status_entry:
 
         .include "status_screen.asm"
 
-        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLSTAT overflows OVL_WINDOW ($A600..$BFFF). Move code or split further."
+        .cerror * > OVL_WINDOW_BASE + OVL_WINDOW_SIZE, "OVLSTAT overflows OVL_WINDOW. Move code or split further."

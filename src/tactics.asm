@@ -4,8 +4,8 @@
 ; Simplified port of Elite TACTICS Part 7. The original game has seven parts
 ; covering aggression vs. evasion, escape pods, missile launching, energy
 ; management, and aim-and-fire; this is the chase-and-fire slice: ships with
-; byte #32 bit 7 set rotate toward the player, and ships with NEWB bit 2 set
-; can fire into the player's front shield.
+; byte #32 bit 7 and the aggression bit set rotate toward the player, and
+; ships with NEWB bit 2 set can fire into the player's front or aft shield.
 ;
 ; Per ship per frame:
 ;
@@ -65,12 +65,37 @@ tactics_update:
         sta cur_self_ptr+1
 
         ; Upstream MVEIT only calls TACTICS for ships whose AI byte has bit 7
-        ; set. Keep friendly/trader traffic from chasing the player unless
+        ; set, but Part 3 can clear the aggression bits while leaving bit 7
+        ; alive. Keep friendly/passive traffic from chasing the player unless
         ; combat code or spawn code explicitly wakes it up.
         ldy #INWK_AI
         lda (cur_pos_ptr),y
-        bpl _tu_no_fire
+        bmi _tu_ai_on
+        jmp _tu_no_fire
 
+_tu_ai_on:
+        and #ENCOUNTER_AGGRESSIVE_AI
+        bne _tu_maybe_safe_zone_pirate
+        jmp _tu_no_fire
+
+_tu_maybe_safe_zone_pirate:
+        ; Original TACTICS Part 3 pacifies hostile pirates in station space:
+        ; once SSPR is set, a pirate loses the aggression bits in byte #32 and
+        ; stops attacking. Vipers and bounty hunters do not take this path.
+        lda station_safe_zone
+        beq _tu_active_ai
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #ENCOUNTER_HOSTILE_PIRATE_NEWB
+        cmp #ENCOUNTER_HOSTILE_PIRATE_NEWB
+        bne _tu_active_ai
+        ldy #INWK_AI
+        lda (cur_pos_ptr),y
+        and #ENCOUNTER_PACIFIED_AI_MASK
+        sta (cur_pos_ptr),y
+        jmp _tu_no_fire
+
+_tu_active_ai:
         jsr compute_effective_orientation
 
         ; --- v = -ship_pos (hi-byte magnitudes; flip the sign bit per axis).
@@ -273,19 +298,28 @@ _tu_roll_done:
 
         ;-------------------------------------------------------------------
         ; Hostile-ship laser fire. Only ships flagged hostile via NEWB bit 2
-        ; shoot, only while in front of the player, and only when the ship's
-        ; nose is within roughly 30 degrees of the player. Once inside that
-        ; cone, an individual shot can still miss; hits are the only shots
+        ; shoot, only inside the original high-byte range cube, and only when
+        ; the ship's nose is within roughly 30 degrees of the player.
+        ; Front-half shots drain FS; rear-half shots drain AS. Once inside the
+        ; aim cone, an individual shot can still miss; hits are the only shots
         ; allowed to land in the bottom-centre +/-20px band.
         ;-------------------------------------------------------------------
         ldy #INWK_NEWB
         lda (cur_pos_ptr),y
-        and #$04                                ; bit 2 = hostile
+        and #ENCOUNTER_HOSTILE_NEWB
         beq _tu_no_fire
 
-        ldy #INWK_Z_SGN
+        ; Original TACTICS Part 6 gates enemy laser checks with:
+        ; (x_hi | y_hi | z_hi) & %11100000 == 0. It is a cube-shaped
+        ; high-byte range check, not a true distance calculation.
+        ldy #INWK_X_HI
         lda (cur_pos_ptr),y
-        bmi _tu_no_fire                         ; behind us, no shot
+        ldy #INWK_Y_HI
+        ora (cur_pos_ptr),y
+        ldy #INWK_Z_HI
+        ora (cur_pos_ptr),y
+        and #ENEMY_FIRE_RANGE_MASK
+        bne _tu_no_fire
 
         lda mcnt
         and #ENEMY_FIRE_RATE_MASK
@@ -367,9 +401,14 @@ _tu_store_fire_x:
         lda tac_fire_hit
         beq _tu_no_fire
 
-        ; player_apply_laser_hit applies ENEMY_FIRE_DAMAGE to the FS shield,
-        ; spilling into the energy banks, and sets enemy_kill_pending for the
-        ; main loop to consume on the next iteration if energy is exhausted.
+        ; player_apply_laser_hit applies ENEMY_FIRE_DAMAGE to the appropriate
+        ; fore/aft shield, spilling into the energy banks, and sets
+        ; enemy_kill_pending for the main loop to consume on the next
+        ; iteration if energy is exhausted.
+        ldy #INWK_Z_SGN
+        lda (cur_pos_ptr),y
+        and #$80
+        sta enemy_laser_rear_hit
         jsr player_apply_laser_hit
 _tu_no_fire:
         rts
@@ -388,7 +427,7 @@ _tu_no_fire:
 tactics_break_turn_deadlock:
         ldy #INWK_NEWB
         lda (cur_pos_ptr),y
-        and #$04
+        and #ENCOUNTER_HOSTILE_NEWB
         beq _tbtd_done
 
         lda tac_nose_sgn
@@ -434,7 +473,7 @@ _tbtd_done:
 tactics_update_acceleration:
         ldy #INWK_NEWB
         lda (cur_pos_ptr),y
-        and #$04
+        and #ENCOUNTER_HOSTILE_NEWB
         beq _tua_clear
 
         lda tac_nose_sgn

@@ -99,12 +99,16 @@ Last updated: 2026-05-12
       entry, turns the condition red, and launches a hostile Viper from the
       station using the bank-1 Viper blueprint. Ambient encounter spawning now
       follows the original TT100 shape at the 256-frame cadence: friendly
-      Cobra/Sidewinder traffic can appear with AI disabled, while pirate
-      Cobra/Sidewinder encounters and wanted-commander Vipers get AI enabled,
-      NEWB hostile bit 2 set, chase the player, and fire into the front
-      shields/energy. The fixed launch/hyperspace dummy combat ships are gone.
-      Still TODO: full original FIST/BAD pirate-pack/cops/bounty-hunter mix and
-      legal-status consequences for killing cops/innocents.
+      trader/shuttle traffic can appear with AI disabled; wanted commanders
+      attract Vipers; and the extra-vessel path uses the original 35% roll,
+      government gate, bounty-hunter set, and Sidewinder-through-pirate-Cobra
+      pack range from the full SHIPS.bin roster. Hostiles get AI enabled, NEWB
+      hostile bit 2 set, chase the player, obey the original laser range cube,
+      and fire into the front or aft shields/energy based on relative position.
+      The fixed launch/hyperspace dummy combat ships are gone. Still TODO: full
+      original FIST/BAD cop weighting, more simultaneous dynamic ship slots,
+      Thargoid/mission special cases, and legal-status consequences for killing
+      cops/innocents.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -509,25 +513,25 @@ changes. Manual references in parentheses.
 The renderer + scanner are slot-driven, so adding ships is a data + AI job.
 Manual chapter 6 lists the canonical roster (p.52..p.61):
 
-Adder, Anaconda, Asp Mk II, Boa, Cobra Mk I, Cobra Mk III (have), Fer-de-Lance,
-Gecko, Krait, Mamba, Moray, Orbit Shuttle, Python, Sidewinder (have), Thargoid,
+Adder, Anaconda, Asp Mk II, Boa, Cobra Mk I, Cobra Mk III, Fer-de-Lance,
+Gecko, Krait, Mamba, Moray, Orbit Shuttle, Python, Sidewinder, Thargoid,
 Thargon, Transporter, Viper, Worm.
 
-- [ ] Verify each blueprint loads from `SHIPS.bin`. Confirm vertex/edge/face
-      counts fit within renderer scratch (`face_visible` is currently
-      `.fill 16`, enough for Cobra / Sidewinder / Coriolis; Anaconda /
-      Python likely exceed this, so bump to max-blueprint size or validate
-      in `setup_blueprint_state`).
-- [ ] Per-type table: blueprint pointer, max energy, bounty, max speed, AI
-      flags, default missile count, NEWB flags. Today only blueprint+speed+
-      self-rotation defaults exist (`ship_type_*`).
+- [x] Full original `SHIPS.bin` blueprint block is in bank 1. Runtime type IDs
+      1..33 now map to their original blueprint offsets, the renderer vertex
+      scratch covers the largest loaded hull (Transporter, 37 vertices), and
+      the 512-byte blueprint cache covers the largest blueprint (Transporter,
+      482 bytes) with Dodo over-read padding.
+- [~] Per-type table: all type IDs now have blueprint pointers plus first-pass
+      speed/self-rotation defaults. Still TODO: max energy/HP scaling, bounty,
+      AI flags, default missile count, and NEWB flags from blueprint metadata.
 - [ ] Implement upstream's `TACTICS` with the seven aggression / evasion /
       escape pod / missile launch / energy management / aim+fire layers
       (currently we only have "turn toward player"). Use NEWB flags so
       traders run, pirates engage, police always engage offenders, Thargoids
       fearless.
-- [ ] Per-ship laser firing at the player (with hit detection and damage
-      against the player ship's shields).
+- [x] Per-ship laser firing at the player (with original-style range gate, hit
+      cone, visible shot lines, and front/aft shield damage).
 - [ ] Missile launch from enemy ships; player must dodge or ECM.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
 - [ ] Cargo canister + Thargon wreck spawning on ship death.

@@ -1,7 +1,7 @@
 ;=======================================================================================
 ; Screen route wrappers + boot-time overlay manager.
 ;
-; All non-flight screens live in overlay PRGs that share a single ~7 KB CPU
+; All non-flight screens live in overlay PRGs that share a single 6 KB CPU
 ; window at OVL_WINDOW_BASE. Each overlay caches in its own Attic slot. show_*
 ; helpers DMA the overlay into the window before tail-calling its entry slot.
 ;
@@ -38,9 +38,9 @@ ATTIC_OVLTRADE_ADDR = $6000             ; Attic[$80_00_6000]
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
 ; OVL_WINDOW_SIZE - 1 (= $BFFF). Keep this comfortably above the resident
-; image end; the resident build is currently close to $A500.
-OVL_WINDOW_BASE    = $A600
-OVL_WINDOW_SIZE    = $1A00              ; 6656 bytes = OVL_WINDOW_BASE..$BFFF
+; image end; the resident build is currently close to $A700.
+OVL_WINDOW_BASE    = $A800
+OVL_WINDOW_SIZE    = $1800              ; 6144 bytes = OVL_WINDOW_BASE..$BFFF
 
 ; Entry offsets into each overlay's JMP table. Each entry is 3 bytes.
 OVLNAV_EP_GALACTIC_CHART = 0
@@ -75,7 +75,7 @@ TITLE_MUSIC_ADDR   = $1000
 ; per-blueprint offsets and the blueprint_cache buffer.
 SHIP_BLUEPRINTS_BANK = $01
 SHIP_BLUEPRINTS_ADDR = $2000
-SHIP_BLUEPRINTS_SIZE = $0800            ; 2 KB DMA payload (data ~1.5 KB)
+SHIP_BLUEPRINTS_LOAD_ADDR = SHIP_BLUEPRINTS_ADDR - 2 ; PRG header lands before body
 
 
 ;---------------------------------------------------------------------------------------
@@ -129,7 +129,7 @@ show_equip_screen:
 ; The MEGA65 boot map maps blocks $8000, $A000 and $E000 to ROM at $30000+,
 ; so KERNAL/HYPPO LOAD calls in boot_load_overlays work normally. After the
 ; boot loader runs we want $8000-$BFFF visible as bank 0 RAM (our resident
-; code extends past $8000 and the overlay window lives at $A600) but $E000
+; code extends past $8000 and the overlay window lives at $A800) but $E000
 ; must still expose KERNAL for the BASIC-restore path on quit.
 ;
 ; MAPH=$83: only bit 7 set, keeps block 7 ($E000-$FFFF) mapped to $3E000;
@@ -231,7 +231,9 @@ ensure_ovltitle_loaded:
 ; current MAP), then F018B DMA-copy the body (skipping the 2-byte PRG header)
 ; into that overlay's Attic slot. Each subsequent overlay's load overwrites
 ; the previous one's bytes in the window, but the Attic copies persist.
-; For THEME.BIN and BLUEPRNT we load to chip staging and DMA into bank 1.
+; THEME.BIN is small enough to stage at $0800 and DMA into bank 1; BLUEPRNT is
+; the full SHIPS.bin block, so it KERNAL-LOADs directly into bank 1 with the
+; PRG header placed just before SHIP_BLUEPRINTS_ADDR.
 ;---------------------------------------------------------------------------------------
 boot_load_overlays:
         ; --- OVLNAV ---
@@ -363,7 +365,7 @@ _blo_skip_ovlstat:
 _blo_skip_ovltitle:
 
         ; --- BLUEPRNT (ship blueprint data) -> bank 1 $2000 ---
-        lda #$00
+        lda #SHIP_BLUEPRINTS_BANK
         ldx #$00
         jsr KERNAL_SETBNK
         lda #0
@@ -375,23 +377,9 @@ _blo_skip_ovltitle:
         ldy #>blueprnt_name
         jsr KERNAL_SETNAM
         lda #$40
-        ldx #<OVERLAY_STAGE_ADDR
-        ldy #>OVERLAY_STAGE_ADDR
+        ldx #<SHIP_BLUEPRINTS_LOAD_ADDR
+        ldy #>SHIP_BLUEPRINTS_LOAD_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_skip_blueprnt
-        lda #$00
-        sta $D707
-        .byte $80, $00
-        .byte $81, $00
-        .byte $00
-        .byte $00
-        .word SHIP_BLUEPRINTS_SIZE
-        .word OVERLAY_STAGE_ADDR + 2
-        .byte $00
-        .word SHIP_BLUEPRINTS_ADDR
-        .byte SHIP_BLUEPRINTS_BANK
-        .byte $00
-        .word $0000
 _blo_skip_blueprnt:
 
         ; --- THEME.BIN (title music) -> bank 1 $1000 ---

@@ -2138,26 +2138,29 @@ cply_out_x_hi:     .byte 0
 
 cobra_tmp:  .byte 0
 
-vertex_screen_x_lo:  .fill 28, 0
-vertex_screen_x_hi:  .fill 28, 0
-vertex_screen_y:     .fill 28, 0
-vertex_screen_y_hi:  .fill 28, 0
-vertex_screen_valid: .fill 28, 0
+RENDER_MAX_BLUEPRINT_VERTICES = 37      ; Transporter is the largest loaded ship
+RENDER_VERTEX_SCRATCH_COUNT   = RENDER_MAX_BLUEPRINT_VERTICES
+
+vertex_screen_x_lo:  .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_screen_x_hi:  .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_screen_y:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_screen_y_hi:  .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_screen_valid: .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 
 ; Camera-space vertices mirror the projected arrays above. They let the edge
 ; walker do true near-plane clipping when just one endpoint is unsafe.
-vertex_cam_x_lo:     .fill 28, 0
-vertex_cam_x_hi:     .fill 28, 0
-vertex_cam_x_sgn:    .fill 28, 0
-vertex_cam_y_lo:     .fill 28, 0
-vertex_cam_y_hi:     .fill 28, 0
-vertex_cam_y_sgn:    .fill 28, 0
-vertex_cam_z_lo:     .fill 28, 0
-vertex_cam_z_hi:     .fill 28, 0
-vertex_cam_z_sgn:    .fill 28, 0
+vertex_cam_x_lo:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_x_hi:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_x_sgn:    .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_y_lo:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_y_hi:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_y_sgn:    .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_z_lo:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_z_hi:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_cam_z_sgn:    .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 
-; Cobra uses 13 faces; the Coriolis station uses 14. Keep the scratch sized
-; for the largest currently loaded blueprint.
+; Adder uses 15 faces; keep one spare entry so edge face nibbles can never
+; index off the end during malformed/intermediate blueprint experiments.
 face_visible:        .fill 16, 0
 
 
@@ -2172,18 +2175,44 @@ face_visible:        .fill 16, 0
 ; then runs over blueprint_cache via (cur_blueprint_ptr),y as before.
 ;
 ; Sizes here are the maximum bytes the renderer might touch through the header
-; counts (392 bytes for the Cobra is the current worst case). Future ships only
-; need to fit within BLUEPRINT_CACHE_SIZE.
+; counts (482 bytes for the Transporter is the current worst case). Future ships
+; only need to fit within BLUEPRINT_CACHE_SIZE.
 ;---------------------------------------------------------------------------------------
-cobra_blueprint      = $2000                ; bank 1
-viper_blueprint      = $2188                ; bank 1
-sidewinder_blueprint = $2262                ; bank 1
-alloy_blueprint      = $230A                ; bank 1
-cargo_blueprint      = $234A                ; bank 1
-station_blueprint    = $23F2                ; bank 1 (Coriolis)
-dodo_blueprint       = $250E                ; bank 1
+missile_blueprint            = $20A5        ; bank 1
+station_blueprint            = $21A3        ; bank 1 (Coriolis)
+escape_pod_blueprint         = $22BF        ; bank 1
+alloy_blueprint              = $2313        ; bank 1
+cargo_blueprint              = $2353        ; bank 1
+boulder_blueprint            = $23FB        ; bank 1
+asteroid_blueprint           = $249D        ; bank 1
+splinter_blueprint           = $2573        ; bank 1
+shuttle_blueprint            = $25AF        ; bank 1
+transporter_blueprint        = $26E1        ; bank 1
+cobra_blueprint              = $28C3        ; bank 1 (Cobra Mk III)
+python_blueprint             = $2A4B        ; bank 1
+boa_blueprint                = $2B3D        ; bank 1
+anaconda_blueprint           = $2C33        ; bank 1
+rock_hermit_blueprint        = $2D35        ; bank 1
+viper_blueprint              = $2E0B        ; bank 1
+sidewinder_blueprint         = $2EE5        ; bank 1
+mamba_blueprint              = $2F8D        ; bank 1
+krait_blueprint              = $30BB        ; bank 1
+adder_blueprint              = $31A1        ; bank 1
+gecko_blueprint              = $32D1        ; bank 1
+cobra_mk1_blueprint          = $3395        ; bank 1
+worm_blueprint               = $345B        ; bank 1
+cobra_pirate_blueprint       = $350B        ; bank 1
+asp_mk2_blueprint            = $3693        ; bank 1
+python_pirate_blueprint      = $37BD        ; bank 1
+fer_de_lance_blueprint       = $38AF        ; bank 1
+moray_blueprint              = $39C9        ; bank 1
+thargoid_blueprint           = $3AA1        ; bank 1
+thargon_blueprint            = $3BBD        ; bank 1
+constrictor_blueprint        = $3C29        ; bank 1
+cougar_blueprint             = $3D2B        ; bank 1
+dodo_blueprint               = $3E2D        ; bank 1
 
-BLUEPRINT_CACHE_SIZE = $200                 ; 512 bytes; raise when adding bigger ships
+BLUEPRINT_CACHE_SIZE = $200             ; 512 bytes; largest current blueprint is 482
 
 ;---------------------------------------------------------------------------------------
 ; blueprint_cache - chip-RAM staging where load_blueprint_to_cache deposits the

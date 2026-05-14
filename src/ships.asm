@@ -36,12 +36,40 @@
 
 SHIP_LUT_COUNT       = 5                ; first five K% slots have metadata LUT rows
 DYNAMIC_SHIP_SLOT_COUNT = 2             ; live traffic uses contiguous low FRIN slots
-SHIP_TYPE_NONE       = 0
-SHIP_TYPE_COBRA      = 1
-SHIP_TYPE_SIDEWINDER = 2
-SHIP_TYPE_VIPER      = 16               ; upstream COPS
-SHIP_TYPE_ALLOY      = 4                ; upstream #PLT
-SHIP_TYPE_CARGO      = 5                ; upstream #OIL
+SHIP_TYPE_NONE             = 0
+SHIP_TYPE_MISSILE          = 1
+SHIP_TYPE_CORIOLIS         = 2
+SHIP_TYPE_ESCAPE_POD       = 3
+SHIP_TYPE_ALLOY            = 4          ; upstream #PLT
+SHIP_TYPE_CARGO            = 5          ; upstream #OIL
+SHIP_TYPE_BOULDER          = 6
+SHIP_TYPE_ASTEROID         = 7
+SHIP_TYPE_SPLINTER         = 8
+SHIP_TYPE_SHUTTLE          = 9
+SHIP_TYPE_TRANSPORTER      = 10
+SHIP_TYPE_COBRA            = 11         ; upstream CYL / Cobra Mk III
+SHIP_TYPE_PYTHON           = 12
+SHIP_TYPE_BOA              = 13
+SHIP_TYPE_ANACONDA         = 14
+SHIP_TYPE_ROCK_HERMIT      = 15
+SHIP_TYPE_VIPER            = 16         ; upstream COPS
+SHIP_TYPE_SIDEWINDER       = 17
+SHIP_TYPE_MAMBA            = 18
+SHIP_TYPE_KRAIT            = 19
+SHIP_TYPE_ADDER            = 20
+SHIP_TYPE_GECKO            = 21
+SHIP_TYPE_COBRA_MK1        = 22
+SHIP_TYPE_WORM             = 23
+SHIP_TYPE_COBRA_PIRATE     = 24
+SHIP_TYPE_ASP_MK2          = 25
+SHIP_TYPE_PYTHON_PIRATE    = 26
+SHIP_TYPE_FER_DE_LANCE     = 27
+SHIP_TYPE_MORAY            = 28
+SHIP_TYPE_THARGOID         = 29
+SHIP_TYPE_THARGON          = 30
+SHIP_TYPE_CONSTRICTOR      = 31
+SHIP_TYPE_COUGAR           = 32
+SHIP_TYPE_DODO             = 33
 SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
 SHIP_TYPE_STATION    = $81             ; temporary negative marker; special scanner path
 
@@ -581,17 +609,33 @@ ship_speed_max:    .fill 5, 0          ; cached blueprint header byte $0f
 ; per-slot blueprint pointer and initial movement defaults.
 ;---------------------------------------------------------------------------------------
 ship_type_blueprint_lo:
-        .byte 0, <cobra_blueprint, <sidewinder_blueprint, 0, <alloy_blueprint, <cargo_blueprint
-        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, <viper_blueprint
+        .byte 0
+        .byte <missile_blueprint, <station_blueprint, <escape_pod_blueprint, <alloy_blueprint
+        .byte <cargo_blueprint, <boulder_blueprint, <asteroid_blueprint, <splinter_blueprint
+        .byte <shuttle_blueprint, <transporter_blueprint, <cobra_blueprint, <python_blueprint
+        .byte <boa_blueprint, <anaconda_blueprint, <rock_hermit_blueprint, <viper_blueprint
+        .byte <sidewinder_blueprint, <mamba_blueprint, <krait_blueprint, <adder_blueprint
+        .byte <gecko_blueprint, <cobra_mk1_blueprint, <worm_blueprint, <cobra_pirate_blueprint
+        .byte <asp_mk2_blueprint, <python_pirate_blueprint, <fer_de_lance_blueprint, <moray_blueprint
+        .byte <thargoid_blueprint, <thargon_blueprint, <constrictor_blueprint, <cougar_blueprint
+        .byte <dodo_blueprint
 ship_type_blueprint_hi:
-        .byte 0, >cobra_blueprint, >sidewinder_blueprint, 0, >alloy_blueprint, >cargo_blueprint
-        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, >viper_blueprint
+        .byte 0
+        .byte >missile_blueprint, >station_blueprint, >escape_pod_blueprint, >alloy_blueprint
+        .byte >cargo_blueprint, >boulder_blueprint, >asteroid_blueprint, >splinter_blueprint
+        .byte >shuttle_blueprint, >transporter_blueprint, >cobra_blueprint, >python_blueprint
+        .byte >boa_blueprint, >anaconda_blueprint, >rock_hermit_blueprint, >viper_blueprint
+        .byte >sidewinder_blueprint, >mamba_blueprint, >krait_blueprint, >adder_blueprint
+        .byte >gecko_blueprint, >cobra_mk1_blueprint, >worm_blueprint, >cobra_pirate_blueprint
+        .byte >asp_mk2_blueprint, >python_pirate_blueprint, >fer_de_lance_blueprint, >moray_blueprint
+        .byte >thargoid_blueprint, >thargon_blueprint, >constrictor_blueprint, >cougar_blueprint
+        .byte >dodo_blueprint
 ship_type_speed:
-        .byte 0, 2, 2, 0, 6, 6
-        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
+        .byte 0, 32, 0, 8, 6, 6, 4, 4, 6, 2, 2, 2, 2, 2, 2, 0, 2
+        .byte 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0
 ship_type_self_alpha:
-        .byte 0, 0, 2, 0, 0, 0
-        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
+        .byte 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0
 ship_type_self_beta:
-        .byte 0, 0, 1, 0, 0, 0
-        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
+        .byte 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
