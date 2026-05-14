@@ -933,8 +933,10 @@ _ac_render_screen:
         ; use the same static full-screen drawing path as docked pages, while
         ; leaving qq12 clear so F1/F3/F5/F7 return to the live cockpit rather
         ; than launching a new bubble.
+        jsr decay_enemy_laser_visibility ; age off-screen shot flashes in real time
         jsr engine_stop                 ; original has no continuous engine drone here
         jsr audio_update_frame
+        jsr wait_vblank                 ; match cockpit cadence even without 3D rendering
         jmp _ac_loop
 
 _ac_render_chrome:
@@ -3224,7 +3226,7 @@ player_station_bump_sequence:
         sec
         sbc psb_damage
         sta dash_left_levels
-        jsr redraw_fs_bar
+        jsr redraw_fs_bar_if_visible
         clc
         rts
 
@@ -3232,7 +3234,7 @@ _psb_spill_to_energy:
         sta psb_tmp                     ; remaining damage = damage - old FS
         lda #0
         sta dash_left_levels
-        jsr redraw_fs_bar
+        jsr redraw_fs_bar_if_visible
         sec
         lda psb_damage
         sbc psb_tmp
@@ -3268,7 +3270,7 @@ _paed_next_bank:
         dex
         cpx #2
         bne _paed_loop
-        jsr redraw_energy_bars
+        jsr redraw_energy_bars_if_visible
         sec
         rts
 
@@ -3282,11 +3284,11 @@ _paed_bank_absorbs:
         bne _paed_survived
         cpx #3
         bne _paed_survived
-        jsr redraw_energy_bars
+        jsr redraw_energy_bars_if_visible
         sec
         rts
 _paed_survived:
-        jsr redraw_energy_bars
+        jsr redraw_energy_bars_if_visible
         clc
         rts
 
@@ -3320,13 +3322,13 @@ player_apply_laser_hit:
         sec
         sbc psb_damage
         sta dash_left_levels
-        jmp redraw_fs_bar               ; tail call
+        jmp redraw_fs_bar_if_visible    ; tail call
 
 _palh_front_spill:
         sta psb_tmp                     ; old FS width; remainder computed below
         lda #0
         sta dash_left_levels
-        jsr redraw_fs_bar
+        jsr redraw_fs_bar_if_visible
         bra _palh_spill_to_energy
 
 _palh_aft:
@@ -3337,13 +3339,13 @@ _palh_aft:
         sec
         sbc psb_damage
         sta dash_left_levels+1
-        jmp redraw_as_bar               ; tail call
+        jmp redraw_as_bar_if_visible    ; tail call
 
 _palh_aft_spill:
         sta psb_tmp                     ; old AS width; remainder computed below
         lda #0
         sta dash_left_levels+1
-        jsr redraw_as_bar
+        jsr redraw_as_bar_if_visible
 
 _palh_spill_to_energy:
         sec
@@ -3355,6 +3357,63 @@ _palh_spill_to_energy:
         lda #1
         sta enemy_kill_pending          ; energy banks exhausted -> death pending
 _palh_done:
+        rts
+
+;---------------------------------------------------------------------------------------
+; Damage redraw wrappers. The shield/energy state must keep changing while an
+; in-flight information page is up, but the cockpit bitmap is hidden there.
+; Only repaint dashboard widgets when the active page is the live space view;
+; returning to space runs setup_cockpit_chrome, which redraws the whole panel
+; from the current dash_*_levels state.
+;---------------------------------------------------------------------------------------
+cockpit_damage_redraw_visible:
+        bit qq12
+        bmi _cdr_hidden
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _cdr_hidden
+        sec
+        rts
+_cdr_hidden:
+        clc
+        rts
+
+redraw_fs_bar_if_visible:
+        jsr cockpit_damage_redraw_visible
+        bcc _rdf_done
+        jmp redraw_fs_bar
+_rdf_done:
+        rts
+
+redraw_as_bar_if_visible:
+        jsr cockpit_damage_redraw_visible
+        bcc _rda_done
+        jmp redraw_as_bar
+_rda_done:
+        rts
+
+redraw_energy_bars_if_visible:
+        jsr cockpit_damage_redraw_visible
+        bcc _rde_done
+        jmp redraw_energy_bars
+_rde_done:
+        rts
+
+;---------------------------------------------------------------------------------------
+; decay_enemy_laser_visibility - full-screen pages do not draw enemy laser
+; lines, but their short visible-shot counters should still age so a stale
+; shot does not appear when returning to the cockpit.
+;---------------------------------------------------------------------------------------
+decay_enemy_laser_visibility:
+        ldx #0
+_delv_loop:
+        lda ship_fire_visible,x
+        beq _delv_next
+        dec ship_fire_visible,x
+_delv_next:
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _delv_loop
         rts
 
 enemy_kill_pending: .byte 0
