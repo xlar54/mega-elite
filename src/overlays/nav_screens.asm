@@ -17,9 +17,13 @@ GAL_CHART_HEADER_Y   = 31
 GAL_CHART_PLOT_TOP   = GAL_CHART_HEADER_Y + 1
 GAL_CHART_PLOT_BOT   = GAL_CHART_PLOT_TOP + 128
 GAL_CHART_X_OFFSET   = GAL_CHART_LEFT
+GAL_CHART_INFO_NAME_ROW = 21
+GAL_CHART_INFO_DIST_ROW = 22
 
 LOCAL_CHART_CX = 104
-LOCAL_CHART_CY = 90                     ; upstream TT126 local-chart centre
+LOCAL_CHART_CY = 102                    ; keep 7.0LY circle under our title divider
+LOCAL_CHART_LABEL_TOP_ROW = 4
+LOCAL_CHART_LABEL_BOTTOM_ROW = 21
 LOCAL_CHART_SYSTEM_X_RANGE = 20
 LOCAL_CHART_SYSTEM_Y_RANGE = 38
 LOCAL_CHART_CURSOR_X_POS = 38
@@ -147,21 +151,21 @@ gal_chart_draw_selected:
 draw_chart_distance:
         jsr galaxy_select_hyperspace_nearest_cursor
 
-        DRAWSTR hyperspace_system_name, 20, 3, $01
-        DRAWSTR gal_chart_distance_label, 21, 3, $01
-        DRAWSTR gal_chart_distance_field_blank, 21, 12, $01
+        DRAWSTR hyperspace_system_name, GAL_CHART_INFO_NAME_ROW, 3, $01
+        DRAWSTR gal_chart_distance_label, GAL_CHART_INFO_DIST_ROW, 3, $01
+        DRAWSTR gal_chart_distance_field_blank, GAL_CHART_INFO_DIST_ROW, 12, $01
 
         lda hyperspace_distance_lo
         sta gal_chart_tenths_lo
         lda hyperspace_distance_hi
         sta gal_chart_tenths_hi
-        lda #21
+        lda #GAL_CHART_INFO_DIST_ROW
         sta gal_chart_price_row
         lda #13
         sta gal_chart_price_col
         jsr gal_chart_draw_tenths
 
-        DRAWSTR status_light_years_suffix, 21, 19, $01
+        DRAWSTR status_light_years_suffix, GAL_CHART_INFO_DIST_ROW, 19, $01
         rts
 
 gal_chart_draw_fuel_circle:
@@ -299,8 +303,9 @@ draw_local_chart:
         jsr draw_docked_frame
         DRAWSTR local_chart_title, 2, 8, $01
 
-        ; Upstream TT126: the local chart fuel circle is fixed at (104,90),
-        ; radius = fuel in tenths of a light year, with 16-pixel crosshairs.
+        ; TT126 uses (104,90) with the original row-19 title divider. Our
+        ; docked frame's divider is lower, so bias Y by the same amount to
+        ; keep a full 7.0LY circle below the title bar.
         lda #LOCAL_CHART_CX
         sta gal_chart_cx
         lda #0
@@ -406,7 +411,7 @@ _lccs_y_abs_ready:
         cmp #LOCAL_CHART_SYSTEM_Y_RANGE
         bcs _lccs_done
 
-        ; Screen position: x = 104 + signed_dx*4, y = 90 + signed_dy*2.
+        ; Screen position: x = 104 + signed_dx*4, y = 102 + signed_dy*2.
         lda local_dx
         asl a
         asl a
@@ -420,8 +425,9 @@ _lccs_y_abs_ready:
         adc #LOCAL_CHART_CY
         sta local_screen_y
 
-        jsr local_chart_draw_body
-        jmp local_chart_maybe_label
+        jsr local_chart_maybe_label
+        bcs _lccs_done
+        jmp local_chart_draw_body
 _lccs_done:
         rts
 
@@ -451,35 +457,35 @@ local_chart_draw_body:
         jmp draw_circle
 
 local_chart_maybe_label:
+        ; TT23 label placement: try the system's own text row, then the row
+        ; below, then the row above. Our title divider maps the upstream row-3
+        ; cutoff to row 4, so labels stay below the title bar. If there is no
+        ; free row, we still plot the system body without a label.
         lda local_screen_y
         lsr a
         lsr a
         lsr a
         tay
-        cpy #3
-        bcc _lcml_done
-        cpy #25
-        bcs _lcml_done
 
         sty local_label_row
         lda local_label_rows,y
         beq _lcml_use_row
 
         iny
-        cpy #25
-        bcs _lcml_try_above_from_bottom
         lda local_label_rows,y
         beq _lcml_use_row
 
-_lcml_try_above_from_bottom:
         ldy local_label_row
         dey
-        cpy #3
-        bcc _lcml_done
         lda local_label_rows,y
-        bne _lcml_done
+        bne _lcml_no_label
 
 _lcml_use_row:
+        cpy #LOCAL_CHART_LABEL_TOP_ROW
+        bcc _lcml_skip_system
+        cpy #LOCAL_CHART_LABEL_BOTTOM_ROW
+        bcs _lcml_skip_system
+
         lda #$FF
         sta local_label_rows,y
         sty local_label_row
@@ -505,8 +511,14 @@ _lcml_use_row:
         sta str_ptr+1
         lda #$01
         sta str_color
-        jmp draw_petscii_string
-_lcml_done:
+        jsr draw_petscii_string
+
+_lcml_no_label:
+        clc
+        rts
+
+_lcml_skip_system:
+        sec
         rts
 
 local_chart_draw_cross:

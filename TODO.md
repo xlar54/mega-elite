@@ -134,7 +134,7 @@ Last updated: 2026-05-16
       `screen_routes.asm` KERNAL-loads each overlay from the D81 at boot into
       its own Attic slot, and `show_*` wrappers DMA the selected overlay into
       the window before tail-calling its entry table. Current overlay sizes:
-      `OVLNAV` 3676 bytes, `OVLTRADE` 3895 bytes, `OVLEQUIP` 1879 bytes,
+      `OVLNAV` 3673 bytes, `OVLTRADE` 3895 bytes, `OVLEQUIP` 1879 bytes,
       `OVLSTAT` 1695 bytes, and `OVLTITLE` 661 bytes. `OVLEQUIP` was split out
       from `OVLTRADE`, so the largest live overlay now fits inside a 4 KB
       window with room to grow. Future candidates are pure lookup tables and
@@ -196,10 +196,10 @@ Suggested order:
    distance. Lave is system index `7` in galaxy 0. Chart cursor movement now
    updates that selected target. The system data page now has compact
    seed-based species/description text for every target, while Lave keeps its
-   familiar canonical description. The local chart now uses the upstream
-   TT126 centre/range math.
+   familiar canonical description. The local chart now uses the upstream TT23 /
+   TT105 range and placement math with a C64-style title-safe vertical centre.
 
-5. [~] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
+5. [x] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
    Chart screen is wired on docked key `4`: full-screen frame, title band,
    256 generated systems plotted from galaxy seed, current-system crosshair,
    fuel-range circle, and selected-system crosshair. Cursor keys move the
@@ -207,11 +207,12 @@ Suggested order:
    current system, and the nearest-system target feeds status/data screens.
    Key `D` prints the selected-system distance on chart pages. Key `5` now
    draws a generated Short Range Chart: systems within the upstream local
-   window are plotted as filled seed-sized circles, labels use a simple
-   row-occupancy pass, and the cursor uses the original TT105 visibility rule
-   instead of being clamped to artificial screen margins. The fuel circle and
-   current-system crosshair use the original TT126 centre at `(104,90)`. Still
-   TODO: precise label-placement polish.
+   window are plotted as filled seed-sized circles, labels use the original
+   TT23 row / row-below / row-above placement pass, and the cursor uses the
+   original TT105 visibility rule instead of being clamped to artificial screen
+   margins. The fuel circle and current-system crosshair use a title-safe
+   `(104,102)` centre so a full 7.0LY circle stays below the divider in our
+   docked frame.
 
 6. [~] **System data (key 6)** -- distance, economy, government, tech level,
    population species + count, gross productivity, average radius. Key `6`
@@ -356,8 +357,11 @@ changes. Manual references in parentheses.
 - [x] Generate nearby systems and labels from seed data instead of static Lave
       neighbourhood labels.
 - [x] Same cursor target model + `6` data shortcut + `D` distance; visible
-      local cursor/zoom math now uses the TT105/TT126 local-window rules.
-- [ ] Precise upstream label-placement polish.
+      local cursor/zoom math now uses the TT105 local-window rules and the
+      C64-style title-safe local-chart centre.
+- [x] Precise upstream label-placement polish: labels try the system row, then
+      row below, then row above, with title/footer row rejection mapped to this
+      port's taller docked title band.
 
 ### System Data (key 6) -- p.14
 
