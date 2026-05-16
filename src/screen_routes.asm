@@ -88,6 +88,7 @@ SHIP_BLUEPRINTS_STAGE_ADDR = $D000      ; header/body land at bank-1 $D000-$F02E
 ; its entry slot in the window.
 ;---------------------------------------------------------------------------------------
 show_status_screen:
+        jsr update_commander_condition
         jsr ensure_ovlstat_loaded
         jmp OVL_WINDOW_BASE
 

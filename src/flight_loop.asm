@@ -915,6 +915,7 @@ _ac_no_enemy_kill:
         jsr station_update_security
         jsr maybe_spawn_encounter
         jsr player_update_defence_recharge
+        jsr update_commander_condition
 
         jsr station_check_dock
         bcc _ac_check_planet_impact
@@ -1577,8 +1578,6 @@ station_alert_on_player_fire:
 
         lda #1
         sta station_hostile
-        lda #COND_RED
-        sta commander_condition
 _sapf_spawn:
         jsr station_spawn_security_now
 _sapf_done:
@@ -1594,9 +1593,51 @@ _sapf_done:
 ;---------------------------------------------------------------------------------------
 legal_register_offence:
         lda #LEGAL_RECORD_MINOR_OFFENCE
-        jsr legal_raise_record_to_a
+        jmp legal_raise_record_to_a
+
+
+;---------------------------------------------------------------------------------------
+; update_commander_condition - original STATUS condition derivation.
+;
+; The visible condition is not a legal/hostility latch. Original STATUS prints
+; Docked when QQ12 is docked; otherwise Green when there are no non-asteroid
+; ships in the bubble, Yellow when ships are present and ENERGY >= 128, and
+; Red when ships are present and ENERGY < 128.
+;---------------------------------------------------------------------------------------
+update_commander_condition:
+        bit qq12
+        bpl _ucc_flight
+        lda #COND_DOCKED
+        sta commander_condition
+        rts
+
+_ucc_flight:
+        lda #COND_GREEN
+        sta commander_condition
+
+        ldx #0
+_ucc_loop:
+        lda FRIN,x
+        beq _ucc_next
+        bmi _ucc_next                   ; planet/station celestial markers
+        cmp #SHIP_TYPE_ASTEROID
+        beq _ucc_next                   ; original STATUS skips asteroids
+
+        lda player_energy
+        bmi _ucc_yellow                 ; bit 7 set => ENERGY >= 128
         lda #COND_RED
         sta commander_condition
+        rts
+
+_ucc_yellow:
+        lda #COND_YELLOW
+        sta commander_condition
+        rts
+
+_ucc_next:
+        inx
+        cpx #SHIP_LUT_COUNT
+        bcc _ucc_loop
         rts
 
 
@@ -2556,8 +2597,6 @@ mark_ship_hostile:
         lda #ENCOUNTER_HOSTILE_SPEED
         sta (cur_pos_ptr),y
 _msh_speed_ok:
-        lda #COND_RED
-        sta commander_condition
         ldx mark_ship_slot
         rts
 

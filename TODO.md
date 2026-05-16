@@ -130,12 +130,12 @@ Last updated: 2026-05-16
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
 - [~] Attic-backed disk overlays are live for non-flight screens. The resident
-      build currently ends at `$AA22`; the shared overlay window is `$AD00-$BCFF`.
+      build currently ends at `$AA4C`; the shared overlay window is `$AD00-$BCFF`.
       `screen_routes.asm` KERNAL-loads each overlay from the D81 at boot into
       its own Attic slot, and `show_*` wrappers DMA the selected overlay into
       the window before tail-calling its entry table. Current overlay sizes:
       `OVLNAV` 3673 bytes, `OVLTRADE` 3895 bytes, `OVLEQUIP` 1879 bytes,
-      `OVLSTAT` 1695 bytes, and `OVLTITLE` 661 bytes. `OVLEQUIP` was split out
+      `OVLSTAT` 1716 bytes, and `OVLTITLE` 661 bytes. `OVLEQUIP` was split out
       from `OVLTRADE`, so the largest live overlay now fits inside a 4 KB
       window with room to grow. Future candidates are pure lookup tables and
       helpers that do not touch hardware; rendering, input, audio, raster
@@ -336,9 +336,13 @@ changes. Manual references in parentheses.
       state (`galaxy.asm`) instead of fixed Lave strings.
 - [x] Equipment list expands past Front Pulse Laser from equipment ownership
       bits.
-- [~] Combat condition while flying updates the live Status condition field
-      (`Docked` / `Green` / `Red`). Still TODO: exact Yellow condition logic
-      and colour/LED treatment on the status page.
+- [x] Combat condition while flying uses the original STATUS derivation:
+      `Docked` while docked, otherwise `Green` when no non-asteroid ships are
+      in the bubble, `Yellow` when ships are present and ENERGY >= 128, and
+      `Red` when ships are present and ENERGY < 128. The Status page draws the
+      condition text plus a small matching colour indicator. This matches the
+      original code's broad local-ship test, while lining up with the manual's
+      player-facing GREEN/YELLOW/RED danger wording in normal play.
 
 ### Galactic Chart (key 4) -- p.14
 
@@ -645,8 +649,8 @@ Thargon, Transporter, Viper, Worm.
       the compass when inside station safety zone), with station takeover while
       SSPR/safe-zone state is active.
 - [~] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
-      Condition text reads live Docked/Green/Red state; exact Yellow logic and
-      colour cues remain TODO.
+      Condition text/indicator now uses the live Docked/Green/Yellow/Red
+      state. Still TODO: legal-status colour cues.
 - [ ] `bitmap.asm` has shown up as an editor-touched file before without a
       meaningful diff -- do not include it in commits unless it has real
       changes.

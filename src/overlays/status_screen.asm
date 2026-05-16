@@ -71,9 +71,16 @@ draw_status_condition:
         sta str_row
         lda #28
         sta str_col
-        lda #$01
+        lda condition_color,x
         sta str_color
-        jmp draw_petscii_string
+        sta status_condition_color
+        jsr draw_petscii_string
+
+        lda #'*'
+        ldx #7
+        ldy #35
+        ldz status_condition_color
+        jmp draw_petscii
 
 draw_status_fuel:
         lda commander_fuel_tenths
@@ -429,6 +436,7 @@ condition_text_lo:         .byte <condition_docked_text, <condition_green_text
                            .byte <condition_yellow_text, <condition_red_text
 condition_text_hi:         .byte >condition_docked_text, >condition_green_text
                            .byte >condition_yellow_text, >condition_red_text
+condition_color:           .byte $01, $0d, $07, $02
 
 legal_text_lo:             .byte <legal_clean_text, <legal_offender_text, <legal_fugitive_text
 legal_text_hi:             .byte >legal_clean_text, >legal_offender_text, >legal_fugitive_text
@@ -457,3 +465,4 @@ status_cash_d1:            .byte 0
 status_cash_d2:            .byte 0
 status_cash_d3:            .byte 0
 status_equipment_row:      .byte 0
+status_condition_color:    .byte 0
