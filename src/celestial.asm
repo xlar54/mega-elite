@@ -33,9 +33,6 @@ PLANET_SPIN_MAG     = $7f
 PLANET_SPIN_SIGN    = $00
 PLANET_STAR_OCCLUSION_ENABLED = 1
 
-SUN_INIT_X          = 12288
-SUN_INIT_Y          = 4096
-SUN_INIT_Z          = 24576
 SUN_WORLD_RADIUS    = 1536
 SUN_MIN_RADIUS      = 2
 SUN_MAX_RADIUS      = 96
@@ -117,7 +114,8 @@ planet_init:
         sta cur_orient_ptr+1
         lda #0
         jsr set_orientation_from_yaw
-        jsr sun_init
+        lda #0
+        sta sun_active                 ; station occupies the sun/station slot after launch
         jsr planet_update_instruments
         rts
 
@@ -187,31 +185,65 @@ planet_seed_units_to_hi:
 
 ;---------------------------------------------------------------------------------------
 ; sun_init - seed the local star as a lightweight non-scanner celestial body.
+;
+; This mirrors SOLAR's seed-driven placement. The sun starts behind the player
+; at 1..7 coarse units from s1_hi, with the same s2_hi off-axis component in
+; x_sign/x_hi. One original top-byte unit maps to $2000 in this port, while one
+; original middle-byte unit maps to $20.
 ;---------------------------------------------------------------------------------------
 sun_init:
         lda #1
         sta sun_active
 
-        lda #<SUN_INIT_X
+        lda #0
         sta sun_x_lo
-        lda #>SUN_INIT_X
-        sta sun_x_hi
-        lda #$80
         sta sun_x_sgn
-
-        lda #<SUN_INIT_Y
         sta sun_y_lo
-        lda #>SUN_INIT_Y
         sta sun_y_hi
-        lda #0
         sta sun_y_sgn
-
-        lda #<SUN_INIT_Z
         sta sun_z_lo
-        lda #>SUN_INIT_Z
+
+        lda current_system_seed+5       ; s2_hi: rear-centre or off-axis
+        and #%00000011
+        sta planet_tmp_hi
+        jsr planet_seed_units_to_hi
+        sta sun_x_hi
+        lda planet_tmp_hi
+        jsr planet_seed_units_to_hi
+        sta sun_x_lo
+
+        lda current_system_seed+3       ; s1_hi: rear distance 1..7 units
+        and #%00000111
+        ora #%00000001
+        jsr planet_seed_units_to_hi
         sta sun_z_hi
-        lda #0
+        lda #$80
         sta sun_z_sgn
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; sun_init_after_station - KS4-style replacement when the station leaves the bubble.
+;
+; Original KS4 clears the station/sun slot and creates a sun with y_sign = 6.
+; On our 16-bit scale that top-byte value maps to y_hi = $c0.
+;---------------------------------------------------------------------------------------
+sun_init_after_station:
+        lda #1
+        sta sun_active
+
+        lda #0
+        sta sun_x_lo
+        sta sun_x_hi
+        sta sun_x_sgn
+        sta sun_y_lo
+        sta sun_y_sgn
+        sta sun_z_lo
+        sta sun_z_hi
+        sta sun_z_sgn
+
+        lda #$c0
+        sta sun_y_hi
         rts
 
 
@@ -655,6 +687,8 @@ station_maybe_spawn:
         cmp #STATION_SAFE_ZONE_POINT_HI
         bcs _sms_reject
 
+        lda #0
+        sta sun_active                  ; original station/sun slot replacement
         lda #SHIP_TYPE_STATION
         sta FRIN+CELESTIAL_STATION_SLOT
         rts
@@ -876,6 +910,7 @@ _srf_remove:
         sta station_scan_visible
         sta compass_target_is_station
         sta FRIN+CELESTIAL_STATION_SLOT
+        jsr sun_init_after_station      ; original KS4 replaces the station with the sun
         sec
         rts
 

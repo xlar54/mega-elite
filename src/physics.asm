@@ -254,6 +254,8 @@ _sas_no_overflow:
 ; sm16_add - 16-bit + 16-bit sign-magnitude add. Used by the camera roll
 ; transform in compute_target_camera_position, which combines two 16-bit
 ; signed products (cr*cx +/- sr*cy etc.).
+; Same-sign overflow saturates instead of wrapping, so far celestial bodies
+; cannot wrap back into the near collision/heat range.
 ;
 ; Inputs:  sma_a_lo/hi/sgn, sma_b_lo/hi/sgn
 ; Outputs: sma_out_lo/hi/sgn
@@ -304,6 +306,11 @@ _sm16_same:
         lda sma_a_hi
         adc sma_b_hi
         sta sma_out_hi
+        bcc _sm16_store_same_sign
+        lda #$ff
+        sta sma_out_lo
+        sta sma_out_hi
+_sm16_store_same_sign:
         lda sma_a_sgn
         sta sma_out_sgn
         rts
@@ -312,6 +319,7 @@ _sm16_same:
 ;---------------------------------------------------------------------------------------
 ; camera_axis_add - add a 16-bit sign-magnitude camera-space centre axis to an
 ; 8-bit sign-magnitude rotated vertex axis.
+; Same-sign overflow saturates instead of wrapping into the near range.
 ;
 ; Inputs:  ca_base_lo/hi/sgn, ca_delta_mag/sgn
 ; Outputs: ca_out_lo/hi/sgn
@@ -359,6 +367,11 @@ _caa_same:
         lda ca_base_hi
         adc #0
         sta ca_out_hi
+        bcc _caa_store_same_sign
+        lda #$ff
+        sta ca_out_lo
+        sta ca_out_hi
+_caa_store_same_sign:
         lda ca_base_sgn
         sta ca_out_sgn
         rts

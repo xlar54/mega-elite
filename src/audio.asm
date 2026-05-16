@@ -7,7 +7,7 @@
 ; parallel SFX tables, and a per-frame update routine ticks each active voice
 ; until its SOCNT counter expires (clearing the gate bit at that point).
 ;
-; This port keeps the same shape and the same byte values for the five sound
+; This port keeps the same shape and the same byte values for the sound
 ; effects we currently use:
 ;
 ;   Index   Name      When
@@ -17,13 +17,14 @@
 ;     2     sfxhit    Other ship is exploding (cobra death)
 ;     3     sfxexpl   We died / collision     (placeholder)
 ;     4     sfxhyp1   Hyperspace whoosh
+;     5     warning   Short dashboard/message beep
 ;
-; Sounds 5..15 from the upstream tables are stubbed out (frequency 0,
+; Sounds 6..15 from the upstream tables are stubbed out (frequency 0,
 ; counter 0) so audio_play with a higher index is a no-op rather than a
 ; crash. Add the upstream rows here as we wire more events.
 ;=======================================================================================
 
-NUM_SFX         = 5
+NUM_SFX         = 6
 NUM_VOICES      = 3
 SID_VOICE_STEP  = 7                     ; bytes between voice register blocks
 
@@ -222,6 +223,7 @@ SFXPR:
         .byte 116                       ; 2 sfxhit
         .byte 119                       ; 3 sfxexpl
         .byte 240                       ; 4 sfxhyp1
+        .byte 96                        ; 5 warning
 
 SFXCNT:
         .byte 3                         ; 0 sfxplas (upstream 20, ~1/4)
@@ -229,6 +231,7 @@ SFXCNT:
         .byte 12                        ; 2 sfxhit
         .byte 80                        ; 3 sfxexpl
         .byte 150                       ; 4 sfxhyp1, about 3 seconds at 50 Hz
+        .byte 8                         ; 5 warning
 
 SFXFQ:
         .byte 16                        ; 0 sfxplas (upstream 69, ~2 octaves down)
@@ -236,6 +239,7 @@ SFXFQ:
         .byte 208                       ; 2 sfxhit
         .byte 81                        ; 3 sfxexpl
         .byte 24                        ; 4 sfxhyp1
+        .byte 120                       ; 5 warning
 
 SFXCR:
         .byte %01000001                 ; 0 sfxplas (pulse + gate)
@@ -243,6 +247,7 @@ SFXCR:
         .byte %10000001                 ; 2 sfxhit  (noise + gate)
         .byte %10000001                 ; 3 sfxexpl (noise + gate)
         .byte %10000001                 ; 4 sfxhyp1 (noise + gate)
+        .byte %01000001                 ; 5 warning
 
 SFXATK:
         .byte $01                       ; 0 sfxplas
@@ -250,6 +255,7 @@ SFXATK:
         .byte $20                       ; 2 sfxhit
         .byte $08                       ; 3 sfxexpl
         .byte $06                       ; 4 sfxhyp1
+        .byte $01                       ; 5 warning
 
 SFXSUS:
         .byte $D3                       ; 0 sfxplas (sustain D, release 3
@@ -258,6 +264,7 @@ SFXSUS:
         .byte $E5                       ; 2 sfxhit
         .byte $FB                       ; 3 sfxexpl
         .byte $E9                       ; 4 sfxhyp1
+        .byte $A1                       ; 5 warning
 
 SFXFRCH:
         .byte 254                       ; 0 sfxplas (-2 per frame: pitch drop)
@@ -265,6 +272,7 @@ SFXFRCH:
         .byte 243                       ; 2 sfxhit  (-13: fast drop, thump)
         .byte 255                       ; 3 sfxexpl (-1)
         .byte 1                         ; 4 sfxhyp1, rising noise wash
+        .byte 0                         ; 5 warning
 
 
 ;---------------------------------------------------------------------------------------

@@ -179,11 +179,12 @@ IN_SYSTEM_JUMP_STATION_LOCK_MASK = %10000000
 CABIN_TEMP_BASE = 30                   ; original deep-space CABTMP value
 CABIN_TEMP_CHECK_PHASE = 20            ; original sun check phase in mcnt & 31
 CABIN_TEMP_CHECK_MASK = $1f
+CABIN_TEMP_FAR_MASK = %11100000        ; mapped MAS2 top-byte gate: hi >= $20
 LASER_TEMP_BASE = 8                    ; dashboard LT resting width
 LASER_TEMP_HEAT = 12                   ; compact per-shot GNTMP-style heat
 LASER_TEMP_OVERHEAT = 48               ; block firing while LT is in the red
 ENEMY_FIRE_RATE_MASK = $0f              ; hostile fire on (mcnt EOR slot) & mask == 0
-ENEMY_FIRE_DAMAGE   = 1                 ; FS-then-energy damage per enemy laser hit
+ENEMY_FIRE_DAMAGE   = 9                 ; original-ish enemy laser byte #19 / 2
 ENEMY_FIRE_VIS_FRAMES = 4               ; frames an enemy laser line stays visible after a shot
 ENEMY_FIRE_VIS_SLOT = 0                 ; draw_enemy_laser reuses vertex scratch after ship rendering
 ENEMY_FIRE_VIS_COLOR = $02              ; red (PETSCII red == colour 2)
@@ -195,6 +196,11 @@ ENEMY_FIRE_RANGE_MASK = %11100000       ; original TACTICS: x_hi|y_hi|z_hi must 
 STATION_LASER_HIT_RADIUS = 224          ; broad body cone for angering the station
 DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a hit
 DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
+DEFENCE_RECHARGE_MASK = $07             ; original shield/energy cadence: MCNT & 7
+ENERGY_LOW_CHECK_PHASE = 10             ; original MA93 low-energy message phase
+ENERGY_LOW_CHECK_MASK = $1f
+ENERGY_LOW_THRESHOLD = 50               ; original "ENERGY LOW" threshold
+FLIGHT_MESSAGE_FRAMES = 80
 ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
 ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
 ENCOUNTER_LONE_HOSTILE_CUTOFF = 100     ; below this: hunter; otherwise: pirate pack
@@ -202,6 +208,10 @@ ENCOUNTER_MAX_DYNAMIC_ACTIVE = 7        ; leave room for churn/debris/missiles l
 ENCOUNTER_MAX_HOSTILES = 4              ; keep expanded slots from becoming a dogpile
 ENCOUNTER_MAX_PIRATES = 4               ; original packs, but one pack's worth locally
 ENCOUNTER_MAX_POLICE = 4                ; original station cop cap shape
+ENCOUNTER_MAX_JUNK = 3                  ; original JUNK gate for cargo/boulder/asteroid
+ENCOUNTER_MAX_THARGOIDS = 1             ; normal-space rare alien cap
+ENCOUNTER_THARGOID_ROLL = 136           ; original MTT1 rare alien/Cougar test value
+ENCOUNTER_ROCK_HERMIT_CUTOFF = 252      ; 1.2% from the benign junk path
 ENCOUNTER_HOSTILE_SPEED = 8             ; pirates close faster than traders
 ENCOUNTER_HOSTILE_AI    = %11000001     ; AI on, hostile/aggressive enough to chase
 ENCOUNTER_AGGRESSIVE_AI = %01000000     ; original byte #32 aggression bit
@@ -305,7 +315,8 @@ LOCAL_CHART_JOY_TICK_DIV = 1            ; local chart: repeat every frame (~50 H
 DEATH_ANIM_FRAMES = 128                ; upstream LASCT path runs ~127 M% frames
 DEATH_DEBRIS_COUNT = 5                 ; upstream waits until FRIN+4 is occupied
 LAUNCH_TUNNEL_FRAMES = 96              ; launch-slot progress target; step accelerates
-DOCK_TUNNEL_START_FRAME = 0            ; docking plays the full tunnel sequence
+DOCK_TUNNEL_START_FRAME = 0            ; docking starts at the mouth's first frame
+DOCK_TUNNEL_END_FRAME = 41             ; exit just after the mouth fills the viewport
 HYPERSPACE_COUNTDOWN_INITIAL_DELAY = 15 ; original QQ22 first countdown hold
 HYPERSPACE_COUNTDOWN_TICK_DELAY = 5     ; original QQ22 hold after first tick
 HYPERSPACE_TUNNEL_FRAMES = 150          ; about three seconds at 50 Hz
@@ -754,6 +765,7 @@ _ac_fire_pressed:
         ; SID: pulse-laser zap (sfxplas).
         lda #0
         jsr audio_play
+        jsr player_drain_laser_energy
 
         ; Original ANGRY only makes the station hostile when the station is
         ; actually hit (or an innocent is attacked), not for every shot inside
@@ -902,6 +914,7 @@ _ac_no_enemy_kill:
         jsr mveit_advance
         jsr station_update_security
         jsr maybe_spawn_encounter
+        jsr player_update_defence_recharge
 
         jsr station_check_dock
         bcc _ac_check_planet_impact
@@ -999,6 +1012,7 @@ _ac_render_screen:
 _ac_render_chrome:
         jsr draw_cockpit_border         ; viewport clear erases the upper rim
         jsr hyperspace_draw_countdown_if_active
+        jsr flight_message_render
         jsr redraw_sp_bar               ; live throttle gauge
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
@@ -1997,9 +2011,10 @@ station_security_done:
 ; tries benign traffic/junk, police, and extra vessels weighted by government.
 ; This first playable slice keeps the same cadence and danger weighting with
 ; the original SHIPS.bin roster now loaded:
-;   * friendly trader/shuttle traffic: AI disabled, NEWB innocent bit set
+;   * trader and junk traffic: AI disabled, default NEWB role bits applied
 ;   * pirate pack and hunter traffic: AI enabled + NEWB hostile bit set
 ;   * wanted commanders can also attract Vipers
+;   * rare normal-space Thargoid encounters can appear
 ;
 ; Station security Vipers are still handled by station_update_security above.
 ;---------------------------------------------------------------------------------------
@@ -2028,9 +2043,11 @@ _mse_done:
 
 
 ;---------------------------------------------------------------------------------------
-; encounter_try_benign - low-rate friendly traffic, TT100-style 13% gate.
-; Asteroids/cargo are not general ambient encounters yet, so use trader and
-; shuttle-style ship blueprints here.
+; encounter_try_benign - TT100-style 13% trader/junk gate.
+;
+; The original uses this branch for either a trader or, if the 50% trader test
+; fails, cargo/boulder/asteroid junk with a very small rock-hermit chance. Keep
+; the same broad odds and the original three-junk cap.
 ;
 ; Returns: C set if a ship spawned, C clear otherwise.
 ;---------------------------------------------------------------------------------------
@@ -2043,7 +2060,23 @@ encounter_try_benign:
         lda encounter_active_count
         cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
         bcs _etb_no_spawn
+        lda encounter_junk_count
+        cmp #ENCOUNTER_MAX_JUNK
+        bcs _etb_no_spawn
 
+        jsr encounter_random
+        bmi _etb_trader
+
+        jsr encounter_choose_junk_type
+        jsr encounter_spawn_passive_type
+        bcc _etb_no_spawn
+
+        lda #1
+        sta encounter_delay
+        sec
+        rts
+
+_etb_trader:
         jsr encounter_choose_trader_type
         jsr encounter_spawn_friendly_type
         bcc _etb_no_spawn
@@ -2076,6 +2109,17 @@ encounter_try_police:
         lda encounter_hostile_count
         cmp #ENCOUNTER_MAX_HOSTILES
         bcs _etp_no_spawn
+
+        ; Original MTT1 has a very rare alien/Cougar branch before the normal
+        ; police badness test. We do the Thargoid half here; Cougar remains a
+        ; mission/special-case TODO.
+        jsr encounter_random
+        cmp #ENCOUNTER_THARGOID_ROLL
+        bne _etp_check_police
+        jsr encounter_try_thargoid
+        bcs _etp_spawned
+
+_etp_check_police:
         lda encounter_police_count
         cmp #ENCOUNTER_MAX_POLICE
         bcs _etp_no_spawn
@@ -2095,6 +2139,7 @@ encounter_try_police:
 
         lda #1
         sta encounter_delay
+_etp_spawned:
         sec
         rts
 
@@ -2162,7 +2207,7 @@ _ete_allowed:
         jsr encounter_spawn_hostile_type
         bcc _ete_no_spawn
 
-        lda #2
+        lda #1
         sta encounter_delay
         sec
         rts
@@ -2227,7 +2272,7 @@ _ete_pack_done:
         lda encounter_spawn_count
         beq _ete_no_spawn
 
-        lda #2
+        lda encounter_spawn_count
         sta encounter_delay
         sec
         rts
@@ -2247,28 +2292,40 @@ encounter_choose_trader_type:
 
 encounter_choose_hunter_type:
         jsr encounter_random
-        and #7
-        tax
-        lda encounter_hunter_types,x
+        and #3
+        clc
+        adc #SHIP_TYPE_COBRA_PIRATE     ; Cobra pirate, Asp, Python pirate, FDL
         rts
 
 
 encounter_choose_pirate_type:
         jsr encounter_random
+        sta encounter_roll
+        jsr encounter_random
+        and encounter_roll              ; original bias toward smaller pack ships
         and #7
         clc
         adc #SHIP_TYPE_SIDEWINDER       ; Sidewinder..Cobra Mk III pirate
         rts
 
 
+encounter_choose_junk_type:
+        jsr encounter_random
+        cmp #ENCOUNTER_ROCK_HERMIT_CUTOFF
+        bcc _ecjt_not_hermit
+        lda #SHIP_TYPE_ROCK_HERMIT
+        rts
+
+_ecjt_not_hermit:
+        cmp #10                         ; C set for 96% of non-hermit junk rolls
+        and #1
+        adc #SHIP_TYPE_CARGO            ; cargo 2%, boulder 50%, asteroid 48%
+        rts
+
+
 encounter_trader_types:
         .byte SHIP_TYPE_COBRA, SHIP_TYPE_PYTHON, SHIP_TYPE_BOA, SHIP_TYPE_ANACONDA
-        .byte SHIP_TYPE_SHUTTLE, SHIP_TYPE_TRANSPORTER, SHIP_TYPE_COBRA, SHIP_TYPE_PYTHON
-
-encounter_hunter_types:
-        .byte SHIP_TYPE_COBRA_PIRATE, SHIP_TYPE_ASP_MK2, SHIP_TYPE_PYTHON_PIRATE
-        .byte SHIP_TYPE_FER_DE_LANCE, SHIP_TYPE_MORAY, SHIP_TYPE_ASP_MK2
-        .byte SHIP_TYPE_PYTHON_PIRATE, SHIP_TYPE_FER_DE_LANCE
+        .byte SHIP_TYPE_COBRA, SHIP_TYPE_PYTHON, SHIP_TYPE_BOA, SHIP_TYPE_ANACONDA
 
 
 encounter_spawn_hostile_type:
@@ -2280,6 +2337,7 @@ encounter_spawn_hostile_type:
         ldx encounter_slot
         lda encounter_type
         jsr spawn_ship
+        jsr encounter_randomize_hostile_position
         ldx encounter_slot
         jsr mark_ship_hostile
         ldx encounter_slot
@@ -2301,6 +2359,7 @@ encounter_spawn_friendly_type:
         ldx encounter_slot
         lda encounter_type
         jsr spawn_ship
+        jsr encounter_randomize_benign_position
         ldx encounter_slot
         jsr mark_ship_friendly
         sec
@@ -2308,6 +2367,162 @@ encounter_spawn_friendly_type:
 
 _esft_no_slot:
         clc
+        rts
+
+
+encounter_spawn_passive_type:
+        sta encounter_type
+        jsr find_free_ship_slot
+        bcc _espt_no_slot
+        stx encounter_slot
+
+        ldx encounter_slot
+        lda encounter_type
+        jsr spawn_ship
+        jsr encounter_randomize_benign_position
+        sec
+        rts
+
+_espt_no_slot:
+        clc
+        rts
+
+
+encounter_try_thargoid:
+        jsr encounter_count_slots
+        lda encounter_thargoid_count
+        cmp #ENCOUNTER_MAX_THARGOIDS
+        bcs _ett_no_spawn
+        lda encounter_active_count
+        cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        bcs _ett_no_spawn
+        lda encounter_hostile_count
+        cmp #ENCOUNTER_MAX_HOSTILES
+        bcs _ett_no_spawn
+
+        lda #SHIP_TYPE_THARGOID
+        jsr encounter_spawn_hostile_type
+        bcc _ett_no_spawn
+        ldx encounter_slot
+        jsr mark_ship_thargoid
+
+        ; Original GTHG also attempts a Thargon companion. If the bubble is
+        ; tight, keep the Thargoid rather than failing the whole encounter.
+        jsr encounter_count_slots
+        lda encounter_active_count
+        cmp #ENCOUNTER_MAX_DYNAMIC_ACTIVE
+        bcs _ett_done
+        lda encounter_hostile_count
+        cmp #ENCOUNTER_MAX_HOSTILES
+        bcs _ett_done
+        lda #SHIP_TYPE_THARGON
+        jsr encounter_spawn_hostile_type
+        bcc _ett_done
+        ldx encounter_slot
+        jsr mark_ship_thargoid
+
+_ett_done:
+        lda #3
+        sta encounter_delay
+        sec
+        rts
+
+_ett_no_spawn:
+        clc
+        rts
+
+
+encounter_randomize_benign_position:
+        ldx encounter_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        jsr encounter_random
+        sta encounter_pos_temp
+        ldy #INWK_X_LO
+        sta (cur_pos_ptr),y
+        iny
+        jsr encounter_random
+        and #1
+        asl
+        sta (cur_pos_ptr),y             ; x_hi = 0 or 2, like TT100's off-centre bit
+        iny
+        lda encounter_pos_temp
+        and #$80
+        sta (cur_pos_ptr),y
+
+        jsr encounter_random
+        sta encounter_pos_temp
+        ldy #INWK_Y_LO
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        lda encounter_pos_temp
+        and #$80
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_Z_LO
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        lda #38                         ; original benign/junk z_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+
+        jsr encounter_random
+        and #15
+        ora #16                         ; original trader/junk speed band
+        ldy #INWK_SPEED
+        sta (cur_pos_ptr),y
+        rts
+
+
+encounter_randomize_hostile_position:
+        ldx encounter_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        jsr encounter_random
+        sta encounter_pos_temp
+        ldy #INWK_X_LO
+        sta (cur_pos_ptr),y
+        iny
+        lda #25                         ; Ze: x_hi = y_hi = z_hi = 25
+        sta (cur_pos_ptr),y
+        iny
+        lda encounter_pos_temp
+        and #$80
+        sta (cur_pos_ptr),y
+
+        jsr encounter_random
+        sta encounter_pos_temp
+        ldy #INWK_Y_LO
+        sta (cur_pos_ptr),y
+        iny
+        lda #25
+        sta (cur_pos_ptr),y
+        iny
+        lda encounter_pos_temp
+        and #$80
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_Z_LO
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        lda #25
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
         rts
 
 
@@ -2379,6 +2594,37 @@ mark_ship_police:
         rts
 
 
+mark_ship_thargoid:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_AI
+        lda #$ff                        ; fearless, ECM-capable, max aggression
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        pha
+        ldx mark_ship_slot
+        lda FRIN,x
+        cmp #SHIP_TYPE_THARGON
+        beq _mst_thargon
+        pla
+        ora #ENCOUNTER_HOSTILE_PIRATE_NEWB
+        bra _mst_store_newb
+_mst_thargon:
+        pla
+        ora #ENCOUNTER_HOSTILE_NEWB
+_mst_store_newb:
+        sta (cur_pos_ptr),y
+
+        ldx mark_ship_slot
+        rts
+
+
 mark_ship_friendly:
         stx mark_ship_slot
         lda ship_pos_lo,x
@@ -2391,7 +2637,8 @@ mark_ship_friendly:
         sta (cur_pos_ptr),y
 
         ldy #INWK_NEWB
-        lda #ENCOUNTER_FRIENDLY_NEWB
+        lda (cur_pos_ptr),y
+        ora #ENCOUNTER_FRIENDLY_NEWB
         sta (cur_pos_ptr),y
 
         ldx mark_ship_slot
@@ -2423,6 +2670,8 @@ encounter_count_slots:
         sta encounter_hostile_count
         sta encounter_pirate_count
         sta encounter_police_count
+        sta encounter_junk_count
+        sta encounter_thargoid_count
 
         ldx #0
 _ecs_loop:
@@ -2430,6 +2679,18 @@ _ecs_loop:
         beq _ecs_next
 
         inc encounter_active_count
+        cmp #SHIP_TYPE_ALLOY
+        bcc _ecs_check_thargoid
+        cmp #SHIP_TYPE_SPLINTER+1
+        bcs _ecs_check_thargoid
+        inc encounter_junk_count
+
+_ecs_check_thargoid:
+        cmp #SHIP_TYPE_THARGOID
+        bne _ecs_check_police
+        inc encounter_thargoid_count
+
+_ecs_check_police:
         cmp #SHIP_TYPE_VIPER
         bne _ecs_check_newb
         inc encounter_police_count
@@ -2484,7 +2745,10 @@ encounter_active_count:.byte 0
 encounter_hostile_count:.byte 0
 encounter_pirate_count:.byte 0
 encounter_police_count:.byte 0
+encounter_junk_count:.byte 0
+encounter_thargoid_count:.byte 0
 encounter_badness:    .byte 0
+encounter_pos_temp:.byte 0
 rsl_slot:       .byte 0
 crk_slot:       .byte 0
 mark_ship_slot:  .byte 0
@@ -2635,6 +2899,11 @@ launch:
         sta cb_fire_flash
         sta cb_death_flash
         sta hyp_countdown
+        sta enemy_kill_pending
+        sta enemy_laser_rear_hit
+        sta damage_border_flash
+        sta flight_message_timer
+        sta flight_message_visible
         sta BORDERCOL
 
         lda #COBRA_HP_MAX
@@ -3156,6 +3425,11 @@ hyperspace_arrive:
         sta cb_death_flash
         sta BORDERCOL
         sta cb_current_view
+        sta enemy_kill_pending
+        sta enemy_laser_rear_hit
+        sta damage_border_flash
+        sta flight_message_timer
+        sta flight_message_visible
         sta station_scan_visible
         sta planet_occludes_stars
 
@@ -3332,11 +3606,11 @@ _isjml_clear:
 ; update_cabin_temperature - original-shaped sun heat gate.
 ;
 ; Every 32 flight ticks, original Elite resets CABTMP to 30, skips sun heat in
-; station safe space, then sets temperature from the sun distance. Original MAS2
-; only lets sun heat through when all three sign bytes are zero; this compact
-; port keeps that gate and uses max(|axis_hi|)/2 as the distance proxy to keep
-; resident code under the overlay window, while preserving the baseline,
-; cadence, rise and fatal off-scale overflow behavior.
+; station safe space, then uses MAS2/MAS3-style distance from the sun. Our
+; 16-bit position scale maps one original top-byte unit to hi bit 5, so the
+; MAS2 "top bytes must be zero" gate becomes (x_hi|y_hi|z_hi)&$e0 == 0.
+; Within that near zone, rebuild the original middle coordinate byte as
+; hi_low5:lo_top3 before applying MAS3's x^2+y^2+z^2 high-byte heat curve.
 ;
 ; Returns C=1 for fatal overheat, C=0 otherwise.
 ;---------------------------------------------------------------------------------------
@@ -3354,26 +3628,19 @@ _uct_check:
         lda sun_active
         beq _uct_base
 
-        lda sun_x_sgn
-        ora sun_y_sgn
-        ora sun_z_sgn
+        lda sun_x_hi
+        ora sun_y_hi
+        ora sun_z_hi
+        and #CABIN_TEMP_FAR_MASK
         bne _uct_base
 
-        lda sun_x_hi
-        cmp sun_y_hi
-        bcs _uct_y_ok
-        lda sun_y_hi
-_uct_y_ok:
-        cmp sun_z_hi
-        bcs _uct_have_dist
-        lda sun_z_hi
-_uct_have_dist:
-        lsr
+        jsr sun_heat_mas3
         eor #$ff
-        clc
-        adc #CABIN_TEMP_BASE
-        bcc _uct_store_hot
-
+        adc #CABIN_TEMP_BASE            ; preserves MAS3 overflow carry
+        php
+        jsr cabin_temp_store_width
+        plp
+        bcc _uct_ok
         sec
         rts
 
@@ -3383,6 +3650,54 @@ _uct_store_hot:
         jsr cabin_temp_store_width
 _uct_ok:
         clc
+        rts
+
+
+sun_heat_mas3:
+        lda sun_x_hi
+        ldx sun_x_lo
+        jsr sun_heat_scaled_axis
+        jsr planet_square_unsigned_hi
+        sta em_R
+
+        lda sun_y_hi
+        ldx sun_y_lo
+        jsr sun_heat_scaled_axis
+        jsr planet_square_unsigned_hi
+        clc
+        adc em_R
+        bcs _shm_overflow
+        sta em_R
+
+        lda sun_z_hi
+        ldx sun_z_lo
+        jsr sun_heat_scaled_axis
+        jsr planet_square_unsigned_hi
+        clc
+        adc em_R
+        bcs _shm_overflow
+        clc
+        rts
+
+_shm_overflow:
+        lda #$ff
+        sec
+        rts
+
+
+sun_heat_scaled_axis:
+        and #$1f
+        asl
+        asl
+        asl
+        sta sun_heat_axis
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        ora sun_heat_axis
         rts
 
 
@@ -3413,6 +3728,8 @@ launch_tunnel_animation:
         sta launch_tunnel_show_stars
         lda #0
         sta launch_tunnel_start_frame
+        lda #LAUNCH_TUNNEL_FRAMES
+        sta launch_tunnel_end_frame
         bra launch_tunnel_animation_core
 
 
@@ -3428,6 +3745,8 @@ dock_tunnel_animation:
         sta launch_tunnel_show_stars
         lda #DOCK_TUNNEL_START_FRAME
         sta launch_tunnel_start_frame
+        lda #DOCK_TUNNEL_END_FRAME
+        sta launch_tunnel_end_frame
 
 launch_tunnel_animation_core:
         lda launch_tunnel_start_frame
@@ -3472,7 +3791,7 @@ _lta_skip_static_stars:
 
         jsr lt_advance_progress
         lda launch_tunnel_frame
-        cmp #LAUNCH_TUNNEL_FRAMES
+        cmp launch_tunnel_end_frame
         bcc _lta_loop
         rts
 
@@ -3864,6 +4183,7 @@ lt_draw_line:
 launch_tunnel_frame: .byte 0
 launch_tunnel_show_stars: .byte 1
 launch_tunnel_start_frame:.byte 0
+launch_tunnel_end_frame:.byte LAUNCH_TUNNEL_FRAMES
 lt_xexp:             .byte 0
 lt_yexp:             .byte 0
 lt_base_left_lo:     .byte 0
@@ -3903,6 +4223,12 @@ jump_saved_speed:    .byte 0
 jump_ticks:          .byte 0
 psb_damage:          .byte 0
 psb_tmp:             .byte 0
+player_front_shield: .byte $ff
+player_aft_shield:   .byte $ff
+player_energy:       .byte $ff
+flight_message_timer:.byte 0
+flight_message_visible:.byte 0
+sun_heat_axis:       .byte 0
 
 ;---------------------------------------------------------------------------------------
 ; player_station_bump_sequence - low-speed bad station contact.
@@ -3921,88 +4247,96 @@ player_station_bump_sequence:
 
         lda #STATION_BUMP_DAMAGE
         sta psb_damage
-        lda dash_left_levels            ; FS bar
+        jmp player_apply_front_damage
+
+
+;---------------------------------------------------------------------------------------
+; player_apply_front_damage / player_apply_aft_damage / player_apply_energy_damage
+;
+; Original OOPS keeps hidden 0..255 FSH, ASH and ENERGY values. Shield damage
+; lands in FSH/ASH first; only the amount that overflows a depleted shield is
+; subtracted from ENERGY. ENERGY is rendered as four visible banks, so a small
+; hidden-energy drop can move the fourth bank while the upper banks stay full.
+;
+; Input:  psb_damage = damage amount.
+; Output: C=0 survived, C=1 energy exhausted.
+;---------------------------------------------------------------------------------------
+player_apply_front_damage:
+        lda player_front_shield
         cmp psb_damage
-        bcc _psb_spill_to_energy
+        bcc _pafd_spill
         sec
         sbc psb_damage
-        sta dash_left_levels
-        jsr redraw_fs_bar_if_visible
+        sta player_front_shield
+        jsr player_sync_front_shield
         clc
         rts
 
-_psb_spill_to_energy:
-        sta psb_tmp                     ; remaining damage = damage - old FS
+_pafd_spill:
+        sta psb_tmp                     ; old shield value
         lda #0
-        sta dash_left_levels
-        jsr redraw_fs_bar_if_visible
+        sta player_front_shield
+        jsr player_sync_front_shield
         sec
         lda psb_damage
         sbc psb_tmp
         sta psb_damage
-        jsr player_apply_energy_damage
+        jmp player_apply_energy_damage
+
+
+player_apply_aft_damage:
+        lda player_aft_shield
+        cmp psb_damage
+        bcc _paad_spill
+        sec
+        sbc psb_damage
+        sta player_aft_shield
+        jsr player_sync_aft_shield
+        clc
         rts
 
-;---------------------------------------------------------------------------------------
-; player_apply_energy_damage - drain right-panel energy banks bottom-up.
-;
-; This mirrors the visible effect of original ENERGY draining after shields
-; fail: energy is drawn as four banks, so the bottom bank is consumed first.
-; Input: psb_damage = overflow damage after the shield reached zero.
-; Output: C=0 survived, C=1 all energy banks exhausted.
-;---------------------------------------------------------------------------------------
+_paad_spill:
+        sta psb_tmp                     ; old shield value
+        lda #0
+        sta player_aft_shield
+        jsr player_sync_aft_shield
+        sec
+        lda psb_damage
+        sbc psb_tmp
+        sta psb_damage
+        jmp player_apply_energy_damage
+
+
 player_apply_energy_damage:
-        ldx #6                          ; bank 4, the bottom visible energy row
-_paed_loop:
         lda psb_damage
         beq _paed_survived
-        lda dash_right_levels,x
-        beq _paed_next_bank
+        lda player_energy
         cmp psb_damage
-        bcs _paed_bank_absorbs
-        sta psb_tmp
-        lda #0
-        sta dash_right_levels,x
-        sec
-        lda psb_damage
-        sbc psb_tmp
-        sta psb_damage
-_paed_next_bank:
-        dex
-        cpx #2
-        bne _paed_loop
-        jsr redraw_energy_bars_if_visible
-        sec
-        rts
-
-_paed_bank_absorbs:
+        beq _paed_exhausted
+        bcc _paed_exhausted
         sec
         sbc psb_damage
-        sta dash_right_levels,x
-        lda #0
-        sta psb_damage
-        lda dash_right_levels,x
-        bne _paed_survived
-        cpx #3
-        bne _paed_survived
-        jsr redraw_energy_bars_if_visible
-        sec
-        rts
+        sta player_energy
+        jsr player_sync_energy_banks
 _paed_survived:
-        jsr redraw_energy_bars_if_visible
         clc
+        rts
+
+_paed_exhausted:
+        lda #0
+        sta player_energy
+        jsr player_sync_energy_banks
+        sec
         rts
 
 
 ;---------------------------------------------------------------------------------------
 ; player_apply_laser_hit - hostile-ship laser strike against the player.
 ;
-; Apply ENEMY_FIRE_DAMAGE first to the front or aft shield bar depending on
-; enemy_laser_rear_hit, then spill any remainder into the right-panel energy
-; banks via player_apply_energy_damage. Plays the same audio cue (sound #1) as
-; the bump-shield hit. Sets enemy_kill_pending if the hit drains all energy
-; banks; animate_cobra resolves the actual death sequence on the next
-; iteration so we never tear out of the active tactics loop.
+; Apply ENEMY_FIRE_DAMAGE through OOPS-shaped shield/energy state. Sets
+; enemy_kill_pending if the hit drains all energy; animate_cobra resolves the
+; actual death sequence on the next iteration so we never tear out of the
+; active tactics loop.
 ;---------------------------------------------------------------------------------------
 player_apply_laser_hit:
         lda #1                          ; shield/laser-hit screech
@@ -4015,50 +4349,260 @@ player_apply_laser_hit:
         sta psb_damage
         lda enemy_laser_rear_hit
         bne _palh_aft
-
-        ; Front-half hostile fire hits the forward shield.
-        lda dash_left_levels            ; FS bar
-        cmp psb_damage
-        bcc _palh_front_spill
-        sec
-        sbc psb_damage
-        sta dash_left_levels
-        jmp redraw_fs_bar_if_visible    ; tail call
-
-_palh_front_spill:
-        sta psb_tmp                     ; old FS width; remainder computed below
-        lda #0
-        sta dash_left_levels
-        jsr redraw_fs_bar_if_visible
-        bra _palh_spill_to_energy
-
+        jsr player_apply_front_damage
+        bra _palh_check_death
 _palh_aft:
-        ; Rear-half hostile fire hits the aft shield.
-        lda dash_left_levels+1          ; AS bar
-        cmp psb_damage
-        bcc _palh_aft_spill
-        sec
-        sbc psb_damage
-        sta dash_left_levels+1
-        jmp redraw_as_bar_if_visible    ; tail call
-
-_palh_aft_spill:
-        sta psb_tmp                     ; old AS width; remainder computed below
-        lda #0
-        sta dash_left_levels+1
-        jsr redraw_as_bar_if_visible
-
-_palh_spill_to_energy:
-        sec
-        lda psb_damage
-        sbc psb_tmp
-        sta psb_damage
-        jsr player_apply_energy_damage
+        jsr player_apply_aft_damage
+_palh_check_death:
         bcc _palh_done                  ; survived
         lda #1
         sta enemy_kill_pending          ; energy banks exhausted -> death pending
 _palh_done:
         rts
+
+
+;---------------------------------------------------------------------------------------
+; player_update_defence_recharge - original shield/energy maintenance.
+;
+; Every eight main-loop ticks, original Elite:
+;   * if ENERGY has bit 7 set, spends energy through SHD to recharge AS then FS
+;   * absorbs radiation back into ENERGY by ENGY+1, saturating at $ff
+;
+; Energy units are not buyable yet, so ENGY is effectively zero and absorption
+; is +1. The absorption leg is suppressed while the laser is visibly firing;
+; firing itself drains one energy unit through player_drain_laser_energy.
+;---------------------------------------------------------------------------------------
+player_update_defence_recharge:
+        jsr flight_message_tick
+        jsr player_check_energy_low
+
+        lda mcnt
+        and #DEFENCE_RECHARGE_MASK
+        beq _pudr_do
+        rts
+
+_pudr_do:
+        lda player_energy
+        bpl _pudr_absorb
+
+        lda player_aft_shield
+        cmp #$ff
+        beq _pudr_front
+        inc player_aft_shield
+        jsr player_drain_energy_one
+        jsr player_sync_aft_shield
+
+_pudr_front:
+        lda player_front_shield
+        cmp #$ff
+        beq _pudr_absorb
+        inc player_front_shield
+        jsr player_drain_energy_one
+        jsr player_sync_front_shield
+
+_pudr_absorb:
+        lda cb_fire_flash
+        bne _pudr_sync_energy
+        lda player_energy
+        cmp #$ff
+        beq _pudr_sync_energy
+        clc
+        adc #1
+        bcc _pudr_store_energy
+        lda #$ff
+_pudr_store_energy:
+        sta player_energy
+
+_pudr_sync_energy:
+        jmp player_sync_energy_banks
+
+
+player_drain_laser_energy:
+        jsr player_drain_energy_one
+        jmp player_sync_energy_banks
+
+
+player_drain_energy_one:
+        lda player_energy
+        beq _pdeo_done
+        dec player_energy
+        bne _pdeo_done
+        inc player_energy               ; DENGY keeps ENERGY from sticking at 0
+_pdeo_done:
+        rts
+
+
+player_check_energy_low:
+        lda mcnt
+        and #ENERGY_LOW_CHECK_MASK
+        cmp #ENERGY_LOW_CHECK_PHASE
+        bne _pcel_done
+        lda player_energy
+        cmp #ENERGY_LOW_THRESHOLD+1
+        bcs _pcel_done
+        lda flight_message_timer
+        bne _pcel_set_timer
+        lda #5                          ; short warning beep, like MESS token
+        jsr audio_play
+_pcel_set_timer:
+        lda #FLIGHT_MESSAGE_FRAMES
+        sta flight_message_timer
+_pcel_done:
+        rts
+
+
+flight_message_tick:
+        lda flight_message_timer
+        beq _fmt_done
+        dec flight_message_timer
+_fmt_done:
+        rts
+
+
+flight_message_render:
+        lda hyp_countdown
+        bne _fmr_done
+        bit qq12
+        bmi _fmr_done
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _fmr_done
+        lda flight_message_timer
+        beq _fmr_clear
+
+        lda #<energy_low_text
+        sta str_ptr
+        lda #>energy_low_text
+        sta str_ptr+1
+        lda #17
+        sta str_row
+        lda #15
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+        lda #1
+        sta flight_message_visible
+        rts
+
+_fmr_clear:
+        lda flight_message_visible
+        beq _fmr_done
+        lda #0
+        sta flight_message_visible
+        lda #<energy_low_blank_text
+        sta str_ptr
+        lda #>energy_low_blank_text
+        sta str_ptr+1
+        lda #17
+        sta str_row
+        lda #15
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
+
+_fmr_done:
+        rts
+
+
+player_sync_front_shield:
+        lda player_front_shield
+        jsr player_scale_255_to_gauge
+        sta dash_left_levels
+        jmp redraw_fs_bar_if_visible
+
+
+player_sync_aft_shield:
+        lda player_aft_shield
+        jsr player_scale_255_to_gauge
+        sta dash_left_levels+1
+        jmp redraw_as_bar_if_visible
+
+
+player_sync_energy_banks:
+        ldx #3
+        lda #0
+_pseb_clear:
+        sta dash_right_levels,x
+        inx
+        cpx #7
+        bne _pseb_clear
+
+        lda player_energy
+        lsr
+        lsr
+        sta psb_tmp                     ; ENERGY / 4, original DIALS Part 3 Q
+        ldx #6                          ; fill bottom bank first
+_pseb_loop:
+        lda psb_tmp
+        beq _pseb_done
+        cmp #16
+        bcc _pseb_partial
+        lda #16
+        sta psb_damage
+        lda psb_tmp
+        sec
+        sbc #16
+        sta psb_tmp
+        bra _pseb_store
+_pseb_partial:
+        sta psb_damage
+        lda #0
+        sta psb_tmp
+_pseb_store:
+        ldy psb_damage
+        lda energy_bank_widths,y
+        sta dash_right_levels,x
+        dex
+        cpx #2
+        bne _pseb_loop
+_pseb_done:
+        jmp redraw_energy_bars_if_visible
+
+
+player_scale_255_to_gauge:
+        sta psb_tmp
+        ldx #0
+_pstg_loop:
+        lda psb_tmp
+        cmp #5
+        bcc _pstg_done
+        sec
+        sbc #5
+        sta psb_tmp
+        inx
+        cpx #DASH_GAUGE_W
+        bcc _pstg_loop
+        ldx #DASH_GAUGE_W
+_pstg_done:
+        txa
+        rts
+
+
+player_reset_defence_state:
+        lda #$ff
+        sta player_front_shield
+        sta player_aft_shield
+        sta player_energy
+        lda #0
+        sta flight_message_timer
+        sta flight_message_visible
+        lda #DASH_GAUGE_W
+        sta dash_left_levels
+        sta dash_left_levels+1
+        ldx #3
+_prds_energy:
+        sta dash_right_levels,x
+        inx
+        cpx #7
+        bne _prds_energy
+        rts
+
+
+energy_bank_widths:
+        .byte 0, 3, 6, 10, 13, 16, 20, 23, 26
+        .byte 30, 33, 36, 40, 43, 46, DASH_GAUGE_W, DASH_GAUGE_W
 
 ;---------------------------------------------------------------------------------------
 ; Damage redraw wrappers. The shield/energy state must keep changing while an
@@ -4173,6 +4717,11 @@ player_dock_sequence:
         sta station_hostile
         sta compass_target_is_station
         sta hyp_countdown
+        sta enemy_kill_pending
+        sta enemy_laser_rear_hit
+        sta damage_border_flash
+        sta flight_message_timer
+        sta flight_message_visible
 
         ; Clear the active slots; launch will rebuild the bubble.
         jsr clear_all_ship_slots
@@ -4181,26 +4730,7 @@ player_dock_sequence:
         jsr engine_stop
 
         ; DOENTRY recharges shields and energy before returning to BAY.
-        lda dash_left_defaults
-        sta dash_left_levels            ; FS
-        lda dash_left_defaults+1
-        sta dash_left_levels+1          ; AS
-        ldx #3
-_pds_recharge_energy:
-        lda dash_right_defaults,x
-        sta dash_right_levels,x
-        inx
-        cpx #7
-        bne _pds_recharge_energy
-
-        ; Original DOENTRY waits roughly 44 frames before showing Status.
-        lda #44
-        sta hyp_delay
-_pds_post_dock_delay:
-        jsr audio_update_frame
-        jsr wait_vblank
-        dec hyp_delay
-        bne _pds_post_dock_delay
+        jsr player_reset_defence_state
 
         jsr bay_init
         jmp show_status_screen
@@ -4318,6 +4848,11 @@ death_setup_scene:
         sta station_hostile
         sta compass_target_is_station
         sta planet_occludes_stars
+        sta enemy_kill_pending
+        sta enemy_laser_rear_hit
+        sta damage_border_flash
+        sta flight_message_timer
+        sta flight_message_visible
         sta mcnt
 
         jsr clear_all_ship_slots
@@ -4555,10 +5090,16 @@ _rncs_clear_cargo:
         sta station_scan_visible
         sta compass_target_is_station
         sta planet_occludes_stars
+        sta enemy_kill_pending
+        sta enemy_laser_rear_hit
+        sta damage_border_flash
+        sta flight_message_timer
+        sta flight_message_visible
         sta mcnt
 
         jsr clear_all_ship_slots
 
+        jsr player_reset_defence_state
         jsr reset_dashboard_state
         jmp galaxy_init_defaults
 

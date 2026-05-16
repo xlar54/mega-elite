@@ -4,7 +4,7 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-14
+Last updated: 2026-05-16
 
 ## Current Baseline
 
@@ -83,9 +83,9 @@ Last updated: 2026-05-14
       `NWSPS` shape: station at negative z, z_hi=1), with the station rendered
       through the same MVEIT/PLUT path and its own staggered TIDY cleanup, so
       rear view shows it receding from the launch bay without orient drift. The
-      planet now also owns an Elite-shaped orientation block and draws
-      near-half meridian/equator details from projected conjugate vectors when
-      its circle fully fits in the viewport. Planet and station core
+      planet now also owns an Elite-shaped orientation block; the
+      meridian/equator detail renderer is present but currently compiled out
+      behind `PLANET_DETAILS_ENABLED = 0`. Planet and station core
       position/orientation data now live in reserved high K% slots. FRIN
       carries negative type markers for those slots, and the current ship-only
       walkers skip them while their specialised update/render routines remain
@@ -102,19 +102,23 @@ Last updated: 2026-05-14
       safe zone now marks the station hostile, makes ISDK-style docking refuse
       entry, turns the condition red, and launches a hostile Viper from the
       station using the bank-1 Viper blueprint. Ambient encounter spawning now
-      follows the original TT100 shape at the 256-frame cadence: friendly
-      trader/shuttle traffic can appear with AI disabled; wanted commanders
-      attract Vipers; and the extra-vessel path uses the original 35% roll,
-      government gate, bounty-hunter set, and Sidewinder-through-pirate-Cobra
-      pack range from the full SHIPS.bin roster. Expanded-slot encounter caps
-      keep ambient traffic to 7 active ships, 4 hostiles/pirates, and 4 police
-      Vipers. Hostiles get AI enabled, NEWB hostile bit 2 set, chase the player,
-      obey the original laser range cube, and fire into the front or aft
-      shields/energy based on relative position. Hidden FIST/BAD-style legal
-      badness now feeds contraband launch checks, cop kills, hyperspace decay,
-      and ambient Viper weighting. The fixed launch/hyperspace dummy combat
-      ships are gone. Still TODO: Thargoid/mission special cases and
-      mixed-object dispatch for missiles/cargo/asteroids.
+      follows the original TT100/MTT1 shape at the 256-frame cadence: trader
+      traffic and cargo/boulder/asteroid junk use the original 13% benign gate,
+      three-junk cap, and cargo/boulder/asteroid weighting, with a small
+      rock-hermit chance; wanted commanders attract Vipers; rare normal-space
+      Thargoid + Thargon encounters can appear; and the extra-vessel path uses
+      the original 35% roll, government gate, Cobra-pirate/Asp/Python-pirate/
+      Fer-de-Lance hunter set, and biased Sidewinder-through-pirate-Cobra pack
+      roll from the full SHIPS.bin roster. Expanded-slot encounter caps keep
+      ambient traffic to 7 active ships, 4 hostiles/pirates, and 4 police
+      Vipers. Spawned ships also receive the original E% default NEWB role
+      flags. Hostiles get AI enabled, chase the player, obey the original laser
+      range cube, and fire into the front or aft shields/energy based on
+      relative position. Hidden FIST/BAD-style legal badness now feeds
+      contraband launch checks, cop kills, hyperspace decay, and ambient Viper
+      weighting. The fixed launch/hyperspace dummy combat ships are gone. Still
+      TODO: mission special cases, Cougar, and full object-specific handling for
+      missiles/cargo/asteroids.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
       `get_pixel` were removed from the linked build. The game keeps only
@@ -126,12 +130,12 @@ Last updated: 2026-05-14
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
 - [~] Attic-backed disk overlays are live for non-flight screens. The resident
-      build ends at `$AC66`; the shared overlay window is `$AD00-$BCFF`.
+      build currently ends at `$AA22`; the shared overlay window is `$AD00-$BCFF`.
       `screen_routes.asm` KERNAL-loads each overlay from the D81 at boot into
       its own Attic slot, and `show_*` wrappers DMA the selected overlay into
       the window before tail-calling its entry table. Current overlay sizes:
-      `OVLNAV` 3100 bytes, `OVLTRADE` 3852 bytes, `OVLEQUIP` 1879 bytes,
-      `OVLSTAT` 1695 bytes, and `OVLTITLE` 940 bytes. `OVLEQUIP` was split out
+      `OVLNAV` 3676 bytes, `OVLTRADE` 3895 bytes, `OVLEQUIP` 1879 bytes,
+      `OVLSTAT` 1695 bytes, and `OVLTITLE` 661 bytes. `OVLEQUIP` was split out
       from `OVLTRADE`, so the largest live overlay now fits inside a 4 KB
       window with room to grow. Future candidates are pure lookup tables and
       helpers that do not touch hardware; rendering, input, audio, raster
@@ -145,9 +149,11 @@ Last updated: 2026-05-14
 ## Path To A Minimum Playable Elite
 
 The manual's player loop is **boot → status page (docked at Lave) → trade /
-buy equipment / chart → launch → flight + combat → dock → repeat**. Right now
-the cockpit is wired but there is no docked half. Land that first; everything
-else hangs off it.
+buy equipment / chart → launch → flight + combat → dock → repeat**. The
+docked half, flight half, launch/dock transitions, trade pages, chart/data
+screens, hyperspace, and first-pass combat loop are now live; the remaining
+work is mostly exact original behaviour, missing equipment systems, mission
+specials, and renderer/audio polish.
 
 **Architecture:** match upstream Elite's shape -- a single main loop gated by
 a docked flag, NOT a modern multi-state dispatcher. Upstream uses one
@@ -176,20 +182,22 @@ Suggested order:
    `engine_update` all skip when docked. Cockpit chrome, dashboard
    bars, and scanner background still draw every frame.
 
-3. [~] **Status page (key 8)** -- Jameson/Lave full-screen page shipped,
+3. [x] **Status page (key 8)** -- Jameson/Lave full-screen page shipped,
    matching the original Commander layout. It now reads commander name,
    generated system names, condition, fuel, legal status, rating, and
    equipment ownership from state; cash now draws directly from
    `commander_cash_tenths`.
 
-4. [~] **Galaxy seed + system table** -- first slice landed in `galaxy.asm`:
+4. [x] **Galaxy seed + system table** -- first slice landed in `galaxy.asm`:
    upstream galaxy-0 seed, `TT54`/`TT20` twisting, `cpl`-style name generation,
    and `TT24`-style economy/government/tech/population/productivity/radius for
    a selected system. `TT111`-style cursor-nearest lookup now backs the
    hyperspace/selected target and computes QQ8-style current-to-target
    distance. Lave is system index `7` in galaxy 0. Chart cursor movement now
-   updates that selected target. Still TODO: generated descriptions/species,
-   precise local-chart zoom labels, and hyperspace jump execution.
+   updates that selected target. The system data page now has compact
+   seed-based species/description text for every target, while Lave keeps its
+   familiar canonical description. The local chart now uses the upstream
+   TT126 centre/range math.
 
 5. [~] **Galactic chart (key 4) and local chart (key 5)** -- first Galactic
    Chart screen is wired on docked key `4`: full-screen frame, title band,
@@ -201,13 +209,16 @@ Suggested order:
    draws a generated Short Range Chart: systems within the upstream local
    window are plotted as filled seed-sized circles, labels use a simple
    row-occupancy pass, and the cursor uses the original TT105 visibility rule
-   instead of being clamped to artificial screen margins. Still TODO: precise
-   label-placement polish and hyperspace jump execution.
+   instead of being clamped to artificial screen margins. The fuel circle and
+   current-system crosshair use the original TT126 centre at `(104,90)`. Still
+   TODO: precise label-placement polish.
 
 6. [~] **System data (key 6)** -- distance, economy, government, tech level,
    population species + count, gross productivity, average radius. Key `6`
    now shows data for the selected hyperspace target rather than always the
-   current system; generated description text is still only correct for Lave.
+   current system; compact seed-based species/description text now draws for
+   every target, and Lave keeps its familiar canonical description. Still
+   TODO: exact upstream inhabitant and goat-soup phrase tables.
 
 7. [~] **Hyperspace jump (H)** -- first playable slice is wired. `H` works
    while flying from the space view or either chart, rejects current-system
@@ -226,10 +237,11 @@ Suggested order:
 
 8. **Bubble encounter generation** -- replace the two-ship demo. On entry
    spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
-   (police), pirates around feudal/anarchy, occasional Thargoid. Use NEWB
-   flags (trader/pirate/docking/innocent/police) for behaviour. Station and
-   planet already occupy reserved FRIN/K% celestial slots, but the generic
-   FRIN dispatcher still skips negative type IDs; full mixed-object dispatch
+   (police), pirates around feudal/anarchy, cargo/boulder/asteroid junk, rock
+   hermits, and rare Thargoids. Use NEWB flags
+   (trader/pirate/docking/innocent/police) for behaviour. Station and planet
+   already occupy reserved FRIN/K% celestial slots, but full object-specific
+   dispatch for missiles, cargo canisters, asteroids, and mission specials
    remains pending.
 
 9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
@@ -242,15 +254,16 @@ Suggested order:
    Successful docking stops the engine, clears flight state, empties FRIN, and
    routes through `bay_init` to the full-screen Status page after replaying the
    same LAUN-style tunnel geometry used on launch, but with stars hidden while
-   entering the station; docking now plays the full tunnel sequence after the
-   manual docking gate succeeds. Failed close approaches at speed >= 8 route
+   entering the station; docking now exits as soon as the entry rectangle fills
+   the viewport instead of playing the longer launch-clearing tail. Failed close
+   approaches at speed >= 8 route
    through the player death sequence, while slower failures match the
    original MA67/OOPS shape: knock speed down to 1, play a
    collision/shield screech, apply 5 damage to the forward shield, spill any
    leftover into the visible energy banks, and route to the death sequence if
    the energy banks reach zero. Successful DOENTRY now recharges front/aft
    shields and visible energy banks, clears the hyperspace countdown/laser
-   cooldown, waits 44 frames, then drops to BAY/Status. The temporary `C`
+   cooldown, then drops directly to BAY/Status. The temporary `C`
    docking-assist hook has been removed so docking follows the original gate
    and failure path again. First-pass LAUN-style launch tunnel now reuses the
    cockpit and expands the station mouth before exposing normal flight. Still
@@ -298,15 +311,11 @@ Suggested order:
     original random placement / 50% explosion-flag choice instead of the fixed
     seeded debris layout.
 
-14. **Planet impact / altitude death** -- port the original fatal altitude
-    check: when the planet distance falls below the safe radius, route through
-    the same upstream-shaped death animation as energy-bank destruction. The
-    AL gauge should be the warning; crossing the surface should trigger the
-    explosion / `GAME OVER` debris sequence and then return to the main title /
-    load-commander screen after a key press. First pass uses the same
-    dominant-axis approximation as the current AL gauge; still TODO: replace
-    with the original squared-distance/radius test when the full planet/sun
-    collision path is ported.
+14. [x] **Planet impact / altitude death** -- the AL gauge and fatal surface
+    check now share the squared-distance `planet_distance_hi` path. Crossing
+    the surface routes through the same upstream-shaped death animation as
+    energy-bank destruction: explosion / `GAME OVER` debris sequence, then
+    title/load-commander restart after a key press.
 
 ## Per-Screen Checklists (Docked)
 
@@ -326,7 +335,9 @@ changes. Manual references in parentheses.
       state (`galaxy.asm`) instead of fixed Lave strings.
 - [x] Equipment list expands past Front Pulse Laser from equipment ownership
       bits.
-- [ ] Combat condition while flying must update the status header.
+- [~] Combat condition while flying updates the live Status condition field
+      (`Docked` / `Green` / `Red`). Still TODO: exact Yellow condition logic
+      and colour/LED treatment on the status page.
 
 ### Galactic Chart (key 4) -- p.14
 
@@ -336,16 +347,17 @@ changes. Manual references in parentheses.
 - [x] Cursor target movable with MEGA65 arrow keys.
 - [x] `6` shows planet data card for cursor's nearest system.
 - [x] `O` recalls cursor to player position.
-- [ ] `4` toggles back from data card.
+- [x] `4` toggles back from data card to Galactic Chart.
 
 ### Local Chart (key 5) -- p.15
 
 - [x] First-pass high-power Lave neighbourhood page matching the reference
       layout.
-- [ ] Generate nearby systems and labels from seed data instead of static Lave
+- [x] Generate nearby systems and labels from seed data instead of static Lave
       neighbourhood labels.
-- [~] Same cursor target model + `6` data shortcut + `D` distance. Still TODO:
-      visible local cursor/zoom math.
+- [x] Same cursor target model + `6` data shortcut + `D` distance; visible
+      local cursor/zoom math now uses the TT105/TT126 local-window rules.
+- [ ] Precise upstream label-placement polish.
 
 ### System Data (key 6) -- p.14
 
@@ -353,11 +365,12 @@ changes. Manual references in parentheses.
 - [x] Economy, Government, Tech Level, Population count, Gross Productivity,
       and Average Radius draw from generated `galaxy.asm` selected-system
       fields.
-- [~] Species draws from the system seed for Human/Alien; full upstream alien
-      adjective/species phrase generation still needs porting.
+- [~] Species draws from the system seed with compact Human/alien phrase
+      output; full upstream alien adjective/species phrase generation still
+      needs porting.
 - [x] Distance to selected chart cursor target shown from the chart `D` key.
-- [ ] Description string built from system seed (manual mentions the
-      "Black Fat Felines" style flavour text).
+- [~] Description string built from system seed with compact phrase tables.
+      Full upstream goat-soup token expansion still needs porting.
 
 ### Market Prices (key 7) -- p.39
 
@@ -367,6 +380,8 @@ changes. Manual references in parentheses.
 - [x] Prices and quantities are cached per current system, so redraws of key
       `7` do not reshuffle the station market.
 - [x] Highlight illegal items (Slaves, Narcotics, Firearms).
+- [x] Static market-prices list starts high enough to fit all 17 commodities
+      on one page without the final row colliding with the bottom border.
 
 ### Inventory (key 9) -- p.40
 
@@ -496,9 +511,11 @@ changes. Manual references in parentheses.
       update the commander kill counter and visible combat rating thresholds.
 - [x] Police Vipers spawn from the hidden FIST/BAD badness byte instead of the
       coarse visible status enum.
-- [ ] Shields (fore + aft) -- regenerate from energy banks; energy banks
-      regenerate from radiation absorption when not firing.
-- [ ] "ENERGY LOW" message when 4th bank tapped.
+- [x] Shields (fore + aft) -- hidden 0..255 FSH/ASH values now regenerate
+      from ENERGY on the original 8-frame cadence; ENERGY regenerates from
+      radiation absorption while the laser is not visibly firing.
+- [x] "ENERGY LOW" message when the fourth bank is tapped (original
+      ENERGY <= 50 check on the 32-frame phase).
 - [ ] Hull damage past depleted shield destroys cargo / fittings.
 - [ ] Extra Energy Unit doubles regen rate.
 - [ ] ECM consumes energy, clears nearby missiles (yours and theirs).
@@ -525,9 +542,11 @@ Thargon, Transporter, Viper, Worm.
       scratch covers the largest loaded hull (Transporter, 37 vertices), and
       the 512-byte blueprint cache covers the largest blueprint (Transporter,
       482 bytes) with Dodo over-read padding.
-- [~] Per-type table: all type IDs now have blueprint pointers plus first-pass
-      speed/self-rotation defaults. Still TODO: max energy/HP scaling, bounty,
-      AI flags, default missile count, and NEWB flags from blueprint metadata.
+- [~] Per-type table: all type IDs now have blueprint pointers, first-pass
+      speed/self-rotation defaults, and original E% NEWB defaults; bounty is
+      read from the active blueprint on confirmed kills. Still TODO: max
+      energy/HP scaling, AI flags, and default missile count from blueprint
+      metadata.
 - [~] Implement upstream's `TACTICS` with the seven aggression / evasion /
       escape pod / missile launch / energy management / aim+fire layers.
       Current port has per-slot 8-frame TACTICS cadence, close-range break-away
@@ -539,26 +558,33 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Missile launch from enemy ships; player must dodge or ECM.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
-- [ ] Asteroids: spawn occasionally; mineable with mining laser + scoops.
-- [~] Coriolis/Dodo station: first-pass launch station renders behind the
-      player and appears as a green scanner contact. Hyperspace arrivals now
+- [~] Asteroids/boulders/cargo junk can spawn occasionally from the ambient
+      encounter path. Still TODO: mining-laser interactions and scoop pickup.
+- [~] Coriolis/Dodo station: station wireframes render from the bank-1
+      Coriolis/Dodo blueprints, spin through the station orientation path, and
+      appear as green scanner contacts. Hyperspace arrivals now
       start stationless; the `SOLAR` / `NWSPS`-shaped safe-zone path computes
       the station candidate from the planet vector plus nose vector, registers
       it in FRIN when all high bytes are in range, selects Dodo for tech level
       10+, and drives the compass/safe-zone `S` indicator while active. It
       mirrors the ship path for player-frame orient rotation plus periodic
-      TIDY cleanup, but still TODO: entry tunnel collision and final migration
-      through the generic INWK ship walker.
+      TIDY cleanup, and close station contact now routes through docking,
+      bump, or death. Still TODO: rotating station texture/break pattern and
+      final migration through the generic INWK ship walker.
 
 ## Universe / Galaxy
 
-- [ ] Port upstream's 3-word LFSR (`TT114`) so the 256-system galaxy is
-      reproducible between runs.
-- [ ] System name generator (digram tables `QQ16` / `pairs0`).
-- [ ] Per-system: economy, government, tech level, population, productivity,
-      radius, species, description text.
+- [~] Port upstream's 3-word LFSR (`TT114`) so the 256-system galaxy is
+      reproducible between runs. Galaxy 0's original seed plus `TT20`/`TT54`
+      twisting are live; remaining work is exact eight-galaxy state and
+      galactic-hyperdrive seed twisting.
+- [x] System name generator (`QQ16` / `pairs0`-style digram generation).
+- [~] Per-system: economy, government, tech level, population, productivity,
+      and radius are generated from the selected seed. Still TODO: full
+      upstream species phrase and description text.
 - [ ] 8 galaxies, twist seed for galactic hyperjump.
-- [ ] Hyperspace fuel cost = distance / 10 ly. Default tank = 7 ly.
+- [x] Hyperspace fuel range/cost uses the selected-system distance against
+      the default 7.0 ly tank and debits fuel on arrival.
 - [ ] Witch-space transition graphic + danger of being intercepted by
       Thargoids while jumping (low probability).
 - [ ] Special mission hooks (Constrictor, Cougar, Trumbles -- C64 doesn't
@@ -566,34 +592,44 @@ Thargon, Transporter, Viper, Worm.
 
 ## Renderer / Visuals
 
-- [ ] All blueprints render correctly (not just Cobra/Sidewinder).
-- [ ] View clipping behaves like upstream: ships leave the viewport
-      naturally without popping early.
-- [ ] Distance-based detail: faces / edges hide as a ship recedes
-      (`SHIPS.bin` blueprint header has these thresholds per ship).
-- [ ] Explosion -- replace placeholder ring with upstream-style debris
-      cloud (random pixels expanding inside a bounding circle).
+- [~] Playtest all blueprints for rendering/hidden-line artifacts.
+- [~] View clipping behaves like upstream: ships leave the viewport
+      naturally without popping early. Near-plane edge clipping and projected
+      Y viewport clipping are live; still needs full X-side line clipping /
+      playtest against the upstream LL145 behaviour.
+- [x] Distance-based detail: face and edge visibility thresholds from the
+      `SHIPS.bin` blueprint headers are applied through `render_dist_reduced`.
+- [~] Explosion -- ship kills use a slot-centred expanding particle ring.
+      Still TODO: upstream-style random debris cloud tuning.
 - [ ] Missile in-flight visual (small thrust trail + glow).
-- [ ] Laser beams in all four views, not just front.
+- [~] Player laser beams / targeting across all four views. The pulse-laser
+      overlay can draw in any live cockpit view, and station-hit checks apply
+      the active view transform; ship hit selection is still front-frame only
+      and needs proper per-view laser mounting/crosshair rules.
 - [~] Planet sphere + meridian / equator latitude lines. First-pass planet
       body is wired as a scaled circle and now feeds compass + AL gauge. It
       no longer uses the original high-byte far-distance cutoff because that
       caused an abrupt pop-out in rear view on the current 16-bit scale, and
       its near-view circle now uses an original-style 248px one-byte radius
       cap with viewport clipping, so close approaches become large limb arcs
-      instead of plateauing at 128px. Meridian/equator details are now drawn
-      from the planet's live orientation block using PLS22-style projected
-      conjugate vectors, and are skipped for close-up limb views just like the
-      original skips detail when the circle does not fit. Still needs
-      playtest/tuning of the detail cadence, system-driven spawn/distance,
-      crash interaction, and full FRIN dispatch for planet/station
+      instead of plateauing at 128px. Meridian/equator detail code exists using
+      PLS22-style projected conjugate vectors, but is currently compiled out
+      behind `PLANET_DETAILS_ENABLED = 0`. Still needs playtest/tuning of the
+      detail cadence, system-driven spawn/distance, and full FRIN dispatch for
+      planet/station
       slots; planet/station core storage is already in reserved high K% slots
       with negative FRIN type markers.
-- [~] Sun disc. First-pass sun is a lightweight non-scanner celestial: seeded
-      with the system, advanced through the same MVEIT front-frame path as the
-      planet, rendered as a clipped yellow outline, and used for `J` mass-lock.
-      Still TODO: fuel scooping/messages and richer shading.
-- [ ] Coriolis station wireframe + rotating texture.
+- [~] Sun disc. The sun is a lightweight non-scanner celestial using the
+      original SOLAR/KS4 slot shape: seeded from the system on hyperspace
+      arrival, suppressed while the station occupies the shared sun/station
+      slot, recreated when the station leaves the bubble, advanced through the
+      same MVEIT front-frame path as the planet, rendered as a clipped yellow
+      outline, and used for `J` mass-lock. Still TODO: fuel scooping/messages
+      and richer shading.
+- [~] Coriolis/Dodo station wireframe + rotating texture. Bank-1 station
+      blueprints, PLUT rendering, self-rotation, scanner contact, docking gate,
+      and safe-zone compass takeover are live; rotating texture/break pattern
+      remains TODO.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
 - [ ] Witch-space tunnel break-pattern animation.
 - [x] Stars: roll/pitch with player view in all four views (STARS1 front,
@@ -601,10 +637,12 @@ Thargon, Transporter, Viper, Worm.
       Open: row-1 HUD label cells still obscure stars passing behind them
       (character cells overlay the bitmap). Would need bitmap-pixel text
       rendering to fix; deferred.
-- [~] Compass dot color (green = behind, yellow = front, "S" letter inside
-      the compass when inside station safety zone). Planet currently owns the
-      compass target; station takeover is still pending.
-- [ ] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
+- [x] Compass dot color (green = behind, yellow = front, "S" letter inside
+      the compass when inside station safety zone), with station takeover while
+      SSPR/safe-zone state is active.
+- [~] Status page legal-status colour cues + condition LED (RED/YELLOW/GREEN).
+      Condition text reads live Docked/Green/Red state; exact Yellow logic and
+      colour cues remain TODO.
 - [ ] `bitmap.asm` has shown up as an editor-touched file before without a
       meaningful diff -- do not include it in commits unless it has real
       changes.
@@ -617,48 +655,58 @@ Thargon, Transporter, Viper, Worm.
 - [x] 3D scanner (FS), with source-level range tuning via
       `SCANNER_RANGE_SHIFT`.
 - [x] Compass circle.
-- [~] Compass dot colour and S-letter logic. Dot is yellow when the planet /
-      station target is in front and green when behind; station "S" takeover
-      still needs the station/safe-zone object.
-- [~] Altitude meter (AL) -- first-pass planet-distance bar is live. Still
-      needs the fatal planet-impact threshold wired into the Death and new
-      commander flow above.
-- [~] Cabin temperature (CT) -- 32-frame sun heat check now keeps the original
-      sign-byte gate, updates the CT bar, and routes off-scale heat to death.
-      Still TODO: replace the compact max-axis proxy with MAS3 squared-distance
-      heat once resident space allows it, and add fuel-scoop collection/messages.
+- [x] Compass dot colour and S-letter logic. Dot is yellow when the planet /
+      station target is in front and green when behind; station safe-zone
+      takeover and the purple station `S` are live.
+- [x] Altitude meter (AL) -- squared-distance planet altitude bar is live, and
+      crossing the planet surface routes through the Death/new-commander flow.
+- [~] Cabin temperature (CT) -- 32-frame sun heat check now follows the
+      original CABTMP flow: station safe space resets to the 30 baseline,
+      a mapped MAS2 top-byte gate decides whether the sun is close enough to
+      heat the cabin, and a MAS3-style squared-distance curve drives the CT bar
+      and off-scale death. Still TODO: fuel-scoop collection/messages.
 - [~] Laser temperature (LT) -- compact first-pass gun temp uses the LT bar as
       live heat storage: cools toward baseline, heats per shot, and blocks fire
       while overheated. Still TODO: full per-view/per-laser GNTMP/LASCT model.
-- [ ] Fuel level (FU) -- updates after hyperjump / scooping.
-- [ ] Energy bank gauges (1, 2, 3, 4) -- drain on damage / firing /
-      ECM, regen passively.
-- [ ] Front/aft shield gauges (FS, AS).
+- [~] Fuel level (FU) -- commander fuel, status/inventory fuel, chart range,
+      and hyperspace debit are live. Still TODO: sync the cockpit FU gauge and
+      fuel-scoop collection.
+- [~] Energy bank gauges (1, 2, 3, 4) -- hidden 0..255 ENERGY now drains on
+      shield spillover and player laser fire, regenerates passively, and
+      renders through the original four-bank split. Still TODO: ECM drain.
+- [x] Front/aft shield gauges (FS, AS) -- hidden 0..255 FSH/ASH values drain
+      on front/aft damage and recharge from ENERGY when ENERGY is over half.
 - [ ] Missile status row -- 4 squares, colour by state.
-- [ ] On-screen messages: "ENERGY LOW", "INCOMING MISSILE", "ECM SYSTEM",
+- [~] On-screen messages: "ENERGY LOW" is live. Still TODO:
+      "INCOMING MISSILE", "ECM SYSTEM",
       "FUEL SCOOPS ON", "COMPUTER MALFUNCTION", "DOCKING COMPUTERS ON".
 
 ## Audio
 
-- [ ] Laser fire sound.
-- [ ] Hit on shield (screech), hit on hull (low screech).
+- [x] Laser fire sound.
+- [~] Hit on shield (screech), hit on hull (low screech). Shield/collision
+      hits use the `sfxelas` row; distinct hull low-screech remains TODO.
 - [~] Explosion -- player death/collision uses upstream `sfxexpl`; ship kills
       still use the shorter `sfxhit` row. Still TODO: tune remaining explosion
       events and distance/volume variants.
 - [ ] Missile launch / hit / ECM-destroy.
 - [ ] ECM activation (warbling pulse).
-- [ ] Hyperspace transition.
+- [x] Hyperspace transition whoosh.
 - [ ] Docking music (Strauss "Blue Danube" -- manual credits David Dunn /
       Strauss / Aidan Bell).
 - [~] Title music -- compact title-only SID sequencer is wired. Exact
       upstream `C.THEME.bin` + Dave Dunn music-player port still TODO.
-- [ ] In-system jump bleep / "blocked" warning.
-- [ ] UI bleeps for buy / sell / equip.
+- [~] In-system jump bleep / "blocked" warning. Blocked/mass-locked warning
+      chirps are live; success bleep remains TODO.
+- [~] UI bleeps for buy / sell / equip. Invalid quantity/cash/purchase
+      warnings chirp; original accept/complete bleeps remain TODO.
 - [ ] Compass / status condition transitions.
 
 ## Build, Test, Tools
 
-- [ ] Keep `build.bat` producing a runnable `mega-elite.d81`.
+- [~] Keep `build.bat` producing a runnable `mega-elite.d81`. Current build
+      assembles cleanly and writes the D81 despite local VICE/OpenCBM warnings;
+      emulator/real-hardware smoke tests remain the proof step.
 - [ ] Repeatable emulator smoke-test checklist (boot, title, launch, fight,
       dock, hyperspace, save, reload, death, new commander).
 - [ ] Optional debug build flags for: render edges, TIDY cadence, slot
@@ -687,8 +735,8 @@ Thargon, Transporter, Viper, Worm.
       TIDY rewrite must preserve or consistently rebuild lo+hi precision.
       The current full-16-bit TIDY does; the upstream "clear lo" path is
       compiled out behind `TIDY_CLEAR_LO_BYTES`.
-- [~] `face_visible` was expanded to `.fill 16` for Coriolis. Bigger ships
-      (Anaconda, Python) still need a max-blueprint allocation.
+- [x] `face_visible` is `.fill 16`, which covers the current full SHIPS.bin
+      roster's max 15-face hull plus the sentinel entry.
 - [ ] `compute_ship_velocity` shifts speed left twice; speed = 64 wraps to
       zero. Tighten the upper bound when more ship types arrive.
 - [ ] `COBRA_Z_MAX` respawn distance is intentionally near radar edge for

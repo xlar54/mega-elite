@@ -19,7 +19,7 @@ GAL_CHART_PLOT_BOT   = GAL_CHART_PLOT_TOP + 128
 GAL_CHART_X_OFFSET   = GAL_CHART_LEFT
 
 LOCAL_CHART_CX = 104
-LOCAL_CHART_CY = 110                    ; centered in the area below DOCK_HEADER_Y (31..188)
+LOCAL_CHART_CY = 90                     ; upstream TT126 local-chart centre
 LOCAL_CHART_SYSTEM_X_RANGE = 20
 LOCAL_CHART_SYSTEM_Y_RANGE = 38
 LOCAL_CHART_CURSOR_X_POS = 38
@@ -681,8 +681,22 @@ draw_data_species:
         DRAWSTR data_species_human, 13, 3, $01
         rts
 _dds_alien:
-        DRAWSTR data_species_alien, 13, 3, $01
-        rts
+        lda hyperspace_system_seed+5
+        lsr a
+        lsr a
+        and #7
+        tax
+        lda data_species_alien_lo,x
+        sta str_ptr
+        lda data_species_alien_hi,x
+        sta str_ptr+1
+        lda #13
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jmp draw_petscii_string
 
 draw_data_productivity:
         lda hyperspace_productivity_lo
@@ -714,14 +728,47 @@ draw_data_radius:
 
 draw_data_description:
         lda hyperspace_system_index
-        cmp #7                          ; Lave's generated description is still fixed.
-        bne _ddd_pending
+        cmp #7                          ; Lave keeps its familiar canonical text.
+        bne _ddd_generated
         DRAWSTR data_desc_1, 19, 3, $01
         DRAWSTR data_desc_2, 20, 3, $01
         DRAWSTR data_desc_3, 21, 3, $01
         rts
-_ddd_pending:
-        DRAWSTR data_desc_pending, 19, 3, $01
+
+_ddd_generated:
+        DRAWSTR data_desc_generic_1, 19, 3, $01
+
+        lda hyperspace_system_seed+1
+        eor hyperspace_system_seed+3
+        and #7
+        tax
+        lda data_desc_feature_lo,x
+        sta str_ptr
+        lda data_desc_feature_hi,x
+        sta str_ptr+1
+        lda #20
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
+
+        lda hyperspace_system_seed+2
+        eor hyperspace_system_seed+5
+        and #7
+        tax
+        lda data_desc_tail_lo,x
+        sta str_ptr
+        lda data_desc_tail_hi,x
+        sta str_ptr+1
+        lda #21
+        sta str_row
+        lda #3
+        sta str_col
+        lda #$01
+        sta str_color
+        jsr draw_petscii_string
         rts
 
 data_draw_suffix_at_cursor:
@@ -773,3 +820,33 @@ data_government_lo:.byte <data_gov_0, <data_gov_1, <data_gov_2, <data_gov_3
                    .byte <data_gov_4, <data_gov_5, <data_gov_6, <data_gov_7
 data_government_hi:.byte >data_gov_0, >data_gov_1, >data_gov_2, >data_gov_3
                    .byte >data_gov_4, >data_gov_5, >data_gov_6, >data_gov_7
+data_species_alien_lo:
+                   .byte <data_species_alien_0, <data_species_alien_1
+                   .byte <data_species_alien_2, <data_species_alien_3
+                   .byte <data_species_alien_4, <data_species_alien_5
+                   .byte <data_species_alien_6, <data_species_alien_7
+data_species_alien_hi:
+                   .byte >data_species_alien_0, >data_species_alien_1
+                   .byte >data_species_alien_2, >data_species_alien_3
+                   .byte >data_species_alien_4, >data_species_alien_5
+                   .byte >data_species_alien_6, >data_species_alien_7
+data_desc_feature_lo:
+                   .byte <data_desc_feature_0, <data_desc_feature_1
+                   .byte <data_desc_feature_2, <data_desc_feature_3
+                   .byte <data_desc_feature_4, <data_desc_feature_5
+                   .byte <data_desc_feature_6, <data_desc_feature_7
+data_desc_feature_hi:
+                   .byte >data_desc_feature_0, >data_desc_feature_1
+                   .byte >data_desc_feature_2, >data_desc_feature_3
+                   .byte >data_desc_feature_4, >data_desc_feature_5
+                   .byte >data_desc_feature_6, >data_desc_feature_7
+data_desc_tail_lo:
+                   .byte <data_desc_tail_0, <data_desc_tail_1
+                   .byte <data_desc_tail_2, <data_desc_tail_3
+                   .byte <data_desc_tail_4, <data_desc_tail_5
+                   .byte <data_desc_tail_6, <data_desc_tail_7
+data_desc_tail_hi:
+                   .byte >data_desc_tail_0, >data_desc_tail_1
+                   .byte >data_desc_tail_2, >data_desc_tail_3
+                   .byte >data_desc_tail_4, >data_desc_tail_5
+                   .byte >data_desc_tail_6, >data_desc_tail_7

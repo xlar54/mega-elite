@@ -202,6 +202,20 @@ spawn_ship:
         lda ss_beta
         sta (cur_self_ptr),y
 
+        ; Original E% defaults: trader / hunter / hostile / pirate /
+        ; innocent / cop / escape-pod role bits start on the spawned type.
+        ldy ss_type
+        lda ship_type_newb,y
+        sta ss_newb
+        ldx ss_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_NEWB
+        lda ss_newb
+        sta (cur_pos_ptr),y
+
         ; Clear any stale scanner cache from a previous occupant.
         ldx ss_slot
         jsr clear_ship_scan_cache
@@ -374,6 +388,7 @@ ss_bp_lo: .byte 0
 ss_bp_hi: .byte 0
 ss_alpha: .byte 0
 ss_beta: .byte 0
+ss_newb: .byte 0
 css_slot: .byte 0
 rskb_slot:  .byte 0
 rskb_ai:    .byte 0
@@ -777,3 +792,40 @@ ship_type_self_alpha:
 ship_type_self_beta:
         .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
         .byte 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
+
+; Original E% default NEWB flags, indexed by this port's FRIN type ids.
+ship_type_newb:
+        .byte 0                         ; 0 none
+        .byte %00000000                 ; 1 Missile
+        .byte %00000000                 ; 2 Coriolis station
+        .byte %00000001                 ; 3 Escape pod: trader
+        .byte %00000000                 ; 4 Alloy plate
+        .byte %00000000                 ; 5 Cargo canister
+        .byte %00000000                 ; 6 Boulder
+        .byte %00000000                 ; 7 Asteroid
+        .byte %00000000                 ; 8 Splinter
+        .byte %00100001                 ; 9 Shuttle: trader, innocent
+        .byte %01100001                 ; 10 Transporter: trader, innocent, cop
+        .byte %10100000                 ; 11 Cobra Mk III: innocent, escape pod
+        .byte %10100000                 ; 12 Python: innocent, escape pod
+        .byte %10100000                 ; 13 Boa: innocent, escape pod
+        .byte %10100001                 ; 14 Anaconda: trader, innocent, escape pod
+        .byte %10100001                 ; 15 Rock hermit: trader, innocent, escape pod
+        .byte %11000010                 ; 16 Viper: hunter, cop, escape pod
+        .byte %00001100                 ; 17 Sidewinder: hostile, pirate
+        .byte %10001100                 ; 18 Mamba: hostile, pirate, escape pod
+        .byte %10001100                 ; 19 Krait: hostile, pirate, escape pod
+        .byte %10001100                 ; 20 Adder: hostile, pirate, escape pod
+        .byte %00001100                 ; 21 Gecko: hostile, pirate
+        .byte %10001100                 ; 22 Cobra Mk I: hostile, pirate, escape pod
+        .byte %00000101                 ; 23 Worm: trader, hostile
+        .byte %10001100                 ; 24 Cobra Mk III pirate: hostile, pirate, escape pod
+        .byte %10001100                 ; 25 Asp Mk II: hostile, pirate, escape pod
+        .byte %10001100                 ; 26 Python pirate: hostile, pirate, escape pod
+        .byte %10000010                 ; 27 Fer-de-Lance: hunter, escape pod
+        .byte %00001100                 ; 28 Moray: hostile, pirate
+        .byte %00001100                 ; 29 Thargoid: hostile, pirate
+        .byte %00000100                 ; 30 Thargon: hostile
+        .byte %00000100                 ; 31 Constrictor: hostile
+        .byte %00100000                 ; 32 Cougar: innocent
+        .byte %00000000                 ; 33 Dodo station

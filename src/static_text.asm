@@ -61,6 +61,9 @@ hyperspace_count_blank_text:
 hyperspace_blank_text:
         .fill 36, $20                  ; columns 3-38, keep col 39 border intact
         .byte $00
+energy_low_text:    .text "ENERGY LOW", $00
+energy_low_blank_text:
+        .text "          ", $00
 
 ;---------------------------------------------------------------------------------------
 ; Procedural system-name digram table (upstream `cpl` pairs). Read by

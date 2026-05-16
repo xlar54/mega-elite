@@ -29,7 +29,7 @@ draw_market_screen:
 
         lda #0
         sta market_draw_index
-        lda #7
+        lda #6
         sta market_draw_row
 _dms_loop:
         jsr market_draw_one_row
