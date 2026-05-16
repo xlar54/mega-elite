@@ -42,9 +42,9 @@ ATTIC_OVLEQUIP_ADDR = $8000             ; Attic[$80_00_8000]
 
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
-; OVL_WINDOW_SIZE - 1 (= $BCFF).
-OVL_WINDOW_BASE    = $AD00
-OVL_WINDOW_SIZE    = $1000              ; 4096 bytes = OVL_WINDOW_BASE..$BCFF
+; OVL_WINDOW_SIZE - 1 (= $BFFF).
+OVL_WINDOW_BASE    = $B000
+OVL_WINDOW_SIZE    = $1000              ; 4096 bytes = OVL_WINDOW_BASE..$BFFF
 
 ; Entry offsets into each overlay's JMP table. Each entry is 3 bytes.
 OVLNAV_EP_GALACTIC_CHART = 0

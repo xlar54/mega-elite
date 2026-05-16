@@ -6,6 +6,23 @@ large vague rewrites.
 
 Last updated: 2026-05-16
 
+## Current Memory Layout
+
+Clean build as of 2026-05-16:
+
+- `LOWGFX`: `$1400-$1F5A` (2907 bytes)
+- BASIC stub: `$2001-$2010`
+- Resident game code: `$2012-$ABF8` (35815 bytes)
+- Free resident headroom before overlays: `$ABF9-$AFFF` (`$0407` / 1031 bytes)
+- Shared overlay window: `$B000-$BFFF` (4 KB)
+- `OVLNAV`: `$B000-$BE58` (3673 bytes)
+- `OVLTRADE`: `$B000-$BF36` (3895 bytes)
+- `OVLEQUIP`: `$B000-$B756` (1879 bytes)
+- `OVLSTAT`: `$B000-$B6B3` (1716 bytes)
+- `OVLTITLE`: `$B000-$B294` (661 bytes)
+- Bank-1 `BLUEPRNT`: `$0000-$202C` (8237 bytes)
+- Bank-1 `THEME.BIN`: `$0000-$0B72` (2931 bytes)
+
 ## Current Baseline
 
 - [x] Native MEGA65 build boots title attract -> full-screen docked
@@ -130,18 +147,16 @@ Last updated: 2026-05-16
       gradient, gradfill); stale commented includes removed from `main.asm`.
 - [x] MEGA65 native function-key codes ($F1/$F3/$F5/$F7) confirmed against
       reference card. C64 PETSCII $85-$88 are NOT used in $D610 here.
-- [~] Attic-backed disk overlays are live for non-flight screens. The resident
-      build currently ends at `$AA4C`; the shared overlay window is `$AD00-$BCFF`.
-      `screen_routes.asm` KERNAL-loads each overlay from the D81 at boot into
-      its own Attic slot, and `show_*` wrappers DMA the selected overlay into
-      the window before tail-calling its entry table. Current overlay sizes:
-      `OVLNAV` 3673 bytes, `OVLTRADE` 3895 bytes, `OVLEQUIP` 1879 bytes,
-      `OVLSTAT` 1716 bytes, and `OVLTITLE` 661 bytes. `OVLEQUIP` was split out
-      from `OVLTRADE`, so the largest live overlay now fits inside a 4 KB
-      window with room to grow. Future candidates are pure lookup tables and
-      helpers that do not touch hardware; rendering, input, audio, raster
-      waits, and MEGA65 `$D7xx` math-register code must stay below `$C000` or
-      run only while unmapped.
+- [~] Attic-backed disk overlays are live for non-flight screens. See
+      "Current Memory Layout" above for resident, overlay, and bank-1 asset
+      sizes. `screen_routes.asm` KERNAL-loads each overlay from the D81 at
+      boot into its own Attic slot, and `show_*` wrappers DMA the selected
+      overlay into the window before tail-calling its entry table. `OVLEQUIP`
+      was split out from `OVLTRADE`, so the largest live overlay now fits
+      inside a 4 KB window with room to grow. Future candidates are pure lookup
+      tables and helpers that do not touch hardware; rendering, input, audio,
+      raster waits, and MEGA65 `$D7xx` math-register code must stay below
+      `$C000` or run only while unmapped.
 - [x] Removed obsolete disk-overlay experiment sources from the active tree:
       `src/overlay.asm` and `src/overlays/*.asm` are parked under
       `todelete/overlay_experiment/`. The live screen wrappers are now in

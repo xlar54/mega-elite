@@ -145,9 +145,9 @@ main_entry:
         sta $00
 
         ; Install the runtime MAP: unmaps $A000-$BFFF (which the boot map had
-        ; pointing at MEGA65 DOS workspace ROM) so the OVLDOCK overlay window
-        ; at $A400 is CPU-visible bank 0 RAM. KERNAL stays mapped at $E000
-        ; for the BASIC-restore path on quit.
+        ; pointing at MEGA65 DOS workspace ROM) so resident RAM and the shared
+        ; overlay window are CPU-visible bank 0 RAM. KERNAL stays mapped at
+        ; $E000 for the BASIC-restore path on quit.
         jsr setup_runtime_map
 
         ; Pin CIA1 port directions for keyboard scan: PRA = output (we write
