@@ -1257,9 +1257,16 @@ _dc_vloop:
         adc #0
         sta cb_vptr+1
 
+        jsr vertex_faces_visible
+        beq _dc_vskip
         jsr rotate_vertex_combined
         jsr project_rotated
+        bra _dc_vnext
 
+_dc_vskip:
+        jsr clear_projected_vertex
+
+_dc_vnext:
         ldx cb_idx
         inx
         cpx cur_num_verts
@@ -1321,19 +1328,41 @@ _dc_map_done:
         bcc _dc_skip
 
         ; edge[1] = face1 | (face2 << 4). Skip if both faces are back-facing.
+        ; For the station, be stricter around sentinel face 15: a single-face
+        ; edge must have its real adjacent face visible. Otherwise close,
+        ; edge-on station passes can leave vertical near-plane artefacts.
         ldy #1
         lda (cb_eptr),y
+        sta dc_faces
         and #$0F
-        tax
+        sta dc_face_a
+        lda dc_faces
+        lsr
+        lsr
+        lsr
+        lsr
+        sta dc_face_b
+
+        lda render_station_strict
+        beq _dc_normal_face_check
+        ldx dc_face_a
+        cpx #15
+        beq _dc_strict_check_b
         lda face_visible,x
         bne _dc_draw
-        ldy #1
-        lda (cb_eptr),y
-        lsr
-        lsr
-        lsr
-        lsr
-        tax
+_dc_strict_check_b:
+        ldx dc_face_b
+        cpx #15
+        beq _dc_skip
+        lda face_visible,x
+        beq _dc_skip
+        bra _dc_draw
+
+_dc_normal_face_check:
+        ldx dc_face_a
+        lda face_visible,x
+        bne _dc_draw
+        ldx dc_face_b
         lda face_visible,x
         beq _dc_skip
 
@@ -1349,6 +1378,13 @@ _dc_draw:
         lsr
         lsr
         sta edge_v1_idx
+
+        ldx edge_v0_idx
+        lda vertex_face_visible,x
+        beq _dc_skip
+        ldx edge_v1_idx
+        lda vertex_face_visible,x
+        beq _dc_skip
 
         jsr prepare_clipped_edge_line
         beq _dc_skip
@@ -1378,6 +1414,86 @@ _dc_skip:
         rts
 
 
+vertex_faces_visible:
+        ldx cb_idx
+        lda #0
+        sta vertex_face_visible,x
+
+        ; Original LL9 skips a vertex before projection unless its own
+        ; visibility threshold is in range and at least one of the four faces
+        ; referenced by the vertex is currently visible.
+        ldy #3
+        lda (cb_vptr),y
+        and #$1F
+        cmp render_dist_reduced
+        bcc _vfv_no
+
+        ldy #4
+        lda (cb_vptr),y
+        sta vf_faces
+        and #$0F
+        tax
+        lda face_visible,x
+        bne _vfv_yes
+        lda vf_faces
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda face_visible,x
+        bne _vfv_yes
+
+        ldy #5
+        lda (cb_vptr),y
+        sta vf_faces
+        and #$0F
+        tax
+        lda face_visible,x
+        bne _vfv_yes
+        lda vf_faces
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda face_visible,x
+        beq _vfv_no
+
+_vfv_yes:
+        ldx cb_idx
+        lda #1
+        sta vertex_face_visible,x
+        rts
+
+_vfv_no:
+        lda #0
+        rts
+
+
+clear_projected_vertex:
+        ldx cb_idx
+        lda #0
+        sta vertex_screen_x_lo,x
+        lda #2
+        sta vertex_screen_x_hi,x
+        lda #255
+        sta vertex_screen_y,x
+        lda #0
+        sta vertex_screen_y_hi,x
+        sta vertex_screen_valid,x
+        sta vertex_cam_x_lo,x
+        sta vertex_cam_x_hi,x
+        sta vertex_cam_x_sgn,x
+        sta vertex_cam_y_lo,x
+        sta vertex_cam_y_hi,x
+        sta vertex_cam_y_sgn,x
+        sta vertex_cam_z_lo,x
+        sta vertex_cam_z_hi,x
+        sta vertex_cam_z_sgn,x
+        rts
+
+
 ;---------------------------------------------------------------------------------------
 ; prepare_clipped_edge_line - load an edge's two projected endpoints into the
 ; global line_x*/line_y* slots. If exactly one endpoint is behind/too near the
@@ -1398,6 +1514,13 @@ prepare_clipped_edge_line:
         lda edge_v0_valid
         ora edge_v1_valid
         beq _pec_skip                   ; both endpoints are behind/too near
+
+        lda render_station_strict
+        beq _pec_allow_near_clip
+        lda edge_v0_valid
+        and edge_v1_valid
+        beq _pec_skip                   ; station edges pop at the near plane
+_pec_allow_near_clip:
 
         lda edge_v0_valid
         beq _pec_clip_v0
@@ -2163,6 +2286,11 @@ cply_out_x_hi:     .byte 0
 
 
 cobra_tmp:  .byte 0
+dc_faces:   .byte 0
+dc_face_a:  .byte 0
+dc_face_b:  .byte 0
+render_station_strict: .byte 0
+vf_faces:   .byte 0
 
 RENDER_MAX_BLUEPRINT_VERTICES = 37      ; Transporter is the largest loaded ship
 RENDER_VERTEX_SCRATCH_COUNT   = RENDER_MAX_BLUEPRINT_VERTICES
@@ -2172,6 +2300,7 @@ vertex_screen_x_hi:  .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 vertex_screen_y:     .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 vertex_screen_y_hi:  .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 vertex_screen_valid: .fill RENDER_VERTEX_SCRATCH_COUNT, 0
+vertex_face_visible: .fill RENDER_VERTEX_SCRATCH_COUNT, 0
 
 ; Camera-space vertices mirror the projected arrays above. They let the edge
 ; walker do true near-plane clipping when just one endpoint is unsafe.
@@ -2330,7 +2459,7 @@ load_slot_blueprint_to_cache:
 ;   * compute_target_camera_position fills target_c[xyz]_world; the per-ship
 ;     hi/sgn snapshot is then copied to cb_*_cam_* (used by the radar)
 ;   * draw_cobra_at on a non-flashing ship; draw_explosion when this slot's
-;     INWK+31 explosion timer is non-zero
+;     per-slot death timer is non-zero
 ;---------------------------------------------------------------------------------------
 render_one_ship:
         stx ros_slot
@@ -2392,15 +2521,10 @@ _ros_pos_copy:
         sta (cur_self_ptr),y
 
         ; Exploding slots draw a particle ring at their own projected centre.
-        ; The timer lives in INWK+31 for every ship slot now; no more slot-0
-        ; special case here.
+        ; The timer is kept outside INWK+31 so that byte can carry original
+        ; missile/ship metadata.
         ldx ros_slot
-        lda ship_expl_lo,x
-        sta ros_bp_ptr
-        lda ship_expl_hi,x
-        sta ros_bp_ptr+1
-        ldy #0
-        lda (ros_bp_ptr),y
+        lda ship_death_timer,x
         beq _ros_blueprint
         sta explosion_timer
         jmp draw_explosion
@@ -2416,9 +2540,176 @@ _ros_blueprint:
         ldx ros_slot
         jsr load_slot_blueprint_to_cache
 
-        jmp draw_cobra_at               ; tail call
+        ldx ros_slot
+        cpx #CELESTIAL_STATION_SLOT
+        bne _ros_non_station
+        lda #1
+        bra _ros_have_strict
+_ros_non_station:
+        lda #0
+_ros_have_strict:
+        sta render_station_strict
+
+        jsr draw_cobra_at
+        lda #0
+        sta render_station_strict
+        lda cobra_off_screen
+        bne _ros_done
+        ldx ros_slot
+        cpx #CELESTIAL_STATION_SLOT
+        bne _ros_done
+        jsr draw_station_texture
+_ros_done:
+        rts
 
 ros_slot: .byte 0
+
+
+;---------------------------------------------------------------------------------------
+; draw_station_texture - small rotating docking-face break pattern.
+;
+; The Coriolis and Dodo blueprints already draw the station outline and docking
+; rectangle. This overlays the bay diagonals using the freshly projected bay
+; vertices, giving the station the original-style rotating surface cue without
+; leaving the generic ship render path.
+;---------------------------------------------------------------------------------------
+draw_station_texture:
+        lda face_visible                ; docking-bay face; skip edge-on/back
+        beq _dst_done
+
+        lda FRIN+CELESTIAL_STATION_SLOT
+        cmp #SHIP_TYPE_DODO
+        beq _dst_dodo
+        cmp #SHIP_TYPE_CORIOLIS
+        bne _dst_done
+
+        lda #12
+        sta dst_face_first
+        lda #16
+        sta dst_face_end
+        jsr station_face_all_in_view
+        beq _dst_done
+
+        lda #1
+        sta plot_clip_enabled
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        lda #12
+        sta dst_v0
+        lda #14
+        sta dst_v1
+        jsr draw_station_vertex_line
+        lda #13
+        sta dst_v0
+        lda #15
+        sta dst_v1
+        jsr draw_station_vertex_line
+        bra _dst_done
+
+_dst_dodo:
+        lda #20
+        sta dst_face_first
+        lda #24
+        sta dst_face_end
+        jsr station_face_all_in_view
+        beq _dst_done
+
+        lda #1
+        sta plot_clip_enabled
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
+        lda #20
+        sta dst_v0
+        lda #23
+        sta dst_v1
+        jsr draw_station_vertex_line
+        lda #21
+        sta dst_v0
+        lda #22
+        sta dst_v1
+        jsr draw_station_vertex_line
+
+_dst_done:
+        lda #0
+        sta plot_clip_enabled
+        rts
+
+
+station_face_all_in_view:
+        ldx dst_face_first
+_sfaiv_loop:
+        lda vertex_screen_valid,x
+        beq _sfaiv_no
+
+        lda vertex_screen_y_hi,x
+        bne _sfaiv_no
+        lda vertex_screen_y,x
+        cmp #COBRA_VP_TOP
+        bcc _sfaiv_no
+        cmp #COBRA_VP_BOT
+        bcs _sfaiv_no
+
+        lda vertex_screen_x_hi,x
+        beq _sfaiv_x_ok
+        cmp #COBRA_VP_RIGHT_HI
+        bne _sfaiv_no
+        lda vertex_screen_x_lo,x
+        cmp #COBRA_VP_RIGHT_LO
+        bcs _sfaiv_no
+_sfaiv_x_ok:
+        inx
+        cpx dst_face_end
+        bcc _sfaiv_loop
+        lda #1
+        rts
+
+_sfaiv_no:
+        lda #0
+        rts
+
+
+draw_station_vertex_line:
+        lda dst_v0
+        sta edge_v0_idx
+        lda dst_v1
+        sta edge_v1_idx
+        jsr prepare_clipped_edge_line
+        beq _dsvl_done
+        lda line_y0
+        cmp #COBRA_VP_TOP
+        beq _dsvl_done
+        cmp #COBRA_VP_BOT-1
+        beq _dsvl_done
+        lda line_y1
+        cmp #COBRA_VP_TOP
+        beq _dsvl_done
+        cmp #COBRA_VP_BOT-1
+        beq _dsvl_done
+
+        lda cb_color
+        sta line_col
+        jsr draw_line
+_dsvl_done:
+        rts
+
+dst_v0: .byte 0
+dst_v1: .byte 0
+dst_face_first: .byte 0
+dst_face_end: .byte 0
 
 
 ;---------------------------------------------------------------------------------------

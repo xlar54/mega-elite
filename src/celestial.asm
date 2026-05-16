@@ -51,10 +51,8 @@ STATION_INIT_Z      = 256
 STATION_SAFE_ZONE_POINT_HI = 96
 STATION_FAROF_HI        = 224           ; upstream FAROF removes ships beyond this
 STATION_COLOR       = $0d
-STATION_TIDY_PHASE  = 2
 STATION_ROLL_MAG    = $7f
 STATION_ROLL_SIGN   = $80
-STATION_ROLL_TICK_DIV = 2              ; spin every N frames; keeps player roll untouched
 STATION_DOCK_X_MAX  = 127              ; original close cube: all lo bytes < 128
 STATION_DOCK_Y_MAX  = 127
 STATION_DOCK_Z_MAX  = 127
@@ -69,12 +67,10 @@ STATION_DOCK_RESULT_DOCK  = 1
 STATION_DOCK_RESULT_CRASH = 2
 STATION_DOCK_RESULT_BUMP  = 3
 
-; Reserve real K% slots for celestial bodies. Slot numbers are defined in
-; ships.asm so dynamic encounter allocation can reserve the same high slots.
-; FRIN carries negative type markers here, while current ship-only walkers skip
-; them and the specialised planet/station update and render routines below
-; handle them. Their INWK-shaped core state now lives in the same slot table as
-; ships.
+; Reserve real K% slots for large bodies. Slot numbers are defined in ships.asm
+; so dynamic encounter allocation can reserve the same high slots. FRIN carries
+; a negative planet/sun marker in slot 11; the station uses slot 12 as a normal
+; Coriolis/Dodo ship entry and keeps only safe-zone/docking state here.
 PLANET_SLOT            = K_PCT + CELESTIAL_PLANET_SLOT * NI
 STATION_SLOT           = K_PCT + CELESTIAL_STATION_SLOT * NI
 
@@ -403,8 +399,8 @@ station_init:
         sta station_safe_zone
         lda #0
         sta station_hostile
-        jsr station_select_blueprint
         jsr clear_station_slot
+        jsr station_prepare_generic_slot
 
         lda #0
         sta station_x_lo
@@ -418,9 +414,6 @@ station_init:
         sta station_z_hi
         lda #$80
         sta station_z_sgn
-        lda #0
-        sta station_scan_visible
-        sta station_spin_tick
 
         lda #<station_nosev
         sta cur_orient_ptr
@@ -444,12 +437,8 @@ station_init_hyperspace:
         sta station_safe_zone
         lda #0
         sta station_hostile
-        jsr station_select_blueprint
         jsr clear_station_slot
-
-        lda #0
-        sta station_scan_visible
-        sta station_spin_tick
+        jsr station_prepare_generic_slot
 
         jsr station_place_from_planet_nosev
         jsr station_copy_planet_orient_for_spawn
@@ -644,16 +633,76 @@ station_select_blueprint:
         lda current_tech_level
         cmp #10
         bcc _ssb_coriolis
+        lda #SHIP_TYPE_DODO
+        sta station_type
         lda #<dodo_blueprint
         sta station_blueprint_lo
         lda #>dodo_blueprint
         sta station_blueprint_hi
         rts
 _ssb_coriolis:
+        lda #SHIP_TYPE_CORIOLIS
+        sta station_type
         lda #<station_blueprint
         sta station_blueprint_lo
         lda #>station_blueprint
         sta station_blueprint_hi
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_prepare_generic_slot - make the reserved station slot look like a
+; normal FRIN/INWK ship entry.
+;
+; The station still owns docking/safe-zone behaviour, but movement, render, and
+; scanner visibility now use the generic ship walkers. The slot has zero own
+; speed and a permanent anti-clockwise roll counter, matching the original
+; no-damping station spin byte.
+;---------------------------------------------------------------------------------------
+station_prepare_generic_slot:
+        jsr station_select_blueprint
+
+        ldx #CELESTIAL_STATION_SLOT
+        lda station_type
+        sta FRIN,x
+
+        lda ship_blueprint_lo,x
+        sta cur_self_ptr
+        lda ship_blueprint_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda station_blueprint_lo
+        sta (cur_self_ptr),y
+        iny
+        lda station_blueprint_hi
+        sta (cur_self_ptr),y
+
+        lda ship_speed_lo,x
+        sta cur_self_ptr
+        lda ship_speed_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda #0
+        sta (cur_self_ptr),y
+
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda #(STATION_ROLL_SIGN | STATION_ROLL_MAG)
+        sta (cur_self_ptr),y
+        iny
+        lda #0
+        sta (cur_self_ptr),y
+
+        lda #0
+        sta ship_speed_max,x
+        sta ship_fire_visible,x
+        sta ship_fire_x_lo,x
+        sta ship_death_timer,x
+        sta ship_laser_power,x
+        jsr clear_ship_scan_cache
         rts
 
 
@@ -689,8 +738,6 @@ station_maybe_spawn:
 
         lda #0
         sta sun_active                  ; original station/sun slot replacement
-        lda #SHIP_TYPE_STATION
-        sta FRIN+CELESTIAL_STATION_SLOT
         rts
 
 _sms_reject:
@@ -698,8 +745,10 @@ _sms_reject:
         sta station_active
         sta station_safe_zone
         sta station_hostile
-        sta station_scan_visible
         sta compass_target_is_station
+        sta FRIN+CELESTIAL_STATION_SLOT
+        ldx #CELESTIAL_STATION_SLOT
+        jsr clear_ship_scan_cache
 _sms_done:
         rts
 
@@ -734,86 +783,10 @@ station_update:
         bne _su_active
         rts
 _su_active:
-        ; The station is a reserved FRIN/K% celestial slot, but it does not
-        ; yet pass through mveit_advance_one. Mirror the important orient
-        ; pieces here: periodic TIDY before rotation, then player-frame
-        ; orientation rotation, then the station's own constant spin.
-        ; Without this, the position lives in the updated flight frame while
-        ; the station axes slowly drift/skew, which shows up as a folded
-        ; Coriolis when it recedes.
-        lda #<station_nosev
-        sta cur_orient_ptr
-        sta orient_vec_ptr
-        lda #>station_nosev
-        sta cur_orient_ptr+1
-        sta orient_vec_ptr+1
-
-        .if ENABLE_TIDY != 0
-            lda mcnt
-            eor #STATION_TIDY_PHASE
-            and #TIDY_MASK
-            bne _su_skip_tidy
-            jsr tidy_ship
-        .endif
-_su_skip_tidy:
-
-        lda #<station_x_lo
-        sta cur_pos_ptr
-        lda #>station_x_lo
-        sta cur_pos_ptr+1
-        jsr mveit_rotate_position_block
-
-        lda station_z_lo
-        sta ca_base_lo
-        lda station_z_hi
-        sta ca_base_hi
-        lda station_z_sgn
-        sta ca_base_sgn
-        lda player_speed
-        sta ca_delta_mag
-        lda #$80
-        sta ca_delta_sgn
-        jsr camera_axis_add
-        lda ca_out_lo
-        sta station_z_lo
-        lda ca_out_hi
-        sta station_z_hi
-        lda ca_out_sgn
-        sta station_z_sgn
-        jsr station_remove_if_far
-        bcc _su_still_near
-        rts
-_su_still_near:
+        ; Position/orientation/spin have already gone through the generic
+        ; INWK ship walker. This station pass now only owns the non-ship
+        ; state tied to SSPR: safe-zone/compass behaviour.
         jsr station_update_safe_zone
-
-        ; Match MVEIT Step 4 for normal ships: the universe rotates around
-        ; the player, so the station's orientation basis must rotate with its
-        ; position before we add the station's own spin.
-        jsr mveit_rotate_orient_block
-
-        ; Upstream NWSPS gives the station a permanent maximum roll counter.
-        ; Our MVS5 wrapper applies a fixed self-rotation step whenever the
-        ; counter is non-zero, so divide just the station's self-spin cadence
-        ; for manual-docking playability without making player roll twitchier.
-        inc station_spin_tick
-        lda station_spin_tick
-        cmp #STATION_ROLL_TICK_DIV
-        bcc _su_after_spin
-        lda #0
-        sta station_spin_tick
-
-        ; NWSPS gives stations a permanent anti-clockwise roll counter
-        ; (INWK+29 = $FF). Our MVS5 wrapper only gates on non-zero magnitude,
-        ; but keep $7f here to document the upstream "no damping" shape.
-        lda #STATION_ROLL_MAG
-        sta mveit_alpha_mag
-        lda #STATION_ROLL_SIGN
-        sta mveit_alpha_sgn
-        lda #0
-        sta mveit_beta_mag
-        sta mveit_beta_sgn
-        jsr mveit_rotate_self_block
-_su_after_spin:
         jsr station_update_instruments
         rts
 
@@ -907,7 +880,6 @@ _srf_remove:
         sta station_active
         sta station_safe_zone
         sta station_hostile
-        sta station_scan_visible
         sta compass_target_is_station
         sta FRIN+CELESTIAL_STATION_SLOT
         jsr sun_init_after_station      ; original KS4 replaces the station with the sun
@@ -2404,58 +2376,6 @@ _pde_y_neg:
 
 
 ;---------------------------------------------------------------------------------------
-; render_station - draw the launch station through the same PLUT/render path as
-; ships. Front view culls it while it is behind us; rear view turns it into an
-; in-front object, so it appears large and recedes as expected.
-;---------------------------------------------------------------------------------------
-render_station:
-        lda station_active
-        bne _rst_active
-        rts
-_rst_active:
-        lda station_x_lo
-        sta tgt_wx_lo
-        lda station_x_hi
-        sta tgt_wx_hi
-        lda station_x_sgn
-        sta tgt_wx_sgn
-        lda station_y_lo
-        sta tgt_wy_lo
-        lda station_y_hi
-        sta tgt_wy_hi
-        lda station_y_sgn
-        sta tgt_wy_sgn
-        lda station_z_lo
-        sta tgt_wz_lo
-        lda station_z_hi
-        sta tgt_wz_hi
-        lda station_z_sgn
-        sta tgt_wz_sgn
-
-        lda #<station_nosev
-        sta cur_orient_ptr
-        lda #>station_nosev
-        sta cur_orient_ptr+1
-
-        jsr apply_view_to_tgt_and_orient
-        jsr compute_target_camera_position
-        lda cobra_off_screen
-        beq _rst_draw
-        rts
-_rst_draw:
-        ; Hand the station blueprint's bank-1 address to the cache loader;
-        ; it DMAs into blueprint_cache and points cur_blueprint_ptr there.
-        lda station_blueprint_lo
-        sta cb_dma_bp_src
-        lda station_blueprint_hi
-        sta cb_dma_bp_src+1
-        jsr load_blueprint_to_cache
-        lda #STATION_COLOR
-        sta cb_color
-        jmp draw_cobra_at
-
-
-;---------------------------------------------------------------------------------------
 ; planet_circle_visible_in_viewport - C=1 if the projected planet circle should
 ; be drawn, C=0 if it is fully outside the flight viewport or too close/large.
 ;---------------------------------------------------------------------------------------
@@ -2709,7 +2629,7 @@ sun_z_sgn:          .byte 0
 station_active:      .byte 0
 station_safe_zone:   .byte 0
 station_hostile:     .byte 0
-station_spin_tick:   .byte 0
+station_type:        .byte SHIP_TYPE_CORIOLIS
 station_blueprint_lo:.byte <station_blueprint
 station_blueprint_hi:.byte >station_blueprint
 station_x_lo         = STATION_SLOT + INWK_X_LO
@@ -2722,10 +2642,6 @@ station_z_lo         = STATION_SLOT + INWK_Z_LO
 station_z_hi         = STATION_SLOT + INWK_Z_HI
 station_z_sgn        = STATION_SLOT + INWK_Z_SGN
 station_nosev        = STATION_SLOT + INWK_NOSEV_X_LO
-station_scan_x:      .byte 0
-station_scan_dot_y:  .byte 0
-station_scan_base_y: .byte 0
-station_scan_visible: .byte 0
 spn_pos_lo:         .byte 0
 spn_pos_hi:         .byte 0
 spn_pos_sgn:        .byte 0

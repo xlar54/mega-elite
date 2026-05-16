@@ -1027,8 +1027,8 @@ _mva_beta_done:
         inc mcnt
 
         ; Walk the slot-indexed FRIN table, advancing every active ship. A
-        ; slot whose INWK+31 explosion timer is non-zero is frozen so its
-        ; explosion doesn't drift mid-flash.
+        ; slot whose death timer is non-zero is frozen so its explosion
+        ; doesn't drift mid-flash.
         ;
         ; mveit_advance_one clobbers X (uses it for LUT lookups, calls
         ; into TIDY/MVS4/MVS5 that don't preserve X), so save the loop
@@ -1041,14 +1041,8 @@ _mva_loop:
         bmi _mva_skip_celestial
         stx mva_xsav
 
-        ; Freeze exploding slots generically. The combat path writes the hit
-        ; ship's INWK+31 timer, so this applies to any active slot.
-        lda ship_expl_lo,x
-        sta pos_a_ptr
-        lda ship_expl_hi,x
-        sta pos_a_ptr+1
-        ldy #0
-        lda (pos_a_ptr),y
+        ; Freeze exploding slots generically.
+        lda ship_death_timer,x
         bne _mva_skip_restore
 
         ldx mva_xsav
@@ -2644,6 +2638,17 @@ _mvad_speed_ready:
         lda ca_out_sgn
         sta (cur_pos_ptr),y
 
+        ; The station now lives in the generic FRIN/K% walker, but it is not
+        ; traffic: do not clamp or respawn it. FAROF-style station removal owns
+        ; the handoff back to the sun/station slot lifecycle.
+        ldx mvad_slot
+        cpx #CELESTIAL_STATION_SLOT
+        bne _mvad_normal_range
+        jsr station_remove_if_far
+        bcc _mvad_orient
+        rts
+
+_mvad_normal_range:
         ; Behind-camera ships stay alive while the scanner can place them in
         ; the lower half. Respawn only when they cross the same high-byte
         ; cutoff scanner_compute_dot_pos uses for visibility.

@@ -700,7 +700,8 @@ _ac_tick_flash:
         beq _ac_tick_death
         dec cb_fire_flash
 _ac_tick_death:
-        ; Death flash: every active slot has an INWK+31 explosion timer.
+        ; Death flash: every active slot has a small resident timer outside
+        ; INWK+31, leaving the original tail byte free for missile metadata.
         ; Tick all active timers; a slot that transitions 1 -> 0 is removed
         ; from the bubble, matching upstream's killed-ship lifecycle. New
         ; traffic comes through the encounter/security spawners.
@@ -710,16 +711,11 @@ _ac_death_loop:
         beq _ac_death_skip_celestial
         bmi _ac_death_skip_celestial
         stx ac_xsav
-        lda ship_expl_lo,x
-        sta cur_self_ptr
-        lda ship_expl_hi,x
-        sta cur_self_ptr+1
-        ldy #0
-        lda (cur_self_ptr),y
+        lda ship_death_timer,x
         beq _ac_death_next
         sec
         sbc #1
-        sta (cur_self_ptr),y
+        sta ship_death_timer,x
         bne _ac_death_next              ; still flashing
         ldx ac_xsav
         jsr despawn_ship                ; timer just ended -> remove ship
@@ -803,13 +799,8 @@ _ac_fire_hit:
         ldx ac_xsav
         jsr combat_register_kill
         ldx ac_xsav
-        lda ship_expl_lo,x
-        sta cur_self_ptr
-        lda ship_expl_hi,x
-        sta cur_self_ptr+1
-        ldy #0
         lda #DEATH_FLASH_FRAMES
-        sta (cur_self_ptr),y
+        sta ship_death_timer,x
         ; SID: cobra exploding (sfxhit).
         lda #2
         jsr audio_play
@@ -878,6 +869,8 @@ _ac_tac_loop:
         lda FRIN,x
         beq _ac_tac_skip_celestial
         bmi _ac_tac_skip_celestial
+        cpx #CELESTIAL_STATION_SLOT
+        beq _ac_tac_skip_celestial
         cmp #SHIP_TYPE_MISSILE
         beq _ac_tac_now
         txa
@@ -958,13 +951,12 @@ _ac_after_speed:
         jsr update_and_plot_stars       ; star field first
         jsr render_sun                  ; local star background, before planet
         jsr render_planet               ; system body background, before ships
-        jsr render_station              ; launch station, visible in rear view
 
         ; --- Per-ship render. Walk FRIN like tactics, MVEIT, and scanner.
         ;     render_one_ship reads the slot's pos block + orient + blueprint
         ;     via the LUTs in ships.asm, snapshots camera-frame coords for
         ;     radar, then draws either the blueprint or that slot's expanding
-        ;     particle ring while INWK+31 is non-zero.
+        ;     particle ring while the per-slot death timer is non-zero.
         ldx #0
 _ac_render_ship_loop:
         lda FRIN,x
@@ -1620,6 +1612,8 @@ _ucc_loop:
         lda FRIN,x
         beq _ucc_next
         bmi _ucc_next                   ; planet/station celestial markers
+        cpx #CELESTIAL_STATION_SLOT
+        beq _ucc_next                   ; station is a normal slot, not a threat
         cmp #SHIP_TYPE_ASTEROID
         beq _ucc_next                   ; original STATUS skips asteroids
 
@@ -2701,7 +2695,7 @@ orient_ship_toward_player:
 ;
 ; The expanded slot table gives the spawner enough room to create real packs,
 ; so spawning decisions need active-density caps. Count only the dynamic range;
-; planet/station reserve the high slots and are handled elsewhere.
+; planet/sun and station reserve the high slots and are handled elsewhere.
 ;---------------------------------------------------------------------------------------
 encounter_count_slots:
         lda #0
@@ -2884,8 +2878,9 @@ sv_out_sgn:   .byte 0
 ; player presses F1 from the docked half (or, temporarily, from
 ; animate_cobra's first iteration before main_entry routes through
 ; bay_init). Drops every flight-relevant variable into a fresh state and
-; seeds the planet/station markers. Combat ships now enter through normal
-; gameplay paths (for example hostile-station Vipers), not fixed test spawns.
+; seeds the planet marker plus generic station slot. Combat ships now enter
+; through normal gameplay paths (for example hostile-station Vipers), not fixed
+; test spawns.
 ;
 ; Sets:
 ;   qq12 = 0          (in flight)
@@ -2901,8 +2896,9 @@ sv_out_sgn:   .byte 0
 ;
 ; Spawns:
 ;   No test combat ships. The low dynamic slots start empty; the high reserved
-;   FRIN entries hold planet/station markers. Hostile-station/security logic
-;   later fills free dynamic slots with Vipers when needed.
+;   FRIN entries hold the planet marker and generic station ship. Hostile-
+;   station/security logic later fills free dynamic slots with Vipers when
+;   needed.
 ;
 ; Drains the MEGA65 ASCII queue at $D610 three times to discard any
 ; stale keys queued by the title or save/load screens.
@@ -2983,8 +2979,6 @@ launch:
         jsr station_init                ; launch station starts directly behind
         lda #SHIP_TYPE_PLANET
         sta FRIN+CELESTIAL_PLANET_SLOT
-        lda #SHIP_TYPE_STATION
-        sta FRIN+CELESTIAL_STATION_SLOT
 
         ; Always start in the front view (F1) regardless of where the
         ; previous run left things. cb_current_view is set before the
@@ -3469,7 +3463,6 @@ hyperspace_arrive:
         sta damage_border_flash
         sta flight_message_timer
         sta flight_message_visible
-        sta station_scan_visible
         sta planet_occludes_stars
 
         lda #COBRA_HP_MAX
@@ -3493,7 +3486,6 @@ hyperspace_arrive:
         sta station_active
         sta station_safe_zone
         sta station_hostile
-        sta station_scan_visible
         lda #SHIP_TYPE_PLANET
         sta FRIN+CELESTIAL_PLANET_SLOT
 
@@ -5026,6 +5018,9 @@ death_setup_debris_slot:
         sta (cur_pos_ptr),y
 
         ldx death_idx
+        lda #0
+        sta ship_death_timer,x
+        sta ship_laser_power,x
         jsr clear_ship_scan_cache
         rts
 
@@ -5126,7 +5121,6 @@ _rncs_clear_cargo:
         sta station_active
         sta station_safe_zone
         sta station_hostile
-        sta station_scan_visible
         sta compass_target_is_station
         sta planet_occludes_stars
         sta enemy_kill_pending

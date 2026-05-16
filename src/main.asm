@@ -295,8 +295,8 @@ act_table:
 ;   ships        - per-ship persistent state + the per-slot LUTs
 ;                  (ship_orient/pos/self/speed/blueprint/cam_dest/scan)
 ;                  + respawn_ship.
-;   celestial    - planet/station-sized world objects that use the same
-;                  camera-frame position model as ships.
+;   celestial    - planet/sun state and station safe-zone/docking behaviour;
+;                  station movement/render/scanner use the generic ship slot.
 ;   static_text  - resident static UI strings + strlen helper. Everything
 ;                  used by resident code (HUD, hyperspace, charts, market,
 ;                  data, inventory, buy/sell/equip, status) lives here.

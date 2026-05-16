@@ -18,17 +18,19 @@ Last updated: 2026-05-16
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
 - [x] Core live ship state lives in Elite-shaped K% slots. Dynamic combat/debris
-      ships use the low `K_PCT` slots; planet/station reserve high `K_PCT`
-      slots; the first five dynamic slots still support the original death
-      animation's five debris objects.
+      ships use the low `K_PCT` slots; planet/sun reserves high slot 11 while
+      the station uses high slot 12 as a generic Coriolis/Dodo ship entry; the
+      first five dynamic slots still support the original death animation's
+      five debris objects.
 - [x] Dynamic ships spawn through `spawn_ship` / `respawn_ship` /
       `despawn_ship` / `find_free_ship_slot` with `ship_type_*` defaults
       instead of hand-poking `FRIN+0/1`. `tactics_update`, `mveit_advance`,
       scanner, and renderer all walk FRIN.
 - [x] Dynamic slot system expanded to the original `NOSH=13` storage: slots
-      0..10 are allocator-visible traffic slots, slots 11/12 reserve
-      planet/station, and resident FRIN walkers scan the slot-indexed table
-      instead of stopping at the first zero.
+      0..10 are allocator-visible traffic slots, slot 11 reserves planet/sun,
+      slot 12 carries the station through the generic ship walker, and resident
+      FRIN walkers scan the slot-indexed table instead of stopping at the first
+      zero.
 - [x] F1/F3/F5/F7 view switching rotates all active FRIN slots rather than only
       the first two combat slots; ship positions and orientation blocks use the
       same 90-degree axis transform.
@@ -41,9 +43,9 @@ Last updated: 2026-05-16
       `SCANNER_RANGE_SHIFT`; plotting uses widened sticks/markers and an
       oval-fit rejection based on the contact's base point, so heads and
       drop/rise sticks may overhang the oval inside the scanner panel up to
-      the yellow panel border. The first-pass Coriolis station is also plotted
-      as a green scanner contact while in range, matching upstream `SCAN` for
-      ship type `SST`; planets/suns stay off the scanner.
+      the yellow panel border. The Coriolis/Dodo station is plotted by the
+      generic scanner path as a green contact while in range, matching upstream
+      `SCAN` for ship type `SST`; planets/suns stay off the scanner.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
       SPACE fire, joystick left/right roll, joystick forward/back pitch,
       joystick fire button, RUN/STOP exit. Matrix scan + CIA joystick scan in
@@ -80,16 +82,15 @@ Last updated: 2026-05-16
       `WPSHPS`, planet/sun bodies are not scanner contacts; the compass and AL
       gauge now carry the planet feedback instead. Launch now seeds a large
       distant planet in front and a Coriolis station directly behind (`TT110` /
-      `NWSPS` shape: station at negative z, z_hi=1), with the station rendered
-      through the same MVEIT/PLUT path and its own staggered TIDY cleanup, so
-      rear view shows it receding from the launch bay without orient drift. The
-      planet now also owns an Elite-shaped orientation block; the
+      `NWSPS` shape: station at negative z, z_hi=1); the station now advances,
+      renders, and scans through the generic FRIN/INWK ship walker with a
+      permanent no-damping roll counter. The planet now also owns an
+      Elite-shaped orientation block; the
       meridian/equator detail renderer is present but currently compiled out
       behind `PLANET_DETAILS_ENABLED = 0`. Planet and station core
       position/orientation data now live in reserved high K% slots. FRIN
-      carries negative type markers for those slots, and the current ship-only
-      walkers skip them while their specialised update/render routines remain
-      in `celestial.asm` until full planet/station dispatch is ported. After
+      carries a negative planet/sun marker in slot 11 and a normal station ship
+      type in slot 12. After
       hyperspace the station is no longer spawned immediately; an
       SSPR/NWSPS-shaped safe-zone test computes the station candidate from the
       planet vector plus the planet nose vector (adjusted for this port's +z
@@ -550,10 +551,12 @@ Thargon, Transporter, Viper, Worm.
       scratch covers the largest loaded hull (Transporter, 37 vertices), and
       the 512-byte blueprint cache covers the largest blueprint (Transporter,
       482 bytes) with Dodo over-read padding.
-- [~] Per-type table: all type IDs now have blueprint pointers, first-pass
-      speed/self-rotation defaults, and original E% NEWB defaults; bounty is
-      read from the active blueprint on confirmed kills. Still TODO: max
-      energy/HP scaling, AI flags, and default missile count from blueprint
+- [x] Per-type table: all type IDs now have blueprint pointers, first-pass
+      speed/self-rotation defaults, original E% NEWB defaults, default INWK+32
+      AI flags for directly spawned hostile/hunter types, and blueprint-backed
+      max energy/HP, missile counts, speed caps, and laser-power cache. Bounty
+      is read from the active blueprint on confirmed kills. The death-flash
+      timer now lives outside INWK+31 so that byte is free for original missile
       metadata.
 - [~] Implement upstream's `TACTICS` with the seven aggression / evasion /
       escape pod / missile launch / energy management / aim+fire layers.
@@ -568,17 +571,17 @@ Thargon, Transporter, Viper, Worm.
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
 - [~] Asteroids/boulders/cargo junk can spawn occasionally from the ambient
       encounter path. Still TODO: mining-laser interactions and scoop pickup.
-- [~] Coriolis/Dodo station: station wireframes render from the bank-1
-      Coriolis/Dodo blueprints, spin through the station orientation path, and
-      appear as green scanner contacts. Hyperspace arrivals now
+- [x] Coriolis/Dodo station: station wireframes render from the bank-1
+      Coriolis/Dodo blueprints, spin through the generic INWK ship walker, draw
+      a small rotating docking-face break pattern, and appear as green scanner
+      contacts. Hyperspace arrivals now
       start stationless; the `SOLAR` / `NWSPS`-shaped safe-zone path computes
       the station candidate from the planet vector plus nose vector, registers
       it in FRIN when all high bytes are in range, selects Dodo for tech level
       10+, and drives the compass/safe-zone `S` indicator while active. It
-      mirrors the ship path for player-frame orient rotation plus periodic
-      TIDY cleanup, and close station contact now routes through docking,
-      bump, or death. Still TODO: rotating station texture/break pattern and
-      final migration through the generic INWK ship walker.
+      keeps docking/safe-zone rules in `celestial.asm`, while movement, render,
+      scanner, and FAROF removal now use the shared slot data. Close station
+      contact routes through docking, bump, or death.
 
 ## Universe / Galaxy
 
@@ -624,9 +627,8 @@ Thargon, Transporter, Viper, Worm.
       PLS22-style projected conjugate vectors, but is currently compiled out
       behind `PLANET_DETAILS_ENABLED = 0`. Still needs playtest/tuning of the
       detail cadence, system-driven spawn/distance, and full FRIN dispatch for
-      planet/station
-      slots; planet/station core storage is already in reserved high K% slots
-      with negative FRIN type markers.
+      the planet/sun slot; planet/sun core storage is already in reserved high
+      K% slot 11 with a negative FRIN type marker.
 - [~] Sun disc. The sun is a lightweight non-scanner celestial using the
       original SOLAR/KS4 slot shape: seeded from the system on hyperspace
       arrival, suppressed while the station occupies the shared sun/station
@@ -634,10 +636,10 @@ Thargon, Transporter, Viper, Worm.
       same MVEIT front-frame path as the planet, rendered as a clipped yellow
       outline, and used for `J` mass-lock. Still TODO: fuel scooping/messages
       and richer shading.
-- [~] Coriolis/Dodo station wireframe + rotating texture. Bank-1 station
-      blueprints, PLUT rendering, self-rotation, scanner contact, docking gate,
-      and safe-zone compass takeover are live; rotating texture/break pattern
-      remains TODO.
+- [x] Coriolis/Dodo station wireframe + rotating texture. Bank-1 station
+      blueprints, generic PLUT rendering, no-damping self-rotation, scanner
+      contact, docking gate, safe-zone compass takeover, and docking-face break
+      pattern are live.
 - [ ] Docking tunnel break-pattern animation (manual p.21, p.22).
 - [ ] Witch-space tunnel break-pattern animation.
 - [x] Stars: roll/pitch with player view in all four views (STARS1 front,

@@ -34,8 +34,8 @@
 ; apparent (x_lo, y_lo) in camera-frame coords satisfies
 ; (x_lo^2 + y_lo^2) <= COBRA_TGT_AREA, with x_hi and y_hi both zero. The target
 ; area constant lives in the cobra's blueprint at offset +1..+2 ($41 $23 -> 9025
-; -> bounding radius ~95). Each target has INWK+35 energy before its INWK+31
-; death flash renders a particle ring, then respawns at COBRA_Z_MAX with full HP.
+; -> bounding radius ~95). Each target has INWK+35 energy before its per-slot
+; death flash renders a particle ring, then despawns from the active bubble.
 COBRA_TGT_AREA_LO  = $41
 COBRA_TGT_AREA_HI  = $23
 COBRA_HP_MAX       = 8
@@ -159,15 +159,12 @@ _slt_loop:
         lda FRIN,x
         beq _slt_next_slot
         bmi _slt_skip_celestial
+        cpx #CELESTIAL_STATION_SLOT
+        beq _slt_next_slot
         stx laser_scan_slot
 
-        ; Skip ships already in their explosion/respawn flash.
-        lda ship_expl_lo,x
-        sta cur_self_ptr
-        lda ship_expl_hi,x
-        sta cur_self_ptr+1
-        ldy #0
-        lda (cur_self_ptr),y
+        ; Skip ships already in their death flash.
+        lda ship_death_timer,x
         bne _slt_next
 
         ; Stage this slot's position into tgt_w* for the shared camera helper.
@@ -473,7 +470,7 @@ draw_crosshair:
 ; replotted each frame at growing distances -> smooth radial expansion.
 ;
 ; Inputs: target_c[xyz]_world = exploding ship centre, explosion_timer = its
-; INWK+31 timer. No-op if timer is 0 or the centre is not projectable.
+; per-slot death timer. No-op if timer is 0 or the centre is not projectable.
 ;---------------------------------------------------------------------------------------
 
 N_EXPLOSION_PARTICLES   = 12
@@ -2332,20 +2329,14 @@ scanner_update:
         lda #0
         sta plot_clip_enabled
 
-        ; --- Erase last frame's positions for every active slot ---
+        ; --- Erase last frame's positions for every cached slot ---
         ldx #0
 _su_undraw_loop:
-        lda FRIN,x
-        beq _su_undraw_skip_celestial
-        bmi _su_undraw_skip_celestial
         jsr _su_undraw_one
-_su_undraw_skip_celestial:
         inx
         cpx #SHIP_LUT_COUNT
         bcc _su_undraw_loop
 _su_undraw_done:
-        jsr _su_undraw_station
-
         ; Repair the scanner oval where last frame's sticks may have nicked
         ; it. Cheap enough to do every frame and avoids per-stick column
         ; bookkeeping.
@@ -2359,12 +2350,7 @@ _su_redraw_loop:
         beq _su_redraw_skip_celestial
         bmi _su_redraw_skip_celestial
         stx su_slot
-        lda ship_expl_lo,x
-        sta cur_self_ptr
-        lda ship_expl_hi,x
-        sta cur_self_ptr+1
-        ldy #0
-        lda (cur_self_ptr),y
+        lda ship_death_timer,x
         beq _su_redraw_live
 
         ; Exploding ships remain active for the viewport death flash, but the
@@ -2389,80 +2375,8 @@ _su_redraw_skip_celestial:
         cpx #SHIP_LUT_COUNT
         bcc _su_redraw_loop
 _su_redraw_done:
-        jsr _su_redraw_station
-
         pla
         sta bitmap_draw_bank
-        rts
-
-
-;---------------------------------------------------------------------------------------
-; scanner_undraw_station / scanner_redraw_station - first-pass Coriolis scanner
-; contact.
-;
-; Upstream Elite adds the station as normal ship type SST, so SCAN plots it
-; while planets/suns (negative types) are skipped. Our launch station now lives
-; in a reserved FRIN/K% celestial slot, but the generic ship scanner walker
-; skips negative type markers, so feed its persistent front-frame position
-; through the same scanner projection as ships and cache/erase it separately.
-;---------------------------------------------------------------------------------------
-_su_undraw_station:
-        lda station_scan_visible
-        beq _sus_done
-        lda station_scan_x
-        sta sc_dot_x
-        lda station_scan_dot_y
-        sta sc_dot_y
-        lda station_scan_base_y
-        sta sc_base_y
-        lda #0
-        sta sc_color
-        jsr scanner_draw_stick
-_sus_done:
-        rts
-
-
-_su_redraw_station:
-        lda station_active
-        bne _srs_active
-        lda #0
-        sta station_scan_visible
-        rts
-_srs_active:
-        lda station_x_hi
-        sta sc_x_hi
-        lda station_x_sgn
-        sta sc_x_sgn
-        lda station_y_hi
-        sta sc_y_hi
-        lda station_y_sgn
-        sta sc_y_sgn
-        lda station_z_hi
-        sta sc_z_hi
-        lda station_z_sgn
-        sta sc_z_sgn
-
-        jsr scanner_compute_dot_pos
-        lda sc_visible
-        beq _srs_invisible
-
-        lda #SCAN_STATION_COLOR
-        sta sc_color
-        jsr scanner_draw_stick
-
-        lda sc_dot_x
-        sta station_scan_x
-        lda sc_dot_y
-        sta station_scan_dot_y
-        lda sc_base_y
-        sta station_scan_base_y
-        lda #1
-        sta station_scan_visible
-        rts
-
-_srs_invisible:
-        lda #0
-        sta station_scan_visible
         rts
 
 
@@ -2494,6 +2408,15 @@ _su_undraw_one:
         lda #0                          ; black -- erase
         sta sc_color
         jsr scanner_draw_stick
+
+        ldx su_slot
+        lda ship_scan_lo,x
+        sta cur_self_ptr
+        lda ship_scan_hi,x
+        sta cur_self_ptr+1
+        ldy #3
+        lda #0
+        sta (cur_self_ptr),y
 _su_uo_done:
         ldx su_slot
         rts
@@ -2551,7 +2474,14 @@ _su_redraw_one:
         lda sc_visible
         beq _su_ro_invisible
 
+        ldx su_slot
+        cpx #CELESTIAL_STATION_SLOT
+        bne _su_ro_foe_color
+        lda #SCAN_STATION_COLOR
+        bra _su_ro_have_color
+_su_ro_foe_color:
         lda #SCAN_FOE_COLOR
+_su_ro_have_color:
         sta sc_color
         jsr scanner_draw_stick
 

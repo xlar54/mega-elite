@@ -10,27 +10,30 @@
 ;   * orientation block (nosev/roofv/sidev, 16-bit sign-mag per component)
 ;   * forward speed (8-bit unsigned)
 ;   * self-rotation rates (alpha/beta, sign-magnitude)
-;   * explosion/AI/energy/NEWB metadata from the original INWK tail
+;   * missile/AI/energy/NEWB metadata from the original INWK tail
 ;
 ; Non-INWK metadata still lives in this file for now:
 ;
 ;   * blueprint pointer (which ship from SHIPS.bin)
 ;   * cached camera-frame position (snapshotted by render, read by radar)
 ;   * cached scanner dot position (snapshotted by render, read by undraw)
+;   * per-slot death-flash timer (kept outside INWK+31 so missile metadata can
+;     use the original tail byte)
 ;
 ; spawn_ship / respawn_ship form the current active-slot lifecycle:
 ;
 ;   * spawn_ship marks FRIN[X] with a ship type and initialises type-specific
-;     metadata (blueprint, speed, self-rotation defaults).
+;     metadata (blueprint, speed, self-rotation, HP, missiles, AI defaults).
 ;   * respawn_ship renews an already-active slot at the far end of the
 ;     spawn-distance window (COBRA_Z_MAX), yawed to face roughly toward the
-;     camera, with HP/death state reset.
+;     camera, with fallback HP/death state reset.
 ;   * despawn_ship clears FRIN[X] and the radar cache for a slot.
 ;
-; The LUTs cover all K% slots. Live traffic uses the low dynamic slots;
-; planet/station reserve the top two slots until they migrate into the generic
-; ship walker. FRIN is treated as a slot-indexed table, not a packed
-; zero-terminated list, so holes from despawned ships do not hide later ships.
+; The LUTs cover all K% slots. Live traffic uses the low dynamic slots; the
+; planet/sun keeps a negative high slot while the station now uses the other
+; high slot as an ordinary Coriolis/Dodo ship entry. FRIN is treated as a
+; slot-indexed table, not a packed zero-terminated list, so holes from
+; despawned ships do not hide later ships.
 ;=======================================================================================
 
 SHIP_LUT_COUNT       = NOSH             ; all K% slots have metadata LUT rows
@@ -72,7 +75,8 @@ SHIP_TYPE_CONSTRICTOR      = 31
 SHIP_TYPE_COUGAR           = 32
 SHIP_TYPE_DODO             = 33
 SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
-SHIP_TYPE_STATION    = $81             ; temporary negative marker; special scanner path
+SHIP_AI_DEFAULT_HOSTILE = %11000001    ; AI on + aggressive, same shape as INWK+32
+SHIP_AI_DEFAULT_THARGOID = $ff         ; fearless/aggressive special handling
 
 ;---------------------------------------------------------------------------------------
 ; Spawn constants. Dynamic ships spawn mirrored across world-x by slot so the
@@ -163,15 +167,54 @@ spawn_ship:
         lda ss_bp_hi
         sta (cur_self_ptr),y
 
-        ; Cache the original blueprint speed cap (header byte $0f) per slot.
-        ; MVEIT uses this when applying INWK+28 acceleration, matching Elite's
-        ; per-blueprint max-speed clamp without reading bank 1 every frame.
+        ; Cache original blueprint metadata per slot. Header byte $0e is the
+        ; max energy/HP, $0f is max speed, and $13 carries weapon metadata
+        ; with the low three bits holding the ship's default missile count.
         ldx ss_slot
         jsr load_slot_blueprint_to_cache
+        ldy #$0e
+        lda blueprint_cache,y
+        sta ss_energy
+        ; MVEIT uses this when applying INWK+28 acceleration, matching Elite's
+        ; per-blueprint max-speed clamp without reading bank 1 every frame.
         ldy #$0f
         lda blueprint_cache,y
         ldx ss_slot
         sta ship_speed_max,x
+        ldy #$13
+        lda blueprint_cache,y
+        sta ss_weapon
+        and #$07
+        sta ss_missiles
+        lda ss_weapon
+        and #%00111000
+        lsr a
+        lsr a
+        lsr a
+        sta ss_laser_power
+
+        ; Store blueprint-backed HP and missile metadata into the original
+        ; INWK tail. The death flash uses ship_death_timer instead.
+        ldx ss_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_ENERGY
+        lda ss_energy
+        sta (cur_pos_ptr),y
+        ldy #INWK_EXPL
+        lda ss_missiles
+        sta (cur_pos_ptr),y
+        ldy ss_type
+        lda ship_type_ai,y
+        sta ss_ai
+        ldy #INWK_AI
+        lda ss_ai
+        sta (cur_pos_ptr),y
+        ldx ss_slot
+        lda ss_laser_power
+        sta ship_laser_power,x
 
         ; Type-specific default speed.
         ldx ss_slot
@@ -229,6 +272,8 @@ despawn_ship:
         lda #0
         sta FRIN,x
         sta ship_speed_max,x
+        sta ship_laser_power,x
+        sta ship_death_timer,x
         sta ship_fire_visible,x
         sta ship_fire_x_lo,x
         jsr clear_ship_scan_cache
@@ -261,7 +306,7 @@ _css_loop:
 ;   zdist  = COBRA_Z_MAX, z_sgn = 0   (in front of player)
 ;   orient = set_orientation_from_yaw(ship_init_yaw[X])
 ; Also resets the INWK-tail gameplay fields that belong to this ship:
-; acceleration, explosion timer, AI flags, energy/HP, and NEWB flags. Inputs:
+; acceleration, missile/flag byte, AI flags, energy/HP, and NEWB flags. Inputs:
 ; X = ship slot index (0 = cobra A, 1 = cobra B).
 ;---------------------------------------------------------------------------------------
 respawn_ship:
@@ -325,7 +370,7 @@ respawn_ship:
         sta cur_self_ptr+1
         ldy #0
         lda #0
-        sta (cur_self_ptr),y            ; INWK+31 explosion timer / flags
+        sta (cur_self_ptr),y            ; INWK+31 missiles / flags
         iny
         sta (cur_self_ptr),y            ; INWK+32 AI/aggression flags
         ldy #4
@@ -334,11 +379,13 @@ respawn_ship:
         iny
         lda #0
         sta (cur_self_ptr),y            ; INWK+36 NEWB flags
+        ldx rs_slot
+        sta ship_death_timer,x
         rts
 
 ;---------------------------------------------------------------------------------------
 ; respawn_ship_keep_behavior - move an existing live ship back into the spawn window
-; without clearing its current AI/energy/NEWB state.
+; without clearing its current missile/AI/energy/NEWB state.
 ;
 ; mveit_advance_one uses this when a ship has gone beyond the rear scanner range. The
 ; normal spawn_ship path intentionally clears the tail metadata before a caller marks the
@@ -352,6 +399,9 @@ respawn_ship_keep_behavior:
         lda ship_pos_hi,x
         sta cur_pos_ptr+1
 
+        ldy #INWK_EXPL
+        lda (cur_pos_ptr),y
+        sta rskb_expl
         ldy #INWK_AI
         lda (cur_pos_ptr),y
         sta rskb_ai
@@ -370,6 +420,9 @@ respawn_ship_keep_behavior:
         lda ship_pos_hi,x
         sta cur_pos_ptr+1
 
+        ldy #INWK_EXPL
+        lda rskb_expl
+        sta (cur_pos_ptr),y
         ldy #INWK_AI
         lda rskb_ai
         sta (cur_pos_ptr),y
@@ -389,8 +442,14 @@ ss_bp_hi: .byte 0
 ss_alpha: .byte 0
 ss_beta: .byte 0
 ss_newb: .byte 0
+ss_ai: .byte 0
+ss_energy: .byte 0
+ss_weapon: .byte 0
+ss_missiles: .byte 0
+ss_laser_power: .byte 0
 css_slot: .byte 0
 rskb_slot:  .byte 0
+rskb_expl:  .byte 0
 rskb_ai:    .byte 0
 rskb_energy:.byte 0
 rskb_newb:  .byte 0
@@ -661,11 +720,11 @@ cb_m_scan_visible:  .byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; Per-ship pointer LUTs. Indexed by K% slot. Slots 11 and 12 are normally
-; occupied by planet/station negative FRIN markers and skipped by ship walkers.
-; The death scene reuses the first five dynamic slots as ordinary debris slots
-; while the celestials are inactive, matching Elite's "spawn five objects then
-; run M%" death-screen shape.
+; Per-ship pointer LUTs. Indexed by K% slot. Slot 11 is normally occupied by
+; the planet/sun negative FRIN marker and skipped by ship walkers; slot 12 is
+; the station's generic Coriolis/Dodo ship entry. The death scene reuses the
+; first five dynamic slots as ordinary debris slots while the celestials are
+; inactive, matching Elite's "spawn five objects then run M%" death-screen shape.
 ;---------------------------------------------------------------------------------------
 ship_orient_lo:  .byte <(K_PCT + 0*NI + INWK_NOSEV_X_LO), <(K_PCT + 1*NI + INWK_NOSEV_X_LO), <(K_PCT + 2*NI + INWK_NOSEV_X_LO), <(K_PCT + 3*NI + INWK_NOSEV_X_LO)
                  .byte <(K_PCT + 4*NI + INWK_NOSEV_X_LO), <(K_PCT + 5*NI + INWK_NOSEV_X_LO), <(K_PCT + 6*NI + INWK_NOSEV_X_LO), <(K_PCT + 7*NI + INWK_NOSEV_X_LO)
@@ -755,6 +814,8 @@ ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x
 ship_fire_visible: .fill SHIP_LUT_COUNT, 0
 ship_fire_x_lo:    .fill SHIP_LUT_COUNT, 0 ; impact-point x (low byte) along ENEMY_FIRE_IMPACT_Y
 ship_speed_max:    .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0f
+ship_laser_power:  .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $13 bits 3..5
+ship_death_timer:  .fill SHIP_LUT_COUNT, 0 ; viewport death-flash lifetime
 
 
 ;---------------------------------------------------------------------------------------
@@ -792,6 +853,45 @@ ship_type_self_alpha:
 ship_type_self_beta:
         .byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1
         .byte 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
+
+; Default INWK+32 AI flags by type. Spawn-context helpers still override or
+; clear these for police/traders/passive cargo; this table gives directly
+; spawned hostile/hunter types active behaviour instead of inert hulls.
+ship_type_ai:
+        .byte 0                         ; 0 none
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 1 Missile
+        .byte 0                         ; 2 Coriolis station
+        .byte 0                         ; 3 Escape pod
+        .byte 0                         ; 4 Alloy plate
+        .byte 0                         ; 5 Cargo canister
+        .byte 0                         ; 6 Boulder
+        .byte 0                         ; 7 Asteroid
+        .byte 0                         ; 8 Splinter
+        .byte 0                         ; 9 Shuttle
+        .byte 0                         ; 10 Transporter
+        .byte 0                         ; 11 Cobra Mk III
+        .byte 0                         ; 12 Python
+        .byte 0                         ; 13 Boa
+        .byte 0                         ; 14 Anaconda
+        .byte 0                         ; 15 Rock hermit
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 16 Viper
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 17 Sidewinder
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 18 Mamba
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 19 Krait
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 20 Adder
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 21 Gecko
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 22 Cobra Mk I
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 23 Worm
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 24 Cobra Mk III pirate
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 25 Asp Mk II
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 26 Python pirate
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 27 Fer-de-Lance
+        .byte SHIP_AI_DEFAULT_HOSTILE   ; 28 Moray
+        .byte SHIP_AI_DEFAULT_THARGOID  ; 29 Thargoid
+        .byte SHIP_AI_DEFAULT_THARGOID  ; 30 Thargon
+        .byte SHIP_AI_DEFAULT_THARGOID  ; 31 Constrictor
+        .byte 0                         ; 32 Cougar
+        .byte 0                         ; 33 Dodo station
 
 ; Original E% default NEWB flags, indexed by this port's FRIN type ids.
 ship_type_newb:
