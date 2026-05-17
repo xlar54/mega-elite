@@ -172,6 +172,10 @@ SHIP_FAROF_HI = 224                    ; upstream FAROF removes ships beyond thi
 SHIP_REAR_RESPAWN_HI = SCANNER_RANGE_CUTOFF_HI
 SECURITY_SHIP_SPEED = 12                ; station-launched Viper speed
 STATION_SECURITY_MOUTH_OFFSET = 160     ; Coriolis slot face offset along station nosev
+STATION_TRAFFIC_APPROACH_OFFSET = 240   ; docking traffic starts just outside the mouth
+STATION_TRAFFIC_DOCK_CLOSE = 32         ; remove docking traffic when it reaches the mouth
+STATION_TRAFFIC_CUTOFF = 128            ; station-safe traffic roll per 256 frames; 0 disables
+STATION_TRAFFIC_MAX_ACTIVE = 5          ; cap station traffic so combat/debris still has room
 IN_SYSTEM_JUMP_SPEED = $ff              ; torus/space-skip effective DELTA
 IN_SYSTEM_JUMP_TICKS = 128              ; max MVEIT ticks per J keypress
 IN_SYSTEM_JUMP_PLANET_LOCK_HI = (>PLANET_WORLD_RADIUS) + 25
@@ -232,6 +236,7 @@ ENCOUNTER_PACIFIED_AI_MASK = %10000001  ; safe-zone pirates keep only passive AI
 ENCOUNTER_HOSTILE_NEWB = %00000100      ; NEWB bit 2 = hostile
 ENCOUNTER_PIRATE_NEWB = %00001000       ; NEWB bit 3 = pirate
 ENCOUNTER_HOSTILE_PIRATE_NEWB = %00001100
+ENCOUNTER_DOCKING_NEWB = %00010000      ; NEWB bit 4 = non-player docking intent
 ENCOUNTER_FRIENDLY_NEWB = %00100000     ; innocent bystander/trader-style traffic
 ENCOUNTER_POLICE_NEWB = %01000000       ; NEWB bit 6 = police/copper
 LEGAL_RECORD_FUGITIVE = 50              ; upstream FIST >= 50 displays Fugitive
@@ -929,6 +934,7 @@ _ac_no_enemy_kill:
         ; more pre-frame trig snapshot needed at the player level.
         jsr mveit_advance
         jsr station_update_security
+        jsr station_update_docking_traffic
         jsr maybe_spawn_encounter
         jsr player_update_defence_recharge
         jsr update_commander_condition
@@ -2584,74 +2590,17 @@ station_spawn_security_now:
         lda #SHIP_TYPE_VIPER
         jsr spawn_ship
 
-        ; Position at the station mouth, not the station centre. The Coriolis
-        ; docking slot face sits about 160 blueprint units along the station
-        ; nose axis, so scale the station nosev components to that distance.
+        ldx ac_xsav
+        lda #STATION_SECURITY_MOUTH_OFFSET
+        jsr station_place_ship_along_nose
+
+        ; Mark the spawned ship hostile/aggressive for future tactics ports,
+        ; and give it enough speed that the existing chase AI feels active.
         ldx ac_xsav
         lda ship_pos_lo,x
         sta cur_pos_ptr
         lda ship_pos_hi,x
         sta cur_pos_ptr+1
-
-        lda station_x_lo
-        sta sv_pos_lo
-        lda station_x_hi
-        sta sv_pos_hi
-        lda station_x_sgn
-        sta sv_pos_sgn
-        lda station_nosev + 1                    ; nosev_x_hi
-        sta sv_nose_hi
-        jsr viper_axis_add_slot_offset
-        ldy #INWK_X_LO
-        lda sv_out_lo
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_hi
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_sgn
-        sta (cur_pos_ptr),y
-
-        lda station_y_lo
-        sta sv_pos_lo
-        lda station_y_hi
-        sta sv_pos_hi
-        lda station_y_sgn
-        sta sv_pos_sgn
-        lda station_nosev + 3                    ; nosev_y_hi
-        sta sv_nose_hi
-        jsr viper_axis_add_slot_offset
-        ldy #INWK_Y_LO
-        lda sv_out_lo
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_hi
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_sgn
-        sta (cur_pos_ptr),y
-
-        lda station_z_lo
-        sta sv_pos_lo
-        lda station_z_hi
-        sta sv_pos_hi
-        lda station_z_sgn
-        sta sv_pos_sgn
-        lda station_nosev + 5                    ; nosev_z_hi
-        sta sv_nose_hi
-        jsr viper_axis_add_slot_offset
-        ldy #INWK_Z_LO
-        lda sv_out_lo
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_hi
-        sta (cur_pos_ptr),y
-        iny
-        lda sv_out_sgn
-        sta (cur_pos_ptr),y
-
-        ; Mark the spawned ship hostile/aggressive for future tactics ports,
-        ; and give it enough speed that the existing chase AI feels active.
         ldy #INWK_SPEED
         lda #SECURITY_SHIP_SPEED
         sta (cur_pos_ptr),y
@@ -2662,21 +2611,50 @@ station_spawn_security_now:
         lda #(ENCOUNTER_HOSTILE_NEWB | ENCOUNTER_POLICE_NEWB)
         sta (cur_pos_ptr),y
 
-        ; Copy the station's orientation so the Viper exits through the slot
-        ; in the same direction as the station mouth, then tactics can take
-        ; over once it is clear of the entrance.
-        ldx ac_xsav
-        lda ship_orient_lo,x
-        sta cur_orient_ptr
-        lda ship_orient_hi,x
-        sta cur_orient_ptr+1
-        ldy #17
-_sss_copy_orient:
-        lda station_nosev,y
-        sta (cur_orient_ptr),y
-        dey
-        bpl _sss_copy_orient
 station_security_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_update_docking_traffic - finish non-player docking when it reaches the bay.
+;
+; NEWB bit 4 marks a trader that is already flying toward the station mouth.
+; Do not use a countdown: compare the ship's live position with the live
+; station-mouth position and remove it only when the two meet. Launching ships
+; are not marked docking, so they keep flying until the normal FAROF lifecycle
+; removes them.
+;---------------------------------------------------------------------------------------
+station_update_docking_traffic:
+        lda station_active
+        beq _sudt_done
+
+        ldx #0
+_sudt_loop:
+        lda FRIN,x
+        beq _sudt_next
+        bmi _sudt_next
+        stx ac_xsav
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        and #ENCOUNTER_DOCKING_NEWB
+        beq _sudt_restore_next
+
+        jsr station_docking_ship_at_mouth
+        bcc _sudt_restore_next
+        ldx ac_xsav
+        jsr despawn_ship
+
+_sudt_restore_next:
+        ldx ac_xsav
+_sudt_next:
+        inx
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcc _sudt_loop
+_sudt_done:
         rts
 
 
@@ -2699,8 +2677,11 @@ maybe_spawn_encounter:
         bne _mse_done                   ; only once per 256 flight frames
 
         lda station_safe_zone
-        bne _mse_done                   ; original skips ambient spawns in S zone
+        beq _mse_open_space
+        jsr encounter_try_station_trader
+        bra _mse_done
 
+_mse_open_space:
         jsr encounter_try_benign
         bcs _mse_done
 
@@ -2715,6 +2696,77 @@ maybe_spawn_encounter:
 _mse_can_try_extra:
         jsr encounter_try_extra_vessels
 _mse_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; encounter_try_station_trader - TT100 trader branch that can still run in S space.
+;
+; Upstream checks the benign/trader gate before the station-safe skip that
+; suppresses junk and pirate/cop ambient traffic. Keep that station-safe
+; trader shape, but give it a separate cutoff so orbit can be made visibly
+; busier without also making pirate space busier.
+;
+; Returns: C set if a ship spawned, C clear otherwise.
+;---------------------------------------------------------------------------------------
+encounter_try_station_trader:
+        lda station_active
+        beq _etst_no_spawn
+        lda station_hostile
+        bne _etst_no_spawn
+
+        jsr encounter_random
+        cmp #STATION_TRAFFIC_CUTOFF
+        bcs _etst_no_spawn
+
+        jsr encounter_count_slots
+        lda encounter_active_count
+        cmp #STATION_TRAFFIC_MAX_ACTIVE
+        bcs _etst_no_spawn
+
+        jsr encounter_choose_trader_type
+        sta encounter_type
+        jsr find_free_ship_slot
+        bcc _etst_no_spawn
+        stx encounter_slot
+
+        ldx encounter_slot
+        lda encounter_type
+        jsr spawn_ship
+        ldx encounter_slot
+        jsr mark_ship_friendly
+        jsr encounter_random
+        bmi _etst_docking
+
+        ; Launching trader: starts at the bay mouth and flies along the
+        ; station nose, then leaves through the normal FAROF path.
+        ldx encounter_slot
+        lda #STATION_SECURITY_MOUTH_OFFSET
+        jsr station_place_ship_along_nose
+        ldx encounter_slot
+        jsr station_configure_launch_motion
+        bra _etst_spawned
+
+_etst_docking:
+        ; Docking trader: starts just outside the mouth, points back at the
+        ; station, and station_update_docking_traffic removes it only when it
+        ; reaches the live mouth position.
+        ldx encounter_slot
+        lda #STATION_TRAFFIC_APPROACH_OFFSET
+        jsr station_place_ship_along_nose
+        ldx encounter_slot
+        jsr station_flip_ship_for_docking
+        ldx encounter_slot
+        jsr mark_ship_docking
+
+_etst_spawned:
+        lda #1
+        sta encounter_delay
+        sec
+        rts
+
+_etst_no_spawn:
+        clc
         rts
 
 
@@ -3329,6 +3381,92 @@ mark_ship_friendly:
         rts
 
 
+mark_ship_docking:
+        stx mark_ship_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_NEWB
+        lda (cur_pos_ptr),y
+        ora #ENCOUNTER_DOCKING_NEWB
+        sta (cur_pos_ptr),y
+
+        ldx mark_ship_slot
+        rts
+
+
+station_configure_launch_motion:
+        stx ac_xsav
+
+        lda ship_speed_max,x
+        bne _sclm_have_max
+        lda #16                         ; defensive fallback for non-blueprint traffic
+_sclm_have_max:
+        sta encounter_roll              ; max speed
+        lsr a
+        bne _sclm_half_nonzero
+        lda #1
+_sclm_half_nonzero:
+        sta encounter_pos_temp          ; half speed
+
+        ; Roughly 10% of launched traders loiter at half speed; most push
+        ; toward their blueprint max with only a small random drop.
+        jsr encounter_random
+        cmp #26
+        bcc _sclm_half_speed
+        jsr encounter_random
+        and #7
+        sta encounter_headroom
+        lda encounter_roll
+        sec
+        sbc encounter_headroom
+        cmp encounter_pos_temp
+        bcs _sclm_store_speed
+_sclm_half_speed:
+        lda encounter_pos_temp
+
+_sclm_store_speed:
+        ldx ac_xsav
+        pha
+        lda ship_speed_lo,x
+        sta cur_self_ptr
+        lda ship_speed_hi,x
+        sta cur_self_ptr+1
+        pla
+        ldy #0
+        sta (cur_self_ptr),y
+
+        ldx ac_xsav
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        jsr station_random_turn_counter
+        sta (cur_self_ptr),y
+        iny
+        jsr station_random_turn_counter
+        sta (cur_self_ptr),y
+
+        ldx ac_xsav
+        rts
+
+
+station_random_turn_counter:
+        jsr encounter_random
+        sta encounter_roll
+        and #7
+        clc
+        adc #4                          ; short 4..11 frame self-rotation burst
+        sta encounter_headroom
+        lda encounter_roll
+        and #$80
+        ora encounter_headroom
+        rts
+
+
 orient_ship_toward_player:
         stx orient_spawn_slot
         lda ship_orient_lo,x
@@ -3440,16 +3578,239 @@ orient_spawn_slot:.byte 0
 
 
 ;---------------------------------------------------------------------------------------
-; viper_axis_add_slot_offset - 16-bit sign-magnitude add of a station axis
+; station_place_ship_along_nose - position a slot on the station slot axis.
+;
+; Inputs: X = ship slot, A = offset scalar along station_nosev. The helper
+; copies station orientation too, so the ship initially flies out through the
+; slot. Hostile-station Vipers use this to emerge from the station mouth.
+;---------------------------------------------------------------------------------------
+station_place_ship_along_nose:
+        sta station_axis_offset
+        stx ac_xsav
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        lda station_x_lo
+        sta sv_pos_lo
+        lda station_x_hi
+        sta sv_pos_hi
+        lda station_x_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 1                    ; nosev_x_hi
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_X_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        lda station_y_lo
+        sta sv_pos_lo
+        lda station_y_hi
+        sta sv_pos_hi
+        lda station_y_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 3                    ; nosev_y_hi
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_Y_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        lda station_z_lo
+        sta sv_pos_lo
+        lda station_z_hi
+        sta sv_pos_hi
+        lda station_z_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 5                    ; nosev_z_hi
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_Z_LO
+        lda sv_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda sv_out_sgn
+        sta (cur_pos_ptr),y
+
+        ldx ac_xsav
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        ldy #17
+_spsan_copy_orient:
+        lda station_nosev,y
+        sta (cur_orient_ptr),y
+        dey
+        bpl _spsan_copy_orient
+        ldx ac_xsav
+        rts
+
+
+station_flip_ship_for_docking:
+        ldx ac_xsav
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        ldx #5
+_sfsfd_loop:
+        ldy station_docking_flip_offsets,x
+        lda (cur_orient_ptr),y
+        eor #$80
+        sta (cur_orient_ptr),y
+        dex
+        bpl _sfsfd_loop
+        ldx ac_xsav
+        rts
+
+
+station_docking_flip_offsets:
+        .byte 1, 3, 5, 13, 15, 17
+
+
+;---------------------------------------------------------------------------------------
+; station_docking_ship_at_mouth - C set when cur_pos_ptr is close to station mouth.
+;---------------------------------------------------------------------------------------
+station_docking_ship_at_mouth:
+        lda #STATION_SECURITY_MOUTH_OFFSET
+        sta station_axis_offset
+
+        lda station_x_lo
+        sta sv_pos_lo
+        lda station_x_hi
+        sta sv_pos_hi
+        lda station_x_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 1
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_X_LO
+        jsr station_axis_close_to_ship
+        bcc _sdsm_far
+
+        lda station_y_lo
+        sta sv_pos_lo
+        lda station_y_hi
+        sta sv_pos_hi
+        lda station_y_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 3
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_Y_LO
+        jsr station_axis_close_to_ship
+        bcc _sdsm_far
+
+        lda station_z_lo
+        sta sv_pos_lo
+        lda station_z_hi
+        sta sv_pos_hi
+        lda station_z_sgn
+        sta sv_pos_sgn
+        lda station_nosev + 5
+        sta sv_nose_hi
+        jsr station_axis_add_slot_offset
+        ldy #INWK_Z_LO
+        jmp station_axis_close_to_ship
+
+_sdsm_far:
+        clc
+        rts
+
+
+station_axis_close_to_ship:
+        lda (cur_pos_ptr),y
+        sta sv_pos_lo
+        iny
+        lda (cur_pos_ptr),y
+        sta sv_pos_hi
+        iny
+        lda (cur_pos_ptr),y
+        sta sv_pos_sgn
+
+        lda sv_pos_sgn
+        eor sv_out_sgn
+        and #$80
+        beq _sacts_same_sign
+
+        clc
+        lda sv_pos_lo
+        adc sv_out_lo
+        sta sv_offset_lo
+        lda sv_pos_hi
+        adc sv_out_hi
+        bne _sacts_far
+        bra _sacts_check_lo
+
+_sacts_same_sign:
+        lda sv_pos_hi
+        cmp sv_out_hi
+        bcc _sacts_mouth_bigger
+        bne _sacts_ship_bigger
+        lda sv_pos_lo
+        cmp sv_out_lo
+        bcc _sacts_mouth_bigger
+
+_sacts_ship_bigger:
+        sec
+        lda sv_pos_lo
+        sbc sv_out_lo
+        sta sv_offset_lo
+        lda sv_pos_hi
+        sbc sv_out_hi
+        bne _sacts_far
+        bra _sacts_check_lo
+
+_sacts_mouth_bigger:
+        sec
+        lda sv_out_lo
+        sbc sv_pos_lo
+        sta sv_offset_lo
+        lda sv_out_hi
+        sbc sv_pos_hi
+        bne _sacts_far
+
+_sacts_check_lo:
+        lda sv_offset_lo
+        cmp #STATION_TRAFFIC_DOCK_CLOSE
+        bcs _sacts_far
+        sec
+        rts
+
+_sacts_far:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; station_axis_add_slot_offset - 16-bit sign-magnitude add of a station axis
 ; coordinate with a slot-distance offset derived from station_nosev's high
-; byte. Used to place a freshly-spawned Viper at the station mouth rather
+; byte. Used to place freshly-spawned ships on the station slot axis rather
 ; than at the station centre.
 ;
 ; Inputs:  sv_pos_lo/_hi/_sgn  station's axis position
 ;          sv_nose_hi          station's nosev axis high byte (sign + mag)
 ; Outputs: sv_out_lo/_hi/_sgn  position + scaled nose component
 ;---------------------------------------------------------------------------------------
-viper_axis_add_slot_offset:
+station_axis_add_slot_offset:
         lda sv_nose_hi
         and #$80
         sta sv_nose_sgn
@@ -3457,7 +3818,7 @@ viper_axis_add_slot_offset:
         and #$7f
         jsr unscale_orient_mag
         sta em_Q
-        lda #STATION_SECURITY_MOUTH_OFFSET
+        lda station_axis_offset
         jsr elite_fmltu
         sta sv_offset_lo
 
@@ -3518,6 +3879,7 @@ sv_pos_hi:    .byte 0
 sv_pos_sgn:   .byte 0
 sv_nose_hi:   .byte 0
 sv_nose_sgn:  .byte 0
+station_axis_offset:.byte STATION_SECURITY_MOUTH_OFFSET
 sv_offset_lo: .byte 0
 sv_out_lo:    .byte 0
 sv_out_hi:    .byte 0
@@ -4187,6 +4549,7 @@ _isj_loop:
 
         jsr mveit_advance
         jsr station_update_security
+        jsr station_update_docking_traffic
         jsr maybe_spawn_encounter
 
         jsr station_check_dock

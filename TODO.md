@@ -4,16 +4,16 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-16
+Last updated: 2026-05-17
 
 ## Current Memory Layout
 
-Clean build as of 2026-05-16:
+Clean build as of 2026-05-17:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$A7D7` (34758 bytes)
-- Free resident headroom before overlays: `$A7D8-$AFFF` (`$0828` / 2088 bytes)
+- Resident game code: `$2012-$AA52` (35393 bytes)
+- Free resident headroom before overlays: `$AA53-$AFFF` (`$05AD` / 1453 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
@@ -64,9 +64,11 @@ Clean build as of 2026-05-16:
       `SCANNER_RANGE_SHIFT`; plotting uses widened sticks/markers and an
       oval-fit rejection based on the contact's base point, so heads and
       drop/rise sticks may overhang the oval inside the scanner panel up to
-      the yellow panel border. The Coriolis/Dodo station is plotted by the
-      generic scanner path as a green contact while in range, matching upstream
-      `SCAN` for ship type `SST`; planets/suns stay off the scanner.
+      the yellow panel border. Scanner contact colours now follow the original
+      logical `scacol` table by ship type rather than hostility: missile/station
+      green, pods/cargo/alloys/Worm blue, rocks red, most ships cyan,
+      Python/Boa/Anaconda family magenta, Thargoid white, Cougar hidden.
+      Planets/suns stay off the scanner.
 - [x] Player flight controls wired: A/Z accel/decel, < > roll, X/S pitch,
       SPACE fire, joystick left/right roll, joystick forward/back pitch,
       joystick fire button, RUN/STOP exit. Matrix scan + CIA joystick scan in
@@ -141,8 +143,19 @@ Clean build as of 2026-05-16:
       range cube, and fire into the front or aft shields/energy based on
       relative position. Hidden FIST/BAD-style legal badness now feeds
       contraband launch checks, cop kills, hyperspace decay, and ambient Viper
-      weighting. The fixed launch/hyperspace dummy combat ships are gone. Still
-      TODO: mission special cases, Cougar, and full object-specific handling for
+      weighting. The station-safe part of the benign trader gate now remains
+      live like upstream: non-hostile stations can produce trader-class traffic
+      at the station mouth, with outbound ships launching along the slot axis
+      and getting a near-max-speed bias plus short random pitch/roll burst
+      (about 10% loiter at half max speed); inbound ships are marked with the
+      docking NEWB bit, aimed back at the bay, and removed only when their live
+      position reaches the live mouth position. `STATION_TRAFFIC_CUTOFF` is the
+      local orbit-activity knob
+      (`128` is a busy 50% roll per 256 frames; `35` is closer to the sparse
+      original benign gate; `0` disables it). Junk/pirate/cop ambient paths
+      stay suppressed and hostile stations launch Vipers instead. The fixed
+      launch/hyperspace dummy combat ships are gone. Still TODO: mission
+      special cases, Cougar, and full object-specific handling for
       missiles/cargo/asteroids.
 - [x] Graphics runtime trimmed for code size: unused gradient/gradfill support,
       NCM/text/80-column mode setup, custom character editing, and bitmap
@@ -263,11 +276,22 @@ Suggested order:
    live: trader traffic, cargo/boulder/asteroid junk with a rock-hermit chance,
    wanted-commander Vipers, pirate/hunter packs weighted by government, rare
    normal-space Thargoid + Thargon pairs, active-slot caps, and original E%
-   NEWB role defaults. Hostiles now use richer tactics, energy management,
-   laser fire, and first-pass missile launch/homing. Still TODO: object-
-   specific gameplay for cargo canisters, asteroids/boulders, mining/scoop
-   pickup, ship-death cargo/Thargon wreck spawning, Cougar, and mission
-   special cases.
+   NEWB role defaults. Station safe space now preserves the original-shaped
+   benign trader branch before suppressing junk/pirate/cop ambient paths:
+   trader-class ships can appear around non-hostile stations, launch from the
+   mouth, or approach the mouth with the upstream docking NEWB bit set. Docking
+   traffic is removed by a close-to-mouth position test rather than a timer.
+   Outbound launches bias toward blueprint max speed with a 10% half-speed
+   loiter chance and short random self pitch/roll bursts, so station exits do
+   not all fly the same straight line.
+   Station orbit activity is intentionally tunable via `STATION_TRAFFIC_CUTOFF`
+   and capped by `STATION_TRAFFIC_MAX_ACTIVE` so it can feel alive without
+   filling every dynamic slot.
+   Hostiles now use richer tactics, energy management, laser fire, and
+   first-pass missile launch/homing. Still TODO: exact upstream station docking
+   AI for non-player ships, object-specific gameplay for cargo canisters,
+   asteroids/boulders, mining/scoop pickup, ship-death cargo/Thargon wreck
+   spawning, Cougar, and mission special cases.
 
 9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
    upstream ISDK shape but now uses a wider manual-docking gate for playability:
@@ -696,6 +720,9 @@ Thargon, Transporter, Viper, Worm.
 - [x] Dive/climb bar.
 - [x] 3D scanner (FS), with source-level range tuning via
       `SCANNER_RANGE_SHIFT`.
+- [x] Scanner contact colours use the original logical `scacol` ship-type
+      table instead of C64 palette-collapsed yellow or port-side friend/foe
+      colouring.
 - [x] Compass circle.
 - [x] Compass dot colour and S-letter logic. Dot is yellow when the planet /
       station target is in front and green when behind; station safe-zone

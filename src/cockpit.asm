@@ -2412,8 +2412,12 @@ SCAN_BOTTOM     = 192
 SCAN_X_RADIUS   = 62
 SCAN_Z_RADIUS   = 21
 SCAN_MARKER_MIN_Y = DASH_TOP + 2        ; 4x2 marker top row stays below top bar
-SCAN_FOE_COLOR  = $02                   ; red, matching the death-flash colour
-SCAN_STATION_COLOR = $0d                ; green, matching original scacol[SST]
+SCAN_SCACOL_GREEN = $0d                 ; missile/station, original scanner green
+SCAN_SCACOL_BLUE  = $06                 ; pods/alloys/cargo/Worm
+SCAN_SCACOL_RED   = $02                 ; boulder/asteroid/splinter/rock hermit
+SCAN_SCACOL_CYAN  = $03                 ; most ships
+SCAN_SCACOL_MAG   = $04                 ; Python/Boa/Anaconda family
+SCAN_SCACOL_WHITE = $01                 ; Thargoid
 
 
 ;---------------------------------------------------------------------------------------
@@ -2577,13 +2581,10 @@ _su_redraw_one:
         beq _su_ro_invisible
 
         ldx su_slot
-        cpx #CELESTIAL_STATION_SLOT
-        bne _su_ro_foe_color
-        lda #SCAN_STATION_COLOR
-        bra _su_ro_have_color
-_su_ro_foe_color:
-        lda #SCAN_FOE_COLOR
-_su_ro_have_color:
+        lda FRIN,x
+        tax
+        lda scanner_scacol,x
+        beq _su_ro_invisible
         sta sc_color
         jsr scanner_draw_stick
 
@@ -2611,6 +2612,46 @@ _su_ro_invisible:
 
 
 su_slot: .byte 0
+
+
+; Original scacol-style logical scanner colours, indexed by this port's
+; SHIP_TYPE_* ids. This is intentionally type-based, not hostility-based: a
+; pirate Cobra and a trader Cobra share the same scanner colour.
+scanner_scacol:
+        .byte 0                         ; 0 none
+        .byte SCAN_SCACOL_GREEN         ; 1 missile
+        .byte SCAN_SCACOL_GREEN         ; 2 Coriolis station
+        .byte SCAN_SCACOL_BLUE          ; 3 escape pod
+        .byte SCAN_SCACOL_BLUE          ; 4 alloy plate
+        .byte SCAN_SCACOL_BLUE          ; 5 cargo canister
+        .byte SCAN_SCACOL_RED           ; 6 boulder
+        .byte SCAN_SCACOL_RED           ; 7 asteroid
+        .byte SCAN_SCACOL_RED           ; 8 splinter
+        .byte SCAN_SCACOL_CYAN          ; 9 shuttle
+        .byte SCAN_SCACOL_CYAN          ; 10 transporter
+        .byte SCAN_SCACOL_CYAN          ; 11 Cobra Mk III
+        .byte SCAN_SCACOL_MAG           ; 12 Python
+        .byte SCAN_SCACOL_MAG           ; 13 Boa
+        .byte SCAN_SCACOL_MAG           ; 14 Anaconda
+        .byte SCAN_SCACOL_RED           ; 15 rock hermit
+        .byte SCAN_SCACOL_CYAN          ; 16 Viper
+        .byte SCAN_SCACOL_CYAN          ; 17 Sidewinder
+        .byte SCAN_SCACOL_CYAN          ; 18 Mamba
+        .byte SCAN_SCACOL_CYAN          ; 19 Krait
+        .byte SCAN_SCACOL_CYAN          ; 20 Adder
+        .byte SCAN_SCACOL_CYAN          ; 21 Gecko
+        .byte SCAN_SCACOL_CYAN          ; 22 Cobra Mk I
+        .byte SCAN_SCACOL_BLUE          ; 23 Worm
+        .byte SCAN_SCACOL_CYAN          ; 24 Cobra Mk III pirate
+        .byte SCAN_SCACOL_CYAN          ; 25 Asp Mk II
+        .byte SCAN_SCACOL_MAG           ; 26 Python pirate
+        .byte SCAN_SCACOL_CYAN          ; 27 Fer-de-Lance
+        .byte SCAN_SCACOL_CYAN          ; 28 Moray
+        .byte SCAN_SCACOL_WHITE         ; 29 Thargoid
+        .byte SCAN_SCACOL_CYAN          ; 30 Thargon
+        .byte SCAN_SCACOL_CYAN          ; 31 Constrictor
+        .byte 0                         ; 32 Cougar
+        .byte SCAN_SCACOL_GREEN         ; 33 Dodo station
 
 
 ;---------------------------------------------------------------------------------------
