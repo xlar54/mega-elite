@@ -213,6 +213,49 @@ _au_next:
 
 
 ;---------------------------------------------------------------------------------------
+; audio_stop_sfx - stop any SFX voice currently playing the requested effect.
+;
+; Inputs:  A = sound effect index (0..NUM_SFX-1)
+; Clobbers: A, X, Y
+;
+; The engine drone owns voice 2, so only voices 0 and 1 are searched here.
+;---------------------------------------------------------------------------------------
+audio_stop_sfx:
+        cmp #NUM_SFX
+        bcs _asfx_done
+        clc
+        adc #1                          ; runtime stores "sfx index + 1"
+        sta audio_idx
+
+        ldx #1
+_asfx_loop:
+        lda so_flag,x
+        and #$7f
+        cmp audio_idx
+        bne _asfx_next
+
+        lda audio_voice_base,x
+        tay
+        lda so_cr,x
+        and #%11111110                  ; gate off, leave waveform/control alone
+        sta SID+$04,y
+
+        lda #0
+        sta so_count,x
+        sta so_flag,x
+        sta so_pr,x
+        sta so_frch,x
+        sta so_freq_hi,x
+        sta so_cr,x
+
+_asfx_next:
+        dex
+        bpl _asfx_loop
+_asfx_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; SFX parameter tables (subset of upstream Elite). Same byte values, just
 ; truncated to NUM_SFX rows. Add more entries as we wire new events.
 ;---------------------------------------------------------------------------------------
@@ -360,6 +403,12 @@ _es_done:
         rts
 
 
+;---------------------------------------------------------------------------------------
+; Title-screen music moved to OVLTITLE (src/overlays/title_music.asm). Keep this
+; old resident copy disabled for now so the overlay-local player can be diffed
+; against the known-good implementation without spending resident RAM.
+;---------------------------------------------------------------------------------------
+.if 0
 ;---------------------------------------------------------------------------------------
 ; Title-screen music. Dave Dunn's original Elite background-music interpreter,
 ; trimmed to the title-screen use case. The packed music data lives in chip-RAM
@@ -750,6 +799,7 @@ title_music_value1:    .byte 0
 title_music_value2:    .byte 0
 title_music_value3:    .byte 0
 title_music_value4:    .byte 0
+.endif
 
 ; X * 7 lookup: byte offset of voice X's register block.
 audio_voice_base: .byte 0, 7, 14

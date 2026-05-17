@@ -12,16 +12,20 @@ Clean build as of 2026-05-16:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$ABF8` (35815 bytes)
-- Free resident headroom before overlays: `$ABF9-$AFFF` (`$0407` / 1031 bytes)
+- Resident game code: `$2012-$A701` (34544 bytes)
+- Free resident headroom before overlays: `$A702-$AFFF` (`$08FE` / 2302 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
 - `OVLEQUIP`: `$B000-$B756` (1879 bytes)
 - `OVLSTAT`: `$B000-$B6B3` (1716 bytes)
-- `OVLTITLE`: `$B000-$B294` (661 bytes)
-- Bank-1 `BLUEPRNT`: `$0000-$202C` (8237 bytes)
-- Bank-1 `THEME.BIN`: `$0000-$0B72` (2931 bytes)
+- `OVLTITLE`: `$B000-$B550` (1361 bytes; includes the title music player)
+- `OVLFX`: `$B000-$B9A8` (2473 bytes; death, launch/dock tunnel,
+  hyperspace tunnel)
+- Bank-1 runtime `BLUEPRNT`: `$2000-$402C` (8237 bytes; PRG body is
+  assembled at `$0000` and DMA-copied here at boot)
+- Bank-1 runtime `THEME.BIN`: `$5000-$5B72` (2931 bytes; PRG body is
+  assembled at `$0000` and DMA-copied here at boot)
 
 ## Current Baseline
 
@@ -30,7 +34,7 @@ Clean build as of 2026-05-16:
       `main_entry -> setup_cockpit_chrome -> bay_init -> animate_cobra`.
       RUN/STOP from flight still drops to BASIC for now.
 - [x] Title Cobra renders and tumbles smoothly, with a compact SID title
-      sequencer playing during `load_commander_screen`.
+      sequencer playing from inside `OVLTITLE` during `load_commander_screen`.
 - [x] In-game ships render, move, rotate, and survive full TIDY orientation
       cleanup (`ENABLE_TIDY` / `TIDY_PERP_ROOFV` / `TIDY_REBUILD_SIDEV` on,
       `TIDY_CLEAR_LO_BYTES` off because the renderer folds lo bytes).
@@ -85,6 +89,9 @@ Clean build as of 2026-05-16:
       the bay under power. The dashboard, engine drone, and reticle remain
       live. Static stars are clipped into the growing aperture; planet, ships,
       and `Front View` are revealed only after the ship clears the bay.
+- [x] Flight-only blocking effects (`player_death_sequence`,
+      launch/dock tunnel, hyperspace tunnel) now live in `OVLFX`, preserving
+      their behavior while reclaiming resident headroom.
 - [x] Per-view star fields: front (STARS1), rear (STARS6 with sign-flipped
       perspective + alpha-flipped roll), left/right (STARS2 -- delta_x lateral
       motion, cross-coupled pitch `x += beta*y; y -= beta*x_new`, curved
@@ -252,14 +259,15 @@ Suggested order:
    Still TODO: exact upstream break-pattern tunnel, misjump chance, and
    `CTRL-H` galactic hyperdrive.
 
-8. **Bubble encounter generation** -- replace the two-ship demo. On entry
-   spawn ships per system flags: trader Cobras, Mambas, Sidewinders, Vipers
-   (police), pirates around feudal/anarchy, cargo/boulder/asteroid junk, rock
-   hermits, and rare Thargoids. Use NEWB flags
-   (trader/pirate/docking/innocent/police) for behaviour. Station and planet
-   already occupy reserved FRIN/K% celestial slots, but full object-specific
-   dispatch for missiles, cargo canisters, asteroids, and mission specials
-   remains pending.
+8. [~] **Bubble encounter generation** -- ambient TT100-shaped encounters are
+   live: trader traffic, cargo/boulder/asteroid junk with a rock-hermit chance,
+   wanted-commander Vipers, pirate/hunter packs weighted by government, rare
+   normal-space Thargoid + Thargon pairs, active-slot caps, and original E%
+   NEWB role defaults. Hostiles now use richer tactics, energy management,
+   laser fire, and first-pass missile launch/homing. Still TODO: object-
+   specific gameplay for cargo canisters, asteroids/boulders, mining/scoop
+   pickup, ship-death cargo/Thargon wreck spawning, Cougar, and mission
+   special cases.
 
 9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
    upstream ISDK shape but now uses a wider manual-docking gate for playability:
@@ -507,11 +515,12 @@ changes. Manual references in parentheses.
 - [ ] `C` Docking computer ON -- original-style auto-docking still TODO.
 - [ ] `P` Docking computer OFF.
 - [x] SPACE / joystick button fire front laser.
-- [ ] `T` Target missile (highlight square turns yellow, beep on lock when
-      enemy enters cross-hairs, square turns red).
-- [ ] `M` Fire missile.
-- [ ] `U` Unarm missile.
-- [ ] `E` ECM (clears missiles in vicinity, costs energy).
+- [x] `T` Target missile -- arms the current missile and locks/beeps when a
+      ship enters the cross-hairs; the first carried missile block turns
+      yellow while targeted and red when locked.
+- [x] `M` Fire locked missile.
+- [x] `U` Unarm missile.
+- [x] `E` ECM (clears active missiles, costs energy).
 - [ ] `TAB` Energy bomb (one-shot consumable).
 - [ ] `← (left arrow)` Eject escape capsule.
 - [ ] Buy / sell / equip keys `1`..`3` remain docked-only for now.
@@ -521,8 +530,10 @@ changes. Manual references in parentheses.
 - [ ] Per-view laser slots (front, rear, left, right) with type per slot
       (none / pulse / beam / mining / military). Crosshair shows only when
       that view has a laser. Heat per slot, cool-down on overheat.
-- [ ] Missile state machine: count (0..4), targetted (yellow), locked (red),
-      flight, ECM-destroy, hit / miss outcomes. Manual p.32.
+- [~] Missile state machine: player missile arm/lock/fire/unarm, live missile
+      flight, target-hit death flash, missile-jammed warning, enemy missile
+      launch/incoming warning, enemy missile player impact damage, and ECM
+      destroy are wired. Still TODO: miss/expiry tuning. Manual p.32.
 - [x] Bounty payment on confirmed bounty-bearing ship kills reads the original
       blueprint bounty bytes and adds them to commander cash.
 - [~] Full original legal status byte: contraband and combat now use a hidden
@@ -542,7 +553,8 @@ changes. Manual references in parentheses.
       ENERGY <= 50 check on the 32-frame phase).
 - [ ] Hull damage past depleted shield destroys cargo / fittings.
 - [ ] Extra Energy Unit doubles regen rate.
-- [ ] ECM consumes energy, clears nearby missiles (yours and theirs).
+- [x] ECM consumes energy and clears active missiles (yours and future enemy
+      missiles) from the bubble.
 - [ ] Escape capsule -- preserves cash, loses cargo, refunds equipment as
       a fresh Cobra; clears legal status (manual p.35 quirk).
 - [ ] Energy bomb -- destroy all small ships / asteroids / missiles in
@@ -576,12 +588,14 @@ Thargon, Transporter, Viper, Worm.
 - [~] Implement upstream's `TACTICS` with the seven aggression / evasion /
       escape pod / missile launch / energy management / aim+fire layers.
       Current port has per-slot 8-frame TACTICS cadence, close-range break-away
-      steering, the original aggression/random head-away roll, and aim+fire.
-      Still TODO: richer evasion, escape pods, missile launch, energy
-      management, per-type AI flags, and Thargoid/fearless special cases.
+      steering, original aggression/random head-away rolls, occasional
+      upstream-style roll jinks, blueprint-max energy recharge, low-energy
+      missile launch gating, hostile missile homing/impact, no-laser weapon
+      gating, and aim+fire. Still TODO: escape pods, per-type AI flags, and
+      Thargoid/fearless special cases.
 - [x] Per-ship laser firing at the player (with original-style range gate, hit
       cone, visible shot lines, and front/aft shield damage).
-- [ ] Missile launch from enemy ships; player must dodge or ECM.
+- [x] Missile launch from enemy ships; player must dodge or ECM.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
 - [ ] Cargo canister + Thargon wreck spawning on ship death.
 - [~] Asteroids/boulders/cargo junk can spawn occasionally from the ambient
@@ -627,7 +641,8 @@ Thargon, Transporter, Viper, Worm.
       `SHIPS.bin` blueprint headers are applied through `render_dist_reduced`.
 - [~] Explosion -- ship kills use a slot-centred expanding particle ring.
       Still TODO: upstream-style random debris cloud tuning.
-- [ ] Missile in-flight visual (small thrust trail + glow).
+- [~] Missile in-flight visual -- fired missiles use the bank-1 missile
+      blueprint and generic ship renderer. Still TODO: small thrust trail/glow.
 - [~] Player laser beams / targeting across all four views. The pulse-laser
       overlay can draw in any live cockpit view, and station-hit checks apply
       the active view transform; ship hit selection is still front-frame only
@@ -696,15 +711,16 @@ Thargon, Transporter, Viper, Worm.
 - [~] Fuel level (FU) -- commander fuel, status/inventory fuel, chart range,
       and hyperspace debit are live. Still TODO: sync the cockpit FU gauge and
       fuel-scoop collection.
-- [~] Energy bank gauges (1, 2, 3, 4) -- hidden 0..255 ENERGY now drains on
-      shield spillover and player laser fire, regenerates passively, and
-      renders through the original four-bank split. Still TODO: ECM drain.
+- [x] Energy bank gauges (1, 2, 3, 4) -- hidden 0..255 ENERGY now drains on
+      shield spillover, player laser fire, and ECM activation, regenerates
+      passively, and renders through the original four-bank split.
 - [x] Front/aft shield gauges (FS, AS) -- hidden 0..255 FSH/ASH values drain
       on front/aft damage and recharge from ENERGY when ENERGY is over half.
-- [ ] Missile status row -- 4 squares, colour by state.
-- [~] On-screen messages: "ENERGY LOW" is live. Still TODO:
-      "INCOMING MISSILE", "ECM SYSTEM",
-      "FUEL SCOOPS ON", "COMPUTER MALFUNCTION", "DOCKING COMPUTERS ON".
+- [x] Missile status row -- `=>` indicator plus four status blocks: green for
+      carried, yellow for targeted, red for locked/ready to fire.
+- [~] On-screen messages: "ENERGY LOW", "MISSILE JAMMED", "ECM SYSTEM", and
+      "INCOMING MISSILE" are live. Still TODO: "FUEL SCOOPS ON",
+      "COMPUTER MALFUNCTION", "DOCKING COMPUTERS ON".
 
 ## Audio
 
@@ -714,13 +730,14 @@ Thargon, Transporter, Viper, Worm.
 - [~] Explosion -- player death/collision uses upstream `sfxexpl`; ship kills
       still use the shorter `sfxhit` row. Still TODO: tune remaining explosion
       events and distance/volume variants.
-- [ ] Missile launch / hit / ECM-destroy.
+- [~] Missile launch / hit / ECM-destroy use existing whoosh/explosion rows.
+      Still TODO: tune dedicated missile-specific SFX rows.
 - [ ] ECM activation (warbling pulse).
 - [x] Hyperspace transition whoosh.
 - [ ] Docking music (Strauss "Blue Danube" -- manual credits David Dunn /
       Strauss / Aidan Bell).
-- [~] Title music -- compact title-only SID sequencer is wired. Exact
-      upstream `C.THEME.bin` + Dave Dunn music-player port still TODO.
+- [x] Title music -- compact title-only SID sequencer now lives in `OVLTITLE`
+      and reads the boot-loaded bank-1 `THEME.BIN`.
 - [~] In-system jump bleep / "blocked" warning. Blocked/mass-locked warning
       chirps are live; success bleep remains TODO.
 - [~] UI bleeps for buy / sell / equip. Invalid quantity/cash/purchase
@@ -764,9 +781,10 @@ Thargon, Transporter, Viper, Worm.
       roster's max 15-face hull plus the sentinel entry.
 - [ ] `compute_ship_velocity` shifts speed left twice; speed = 64 wraps to
       zero. Tighten the upper bound when more ship types arrive.
-- [ ] `COBRA_Z_MAX` respawn distance is intentionally near radar edge for
-      playtesting; real bubble population should choose entry points from
-      system context.
+- [ ] `COBRA_Z_MAX` still seeds newly spawned/recycled ships near the radar
+      edge for playtesting; front-flight overflow now uses upstream
+      FAROF-style despawn instead of pinning ships at that distance. Real
+      bubble population should choose entry points from system context.
 - [ ] Document every intentional upstream deviation: `+z` forward, MEGA65
       hardware multiply / divide, FCM drawing, double-buffer / page model,
       40 MHz timing differences from the 1 MHz original.

@@ -1,12 +1,10 @@
 ;=======================================================================================
 ; tactics.asm - per-ship AI.
 ;
-; Simplified port of Elite TACTICS Part 7. The original game has seven parts
-; covering aggression vs. evasion, escape pods, missile launching, energy
-; management, and aim-and-fire; this is the chase-and-fire slice: ships with
-; byte #32 bit 7 and the aggression bit set choose an original-style steering
-; vector, and ships with NEWB bit 2 set can fire into the player's front or
-; aft shield.
+; Simplified port of Elite TACTICS. The original game has seven parts covering
+; aggression vs. evasion, escape pods, missile launching, energy management,
+; and aim-and-fire; this file now carries the chase-and-fire slice plus
+; upstream-shaped energy recharge, roll-jink evasion, and enemy missile launch.
 ;
 ; Per tactics pass:
 ;
@@ -42,6 +40,12 @@ TACTICS_ACCEL_TOWARD = 3
 TACTICS_ACCEL_TURN = $ff                ; signed -1
 TACTICS_ACCEL_ATTACK_MIN = 22           ; upstream CNT2: accelerate when well aligned
 TACTICS_ACCEL_BRAKE_MIN = 18            ; upstream TA9: don't brake while way off-vector
+TACTICS_ROLL_JINK_CUTOFF = 250          ; upstream 2.3% random evasive roll
+TACTICS_ROLL_JINK_BASE = 104
+TACTICS_MISSILE_COUNT_MASK = $07
+TACTICS_MISSILE_LAUNCH_MASK = $1f       ; upstream DORND & 31 against missile count
+TACTICS_ENEMY_MISSILE_AI = $fe          ; AI on, hostile bit set, target field ignored
+TACTICS_ENEMY_MISSILE_SPEED = 32
 
 ;---------------------------------------------------------------------------------------
 ; tactics_update - chase AI for one ship.
@@ -65,6 +69,17 @@ tactics_update:
         sta cur_self_ptr
         lda ship_self_hi,x
         sta cur_self_ptr+1
+
+        lda FRIN,x
+        cmp #SHIP_TYPE_MISSILE
+        bne _tu_not_missile
+        jmp missile_tactics_update
+_tu_not_missile:
+        ldx ac_xsav
+        lda ship_death_timer,x
+        beq _tu_live_ship
+        jmp _tu_no_fire
+_tu_live_ship:
 
         ; Upstream MVEIT only calls TACTICS for ships whose AI byte has bit 7
         ; set, but Part 3 can clear the aggression bits while leaving bit 7
@@ -98,6 +113,9 @@ _tu_maybe_safe_zone_pirate:
         jmp _tu_no_fire
 
 _tu_active_ai:
+        jsr tactics_recharge_energy
+        jsr tactics_update_energy_flags
+        jsr tactics_random_roll_jink
         jsr compute_effective_orientation
 
         ; --- v = -ship_pos (hi-byte magnitudes; flip the sign bit per axis).
@@ -355,6 +373,22 @@ _tu_fire_sgn_ready:
         and #ENCOUNTER_HOSTILE_NEWB
         beq _tu_no_fire
 
+        ; Original TACTICS Part 5 is only reached once the ship's energy has
+        ; fallen to half or less: low-energy ships may launch a missile before
+        ; trying the laser path.
+        lda tac_low_energy
+        beq _tu_skip_missile_launch
+        jsr tactics_try_launch_missile
+        bcs _tu_no_fire
+_tu_skip_missile_launch:
+
+        ; Original TACTICS Part 6 also checks the blueprint weapon byte. Ships
+        ; with no laser power can still chase and launch missiles, but do not
+        ; paint damage lines at the player.
+        ldx ac_xsav
+        lda ship_laser_power,x
+        beq _tu_no_fire
+
         ; Original TACTICS Part 6 gates enemy laser checks with:
         ; (x_hi | y_hi | z_hi) & %11100000 == 0. It is a cube-shaped
         ; high-byte range check, not a true distance calculation.
@@ -553,6 +587,183 @@ _tua_store:
 
 
 ;---------------------------------------------------------------------------------------
+; tactics_recharge_energy / tactics_update_energy_flags
+;
+; Upstream TACTICS Part 2 recharges byte #35 by one until it reaches the
+; blueprint maximum. Part 4 then uses the max-energy byte to decide whether
+; the ship is healthy enough to go straight to lasers or low enough to consider
+; missile launch first. We cache blueprint max energy per slot at spawn time,
+; so this stays resident and bank-1-free.
+;---------------------------------------------------------------------------------------
+tactics_recharge_energy:
+        ldx ac_xsav
+        lda ship_energy_max,x
+        beq _tre_done
+        sta tac_energy_max
+        ldy #INWK_ENERGY
+        lda (cur_pos_ptr),y
+        cmp tac_energy_max
+        bcs _tre_done
+        clc
+        adc #1
+        sta (cur_pos_ptr),y
+_tre_done:
+        rts
+
+
+tactics_update_energy_flags:
+        lda #0
+        sta tac_low_energy
+
+        ldx ac_xsav
+        lda ship_energy_max,x
+        beq _tuef_done
+        sta tac_energy_max
+
+        ldy #INWK_ENERGY
+        lda (cur_pos_ptr),y
+        sta tac_current_energy
+
+        lda tac_energy_max
+        lsr a
+        cmp tac_current_energy
+        bcc _tuef_done                  ; current > max/2: healthy laser path
+
+        lda #1
+        sta tac_low_energy              ; current <= max/2: may try missiles
+_tuef_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; tactics_random_roll_jink - upstream TACTICS Part 4 evasive roll.
+;
+; Roughly 2.3% of tactics passes seed a noticeably large roll counter. Because
+; the normal roll steering refuses to overwrite a large active roll, this gives
+; ships occasional breaks from perfectly smooth pursuit without changing the
+; main Part 7 vector math.
+;---------------------------------------------------------------------------------------
+tactics_random_roll_jink:
+        jsr encounter_random
+        cmp #TACTICS_ROLL_JINK_CUTOFF
+        bcc _trrj_done
+        jsr encounter_random
+        ora #TACTICS_ROLL_JINK_BASE
+        ldy #0
+        sta (cur_self_ptr),y
+_trrj_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; tactics_try_launch_missile - upstream-shaped enemy missile launch.
+;
+; TACTICS Part 5 checks INWK+31 bits 0..2, rolls DORND & 31 against that
+; count, skips while ECM is active, then spawns a hostile missile child from
+; the current ship. Return C=1 if a missile was launched, C=0 otherwise.
+;---------------------------------------------------------------------------------------
+tactics_try_launch_missile:
+        ldy #INWK_EXPL
+        lda (cur_pos_ptr),y
+        and #TACTICS_MISSILE_COUNT_MASK
+        beq _ttlm_no_launch
+        sta tac_missile_count
+
+        lda ecm_timer
+        bne _ttlm_no_launch
+
+        jsr encounter_random
+        and #TACTICS_MISSILE_LAUNCH_MASK
+        cmp tac_missile_count
+        bcs _ttlm_no_launch
+
+        lda cur_pos_ptr
+        sta pos_a_ptr
+        lda cur_pos_ptr+1
+        sta pos_a_ptr+1
+        lda cur_orient_ptr
+        sta pos_b_ptr
+        lda cur_orient_ptr+1
+        sta pos_b_ptr+1
+
+        jsr find_free_ship_slot
+        bcc _ttlm_no_launch
+        stx tac_missile_slot
+
+        ; Consume one of the parent ship's blueprint-backed missiles. The
+        ; low three bits are the count; this path only runs when they are
+        ; non-zero, so subtracting one preserves any upper metadata bits.
+        ldy #INWK_EXPL
+        lda (pos_a_ptr),y
+        sec
+        sbc #1
+        sta (pos_a_ptr),y
+
+        ldx tac_missile_slot
+        lda #SHIP_TYPE_MISSILE
+        jsr spawn_ship
+
+        ; Like SFS1, the missile starts from the parent ship's current camera
+        ; position and orientation. Its own missile tactics will home it onto
+        ; the player on subsequent frames.
+        ldx tac_missile_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_Z_SGN
+_ttlm_copy_pos:
+        lda (pos_a_ptr),y
+        sta (cur_pos_ptr),y
+        dey
+        bpl _ttlm_copy_pos
+
+        ldy #INWK_SPEED
+        lda #TACTICS_ENEMY_MISSILE_SPEED
+        sta (cur_pos_ptr),y
+        ldy #INWK_ACCEL
+        lda #0
+        sta (cur_pos_ptr),y
+        ldy #INWK_EXPL
+        sta (cur_pos_ptr),y
+        ldy #INWK_AI
+        lda #TACTICS_ENEMY_MISSILE_AI
+        sta (cur_pos_ptr),y
+
+        lda ship_self_lo,x
+        sta cur_self_ptr
+        lda ship_self_hi,x
+        sta cur_self_ptr+1
+        ldy #1
+        lda #0
+_ttlm_clear_self:
+        sta (cur_self_ptr),y
+        dey
+        bpl _ttlm_clear_self
+
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        ldy #17
+_ttlm_copy_orient:
+        lda (pos_b_ptr),y
+        sta (cur_orient_ptr),y
+        dey
+        bpl _ttlm_copy_orient
+
+        jsr flight_message_show_incoming_missile
+        lda #4
+        jsr audio_play
+        sec
+        rts
+
+_ttlm_no_launch:
+        clc
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; Per-axis -ship_pos scratch. Reused across every per-frame invocation of
 ; tactics_update (each invocation overwrites it before any reads); only
 ; live for the duration of a single call.
@@ -575,3 +786,8 @@ tac_roll_sgn:  .byte 0
 tac_accel_value:.byte 0
 tac_fly_away:  .byte 0
 tac_fire_nose_sgn:.byte 0
+tac_missile_count:.byte 0
+tac_missile_slot:.byte 0
+tac_energy_max:.byte 0
+tac_current_energy:.byte 0
+tac_low_energy:.byte 0

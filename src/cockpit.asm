@@ -500,6 +500,23 @@ draw_explosion:
         lda vertex_screen_y
         sta explosion_cy
 
+        ; draw_cobra_at clears the plot clip before returning. Explosions can
+        ; be drawn after any live ship in the FRIN walk, so own the cockpit
+        ; viewport clip here to keep particles out of the dashboard/scanner.
+        lda #1
+        sta plot_clip_enabled
+        lda #0
+        sta plot_clip_left_hi
+        sta plot_clip_left_lo
+        lda #COBRA_VP_TOP
+        sta plot_clip_top
+        lda #COBRA_VP_BOT
+        sta plot_clip_bot
+        lda #COBRA_VP_RIGHT_HI
+        sta plot_clip_right_hi
+        lda #COBRA_VP_RIGHT_LO
+        sta plot_clip_right_lo
+
         ; radius = (DEATH_FLASH_FRAMES - explosion_timer) * EXPLOSION_RADIUS_SCALE
         ; (Grows from 0 at start of explosion to ~60 at the end.)
         sec
@@ -581,6 +598,9 @@ _de_dy_set:
         ldx _de_idx
         dex
         bpl _de_loop
+
+        lda #0
+        sta plot_clip_enabled
 _de_done:
         rts
 
@@ -858,6 +878,78 @@ _rab_width_ok:
         pla
         sta bitmap_draw_bank
         rts
+
+
+;---------------------------------------------------------------------------------------
+; redraw_missile_indicators - four missile status blocks under the AL gauge.
+;
+; Empty blocks are black; carried missiles are green. When the player arms the
+; targeting sequencer, the first carried block becomes amber/yellow, then red
+; once a target is locked and ready for M.
+;---------------------------------------------------------------------------------------
+redraw_missile_indicators:
+        lda bitmap_draw_bank
+        pha
+        lda #`CHAR_DATA
+        sta bitmap_draw_bank
+
+        ldx #0
+_rmi_loop:
+        stx missile_dash_idx
+
+        txa
+        cmp commander_missiles
+        bcc _rmi_carried
+        lda #$00
+        bra _rmi_color_ready
+
+_rmi_carried:
+        lda missile_dash_idx
+        bne _rmi_green
+        lda missile_state
+        cmp #2                          ; locked and ready to fire
+        beq _rmi_red
+        cmp #1                          ; armed / targeting
+        beq _rmi_amber
+_rmi_green:
+        lda #DASH_MISSILE_GREEN
+        bra _rmi_color_ready
+_rmi_amber:
+        lda #DASH_MISSILE_AMBER
+        bra _rmi_color_ready
+_rmi_red:
+        lda #DASH_MISSILE_RED
+
+_rmi_color_ready:
+        sta rect_col
+        ldx missile_dash_idx
+        lda missile_dash_x,x
+        sta rect_x
+        lda #0
+        sta rect_x+1
+        lda #DASH_MSL_Y
+        sta rect_y
+        lda #DASH_MSL_W
+        sta rect_w
+        lda #0
+        sta rect_w+1
+        lda #DASH_MSL_H
+        sta rect_h
+        sec
+        jsr draw_rect
+
+        ldx missile_dash_idx
+        inx
+        cpx #4
+        bne _rmi_loop
+
+        pla
+        sta bitmap_draw_bank
+        rts
+
+missile_dash_idx: .byte 0
+missile_dash_x:   .byte DASH_MSL_X, DASH_MSL_X+DASH_MSL_DX
+                  .byte DASH_MSL_X+(DASH_MSL_DX*2), DASH_MSL_X+(DASH_MSL_DX*3)
 
 
 ;---------------------------------------------------------------------------------------
@@ -1413,6 +1505,9 @@ DASH_RC_COL     = $0d                   ; green roll/climb tick bars
 DASH_E_COL      = $04                   ; purple energy banks 1..4
 DASH_SCAN_COL   = $09                   ; maroon/brown scanner oval
 COCKPIT_BORDER_COL = $07                ; yellow, matching the C64 cockpit rim
+DASH_MISSILE_GREEN = $0d                ; carried but untargeted missile
+DASH_MISSILE_AMBER = $07                ; targeted / seeking lock
+DASH_MISSILE_RED   = $02                ; locked and ready to fire
 
 ; Bars: 6 (left) at rows 18..23, 7 (right) at rows 18..24, 8px spacing
 ; starting at y=146 (centered in those label rows). Each bar 4px tall.
@@ -1433,6 +1528,11 @@ DASH_DC_MARK_BOTTOM = DASH_DC_BOTTOM - 3
 ; near edge of the right panel and end JUST BEFORE the col-37 label.
 DASH_LBAR_X     = 24                    ; col 3 -- past the 2-char left label
 DASH_RBAR_X     = 244                   ; col 30 -- 4px past DASH_RDIV
+DASH_MSL_X      = 34                    ; four missile status blocks under AL
+DASH_MSL_Y      = 193
+DASH_MSL_W      = 8
+DASH_MSL_H      = 5
+DASH_MSL_DX     = 11
 
 
 ;---------------------------------------------------------------------------------------
@@ -1481,6 +1581,7 @@ _dsl_have_color:
         tax
         cpx #4*14                       ; 6 left + 7 right + scanner title
         bne _dsl_loop
+        DRAWSTR missile_arrow_lbl, 24, 1, DASH_MISSILE_RED
         rts
 
 _dsl_idx: .byte 0
@@ -1502,6 +1603,7 @@ draw_dashboard:
         jsr redraw_rl_bar
         jsr redraw_dc_bar
         jsr redraw_al_bar
+        jsr redraw_missile_indicators
         jsr draw_scanner_background
         jsr draw_compass
         rts

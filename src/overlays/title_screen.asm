@@ -4,8 +4,8 @@
 ; Lives in the OVLTITLE overlay. ovl_title.asm builds the overlay PRG entry
 ; (a JMP that runs the banner DRAWSTRs and then drops into load_commander_screen)
 ; and includes this file. The body keeps its own scratch state (lcs_*) and
-; reads resident routines (title_music_*, mveit / render / cockpit helpers)
-; through the imported main.lbl labels.
+; owns the title_music_* player locally and reads resident mveit / render /
+; cockpit helpers through the imported main.lbl labels.
 ;=======================================================================================
 
 ;---------------------------------------------------------------------------------------

@@ -872,9 +872,9 @@ mvs4_tmp: .byte 0
 ; and a forward speed in A, compute the ship's per-frame world-space velocity
 ; vector and store in ship_d[xyz]_mag/sgn:
 ;
-;   ship_dx = nosev_x * speed / 256, sign = sgn_x of nosev
-;   ship_dy = nosev_y * speed / 256, sign = sgn_y of nosev
-;   ship_dz = nosev_z * speed / 256, sign = sgn_z of nosev
+;   ship_dx = nosev_x_hi * speed / 64, sign = sgn_x of nosev
+;   ship_dy = nosev_y_hi * speed / 64, sign = sgn_y of nosev
+;   ship_dz = nosev_z_hi * speed / 64, sign = sgn_z of nosev
 ;
 ; mveit_advance applies this delta directly to the ship's camera-frame
 ; (wx, wy, z) at the start of each per-frame physics pass -- "ship moves
@@ -905,17 +905,15 @@ _csv_compute:
         asl _csv_speed
         asl _csv_speed
 
-        ; nosev is 16-bit on the $60 = 1.0 storage scale; rescale each hi
-        ; byte to the historic 0..255 range via _ceo_unscale before feeding
-        ; FMLTU, so per-frame velocity stays in the same world units it
-        ; had pre-orient-widening (otherwise velocities would be 38% of
-        ; intended, since elite_fmltu's mag * speed / 256 is implicitly
-        ; sized to "1.0 = 255").
+        ; Movement uses the same scale as original MVEIT Part 3: the raw
+        ; nosev high byte where $60 represents 1.0. Do not use the renderer's
+        ; 0..255 unscaled orientation magnitudes here; that makes ship-own
+        ; motion about 2.6x too strong and lets distant ships outrun the
+        ; player sideways.
         ldy #1
         lda (cur_orient_ptr),y          ; nosev_x_hi
         sta _csv_tmp
         and #$7F
-        jsr unscale_orient_mag                ; A = mag rescaled to 0..255
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
@@ -928,7 +926,6 @@ _csv_compute:
         lda (cur_orient_ptr),y
         sta _csv_tmp
         and #$7F
-        jsr unscale_orient_mag
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
@@ -941,7 +938,6 @@ _csv_compute:
         lda (cur_orient_ptr),y
         sta _csv_tmp
         and #$7F
-        jsr unscale_orient_mag
         sta em_Q
         lda _csv_speed
         jsr elite_fmltu
@@ -2450,7 +2446,7 @@ _rob_rotate_one_vector:
 ;   2a. apply player alpha to wx/wy/z using MV40 order (mveit_rotate_position_block)
 ;   2b. apply player beta to wx/wy/z using MV40 order  (mveit_rotate_position_block)
 ;   3. z += -player_speed; behind and outside scanner range -> respawn;
-;                          front overflow -> clamp to COBRA_Z_MAX.
+;                          front FAROF overflow -> despawn.
 ;   4. rotate orient block by player alpha + beta      (mveit_rotate_orient_block)
 ;   5. ship's own self-rotation                        (mveit_rotate_self_block)
 ;
@@ -2649,27 +2645,30 @@ _mvad_speed_ready:
         rts
 
 _mvad_normal_range:
+        lda ca_out_sgn
         ; Behind-camera ships stay alive while the scanner can place them in
         ; the lower half. Respawn only when they cross the same high-byte
         ; cutoff scanner_compute_dot_pos uses for visibility.
         bmi _mvad_check_rear_range
 
-        ; Front-facing: clamp to COBRA_Z_MAX if own motion sent it too far out.
+        ; Front-facing ships are allowed to fly away. Upstream FAROF removes a
+        ; ship once any position high byte is greater than 224; do that instead
+        ; of pinning receding ships at the spawn distance.
+        ldy #1
+        lda (cur_pos_ptr),y
+        cmp #SHIP_FAROF_HI+1
+        bcs _mvad_despawn
+        ldy #4
+        lda (cur_pos_ptr),y
+        cmp #SHIP_FAROF_HI+1
+        bcs _mvad_despawn
         lda ca_out_hi
-        cmp #>COBRA_Z_MAX
+        cmp #SHIP_FAROF_HI+1
         bcc _mvad_orient
-        bne _mvad_clamp_max
-        lda ca_out_lo
-        cmp #<COBRA_Z_MAX
-        bcc _mvad_orient
-_mvad_clamp_max:
-        ldy #6
-        lda #<COBRA_Z_MAX
-        sta (cur_pos_ptr),y
-        iny
-        lda #>COBRA_Z_MAX
-        sta (cur_pos_ptr),y
-        bra _mvad_orient
+
+_mvad_despawn:
+        ldx mvad_slot
+        jmp despawn_ship                ; tail call
 
 _mvad_check_rear_range:
         lda ca_out_hi

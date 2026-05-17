@@ -86,7 +86,7 @@ commander_fuel_tenths:     .byte 70      ; QQ14: 70 = 7.0 light years
 commander_cash_tenths:     .word 1000    ; 100.0 Cr; stored as credits * 10
 commander_cargo_capacity:   .byte 20      ; Cobra Mk III default hold capacity in tonnes
 commander_cargo:            .fill COMMANDER_CARGO_SLOTS, 0
-commander_missiles:         .byte 0
+commander_missiles:         .byte 3
 commander_legal_record:     .byte 0       ; FIST-style hidden legal byte
 commander_legal_status:    .byte LEGAL_CLEAN
 commander_rating:          .byte RATING_HARMLESS

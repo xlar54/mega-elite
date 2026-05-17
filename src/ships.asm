@@ -75,7 +75,7 @@ SHIP_TYPE_CONSTRICTOR      = 31
 SHIP_TYPE_COUGAR           = 32
 SHIP_TYPE_DODO             = 33
 SHIP_TYPE_PLANET     = $80             ; negative FRIN type: celestial, no scanner
-SHIP_AI_DEFAULT_HOSTILE = %11000001    ; AI on + aggressive, same shape as INWK+32
+SHIP_AI_DEFAULT_HOSTILE = %11000000    ; AI on + minimum original aggression
 SHIP_AI_DEFAULT_THARGOID = $ff         ; fearless/aggressive special handling
 
 ;---------------------------------------------------------------------------------------
@@ -175,6 +175,8 @@ spawn_ship:
         ldy #$0e
         lda blueprint_cache,y
         sta ss_energy
+        ldx ss_slot
+        sta ship_energy_max,x
         ; MVEIT uses this when applying INWK+28 acceleration, matching Elite's
         ; per-blueprint max-speed clamp without reading bank 1 every frame.
         ldy #$0f
@@ -272,6 +274,7 @@ despawn_ship:
         lda #0
         sta FRIN,x
         sta ship_speed_max,x
+        sta ship_energy_max,x
         sta ship_laser_power,x
         sta ship_death_timer,x
         sta ship_fire_visible,x
@@ -814,6 +817,7 @@ ship_scan_hi:      .byte >cb_a_scan_x, >cb_b_scan_x, >cb_c_scan_x, >cb_d_scan_x
 ship_fire_visible: .fill SHIP_LUT_COUNT, 0
 ship_fire_x_lo:    .fill SHIP_LUT_COUNT, 0 ; impact-point x (low byte) along ENEMY_FIRE_IMPACT_Y
 ship_speed_max:    .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0f
+ship_energy_max:   .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0e
 ship_laser_power:  .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $13 bits 3..5
 ship_death_timer:  .fill SHIP_LUT_COUNT, 0 ; viewport death-flash lifetime
 

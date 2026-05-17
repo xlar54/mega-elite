@@ -168,6 +168,7 @@ COBRA_Z_MAX     = 5000                  ; spawn far enough to start as a tiny do
 SCANNER_RANGE_SHIFT = 1
 SCANNER_RANGE_CUTOFF_HI = $40 << SCANNER_RANGE_SHIFT
 SCANNER_RANGE_REJECT_MASK = $ff - (SCANNER_RANGE_CUTOFF_HI - 1)
+SHIP_FAROF_HI = 224                    ; upstream FAROF removes ships beyond this
 SHIP_REAR_RESPAWN_HI = SCANNER_RANGE_CUTOFF_HI
 SECURITY_SHIP_SPEED = 12                ; station-launched Viper speed
 STATION_SECURITY_MOUTH_OFFSET = 160     ; Coriolis slot face offset along station nosev
@@ -193,6 +194,7 @@ ENEMY_FIRE_HIT_X_BASE = COBRA_CX - 20   ; real hits land within +/-20 px of cent
 ENEMY_FIRE_MISS_LEFT_X_BASE = COBRA_CX - 64
 ENEMY_FIRE_MISS_RIGHT_X_BASE = COBRA_CX + 33
 ENEMY_FIRE_RANGE_MASK = %11100000       ; original TACTICS: x_hi|y_hi|z_hi must be < $20
+PLAYER_LASER_DAMAGE = 15                ; upstream pulse-laser power (POW)
 STATION_LASER_HIT_RADIUS = 224          ; broad body cone for angering the station
 DAMAGE_BORDER_FLASH_FRAMES = 4          ; how long the border stays red after a hit
 DAMAGE_BORDER_COLOR = $0A               ; light red border on shield/energy hit
@@ -201,6 +203,15 @@ ENERGY_LOW_CHECK_PHASE = 10             ; original MA93 low-energy message phase
 ENERGY_LOW_CHECK_MASK = $1f
 ENERGY_LOW_THRESHOLD = 50               ; original "ENERGY LOW" threshold
 FLIGHT_MESSAGE_FRAMES = 80
+MISSILE_STATE_NONE = 0
+MISSILE_STATE_ARMED = 1
+MISSILE_STATE_LOCKED = 2
+MISSILE_NO_TARGET = $ff
+MISSILE_LAUNCH_Y = 28
+MISSILE_LAUNCH_Z = 160
+MISSILE_HOMING_STEP = 80
+MISSILE_IMPACT_DAMAGE = 250
+ECM_TIMER_FRAMES = 32
 ENCOUNTER_HOSTILE_CUTOFF = 90           ; original-style 35% extra-vessel test
 ENCOUNTER_BENIGN_CUTOFF  = 35           ; original-style benign/junk/trader test
 ENCOUNTER_LONE_HOSTILE_CUTOFF = 100     ; below this: hunter; otherwise: pirate pack
@@ -213,7 +224,7 @@ ENCOUNTER_MAX_THARGOIDS = 1             ; normal-space rare alien cap
 ENCOUNTER_THARGOID_ROLL = 136           ; original MTT1 rare alien/Cougar test value
 ENCOUNTER_ROCK_HERMIT_CUTOFF = 252      ; 1.2% from the benign junk path
 ENCOUNTER_HOSTILE_SPEED = 8             ; pirates close faster than traders
-ENCOUNTER_HOSTILE_AI    = %11000001     ; AI on, hostile/aggressive enough to chase
+ENCOUNTER_HOSTILE_AI    = %11000000     ; AI on + minimum original aggression
 ENCOUNTER_AGGRESSIVE_AI = %01000000     ; original byte #32 aggression bit
 ENCOUNTER_PACIFIED_AI_MASK = %10000001  ; safe-zone pirates keep only passive AI bits
 ENCOUNTER_HOSTILE_NEWB = %00000100      ; NEWB bit 2 = hostile
@@ -320,6 +331,9 @@ DOCK_TUNNEL_END_FRAME = 41             ; exit just after the mouth fills the vie
 HYPERSPACE_COUNTDOWN_INITIAL_DELAY = 15 ; original QQ22 first countdown hold
 HYPERSPACE_COUNTDOWN_TICK_DELAY = 5     ; original QQ22 hold after first tick
 HYPERSPACE_TUNNEL_FRAMES = 150          ; about three seconds at 50 Hz
+HYPERSPACE_STREAK_COUNT = 24
+HYPERSPACE_STREAK_STAGES = 8
+HYPERSPACE_STREAK_MAX_AGE = 16
 STATION_BUMP_DAMAGE = 5                ; original MA67/OOPS small station dent
 
 animate_cobra:
@@ -726,6 +740,9 @@ _ac_death_skip_celestial:
         cpx #SHIP_LUT_COUNT
         bcc _ac_death_loop
 
+        jsr player_missile_lock_update
+        jsr ecm_tick
+
 _ac_check_fire:
         ; Skip the fire path entirely when docked or while viewing a full-screen
         ; in-flight information page. Original Elite keeps the universe moving
@@ -791,11 +808,13 @@ _ac_fire_hit:
         lda (cur_self_ptr),y
         beq _ac_drain                   ; defensive: already dead
         sec
-        sbc #1
+        sbc #PLAYER_LASER_DAMAGE
+        bcc _ac_fire_kill
         sta (cur_self_ptr),y
         bne _ac_fire_survived
 
         ; Energy just hit zero -- start this slot's death flash.
+_ac_fire_kill:
         ldx ac_xsav
         jsr combat_register_kill
         ldx ac_xsav
@@ -1010,6 +1029,7 @@ _ac_render_chrome:
         jsr redraw_rl_bar               ; live roll-rate centre gauge
         jsr redraw_dc_bar               ; live pitch-rate centre gauge
         jsr redraw_al_bar               ; live planet altitude gauge
+        jsr redraw_missile_indicators   ; live missile count/armed/locked state
         jsr scanner_update              ; radar dots+sticks for both cobras (no-op when FRIN empty)
         jsr audio_update_frame          ; tick SID voices: counter, freq drift
         ; Engine drone: only run while in flight. engine_update is a one-shot
@@ -1252,6 +1272,14 @@ dispatch_buffered_key:
         beq _dbk_hyperspace
         cmp #$4A                        ; 'J' = in-system jump / torus drive
         beq _dbk_in_system_jump
+        cmp #$54                        ; 'T' = target/arm missile
+        beq _dbk_target_missile
+        cmp #$4D                        ; 'M' = fire locked missile
+        beq _dbk_fire_missile
+        cmp #$55                        ; 'U' = unarm missile
+        beq _dbk_unarm_missile
+        cmp #$45                        ; 'E' = ECM
+        beq _dbk_ecm
         cmp #$4F                        ; 'O' = recall chart cursor to current system
         beq _dbk_chart_origin
         ; unrecognised key -- discard, return
@@ -1378,6 +1406,18 @@ _dbk_hyperspace:
 _dbk_in_system_jump:
         jmp in_system_jump
 
+_dbk_target_missile:
+        jmp player_missile_arm
+
+_dbk_fire_missile:
+        jmp player_missile_fire
+
+_dbk_unarm_missile:
+        jmp player_missile_unarm
+
+_dbk_ecm:
+        jmp player_ecm_activate
+
 _dbk_require_chart:
         lda hyp_countdown
         bne _drc_no                     ; destination is locked once countdown starts
@@ -1460,7 +1500,11 @@ bay_init:
         sta qq11
         lda #0
         sta hyp_countdown
+        sta missile_state
+        sta ecm_timer
         sta $D610                       ; discard stale flight key repeats
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
 
         rts
 
@@ -1909,6 +1953,570 @@ combat_award_bounty:
         sta commander_cash_tenths+1
 _cab_done:
         rts
+
+
+;---------------------------------------------------------------------------------------
+; Player missile / ECM controls.
+;
+; Original Elite tracks an armed/locked missile state separately from the live
+; missile ship entry. This port keeps the same control shape: T arms, crosshair
+; contact locks, M launches a SHIP_TYPE_MISSILE at the locked slot, U disarms,
+; and E runs ECM against all active missiles.
+;---------------------------------------------------------------------------------------
+player_missile_arm:
+        bit qq12
+        bmi _pma_done
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _pma_done
+        lda commander_missiles
+        beq _pma_done
+        lda missile_state
+        cmp #MISSILE_STATE_LOCKED
+        beq _pma_done
+        lda #MISSILE_STATE_ARMED
+        sta missile_state
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
+        lda #5
+        jsr audio_play
+_pma_done:
+        rts
+
+
+player_missile_unarm:
+        lda missile_state
+        beq _pmu_done
+        jsr player_missile_reset
+        lda #5
+        jmp audio_play
+_pmu_done:
+        rts
+
+
+player_missile_reset:
+        lda #0
+        sta missile_state
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
+        rts
+
+
+player_missile_lock_update:
+        bit qq12
+        bmi _pmlu_done
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _pmlu_done
+        lda commander_missiles
+        bne _pmlu_have_missiles
+        jsr player_missile_reset
+        rts
+_pmlu_have_missiles:
+        lda missile_state
+        cmp #MISSILE_STATE_ARMED
+        beq _pmlu_try_lock
+        cmp #MISSILE_STATE_LOCKED
+        beq _pmlu_verify_lock
+_pmlu_done:
+        rts
+
+_pmlu_try_lock:
+        jsr select_laser_target
+        bcc _pmlu_done
+        stx missile_target_slot
+        lda #MISSILE_STATE_LOCKED
+        sta missile_state
+        lda #5
+        jmp audio_play
+
+_pmlu_verify_lock:
+        ldx missile_target_slot
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcs _pmlu_lost_lock
+        lda FRIN,x
+        beq _pmlu_lost_lock
+        lda ship_death_timer,x
+        beq _pmlu_done
+_pmlu_lost_lock:
+        lda #MISSILE_STATE_ARMED
+        sta missile_state
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
+        rts
+
+
+player_missile_fire:
+        bit qq12
+        bmi _pmf_done
+        lda qq11
+        cmp #VIEW_SPACE
+        bne _pmf_done
+        lda missile_state
+        cmp #MISSILE_STATE_LOCKED
+        bne _pmf_done
+        lda commander_missiles
+        beq _pmf_clear
+        ldx missile_target_slot
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcs _pmf_clear
+        lda FRIN,x
+        beq _pmf_clear
+        lda ship_death_timer,x
+        bne _pmf_clear
+
+        jsr find_free_ship_slot
+        bcs _pmf_have_slot
+        jsr flight_message_show_jammed
+        rts
+
+_pmf_have_slot:
+        stx missile_slot
+        lda #SHIP_TYPE_MISSILE
+        jsr spawn_ship
+
+        ldx missile_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #INWK_X_LO
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        sta (cur_pos_ptr),y
+        iny
+        sta (cur_pos_ptr),y
+        iny
+        lda #MISSILE_LAUNCH_Y
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        lda #$80
+        sta (cur_pos_ptr),y
+        iny
+        lda #MISSILE_LAUNCH_Z
+        sta (cur_pos_ptr),y
+        iny
+        lda #0
+        sta (cur_pos_ptr),y
+        iny
+        sta (cur_pos_ptr),y
+
+        ldy #INWK_AI
+        lda missile_target_slot
+        asl a
+        ora #$80
+        sta (cur_pos_ptr),y
+        ldy #INWK_EXPL
+        lda #0
+        sta (cur_pos_ptr),y
+
+        lda ship_speed_lo,x
+        sta cur_self_ptr
+        lda ship_speed_hi,x
+        sta cur_self_ptr+1
+        ldy #0
+        lda #0
+        sta (cur_self_ptr),y
+        iny
+        sta (cur_self_ptr),y
+
+        lda ship_orient_lo,x
+        sta cur_orient_ptr
+        lda ship_orient_hi,x
+        sta cur_orient_ptr+1
+        lda #0
+        jsr set_orientation_from_yaw
+
+        ldx missile_target_slot
+        jsr register_ship_laser_offence
+        ldx missile_target_slot
+        jsr mark_ship_hostile
+
+        dec commander_missiles
+        jsr player_missile_reset
+        lda #4
+        jmp audio_play
+_pmf_clear:
+        jmp player_missile_reset
+_pmf_done:
+        rts
+
+
+player_ecm_activate:
+        bit qq12
+        bmi _pea_done
+        lda commander_equipment_flags
+        and #EQUIP_ECM
+        beq _pea_done
+        lda ecm_timer
+        bne _pea_done
+        lda #ECM_TIMER_FRAMES
+        sta ecm_timer
+        jsr flight_message_show_ecm
+        jmp ecm_destroy_missiles
+_pea_done:
+        rts
+
+
+ecm_tick:
+        bit qq12
+        bmi _et_done
+        lda ecm_timer
+        beq _et_done
+        dec ecm_timer
+        lda mcnt
+        and #$03
+        bne _et_clear
+        jsr player_drain_energy_one
+        jsr player_sync_energy_banks
+_et_clear:
+        jmp ecm_destroy_missiles
+_et_done:
+        rts
+
+
+ecm_destroy_missiles:
+        lda #0
+        sta missile_any_destroyed
+        ldx #0
+_edm_loop:
+        lda FRIN,x
+        cmp #SHIP_TYPE_MISSILE
+        bne _edm_next
+        lda ship_death_timer,x
+        bne _edm_next
+        lda #DEATH_FLASH_FRAMES
+        sta ship_death_timer,x
+        inc missile_any_destroyed
+_edm_next:
+        inx
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcc _edm_loop
+        lda missile_any_destroyed
+        beq _edm_done
+        lda #4                          ; missile launch / hyperspace whoosh row
+        jsr audio_stop_sfx
+        lda #2
+        jmp audio_play
+_edm_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; missile_tactics_update - per-frame AI for SHIP_TYPE_MISSILE.
+;
+; Player missiles store target slot in INWK+32 bits 1..5 with bit 7 set. Enemy
+; missiles store bit 6 in INWK+32, matching upstream SFRMIS; that means "the
+; player is the target". Missiles move by pulling each camera-frame axis toward
+; their target before the shared MVEIT pass rotates/translates them with the
+; rest of the bubble.
+;---------------------------------------------------------------------------------------
+missile_tactics_update:
+        ldx ac_xsav
+        lda ship_death_timer,x
+        beq _mtu_live
+        rts
+
+_mtu_live:
+        lda ecm_timer
+        beq _mtu_no_ecm
+        jmp missile_destroy_self
+
+_mtu_no_ecm:
+        ldy #INWK_AI
+        lda (cur_pos_ptr),y
+        sta missile_ai
+        and #%01000000
+        bne enemy_missile_update
+
+        lda missile_ai
+        and #$3e
+        lsr a
+        sta missile_tmp_target
+        tax
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcs missile_destroy_self
+        lda FRIN,x
+        beq missile_destroy_self
+        lda ship_death_timer,x
+        bne missile_destroy_self
+
+        lda ship_pos_lo,x
+        sta pos_a_ptr
+        lda ship_pos_hi,x
+        sta pos_a_ptr+1
+        jsr missile_close_to_target
+        bcc _mtu_player_steer
+
+        ldx missile_tmp_target
+        jsr combat_register_kill
+        ldx missile_tmp_target
+        lda #DEATH_FLASH_FRAMES
+        sta ship_death_timer,x
+        lda #2
+        jsr audio_play
+        jmp missile_destroy_self
+
+_mtu_player_steer:
+        jmp missile_steer_to_target
+
+
+enemy_missile_update:
+        jsr enemy_missile_close_to_player
+        bcc _emu_steer
+
+        ldy #INWK_Z_SGN
+        lda (cur_pos_ptr),y
+        and #$80
+        sta enemy_laser_rear_hit
+        jsr player_apply_missile_hit
+        lda #2
+        jsr audio_play
+        jmp missile_destroy_self
+
+_emu_steer:
+        jmp enemy_missile_steer_to_player
+
+
+missile_destroy_self:
+        lda #4                          ; silence missile launch whoosh on detonation
+        jsr audio_stop_sfx
+        ldx ac_xsav
+        lda ship_death_timer,x
+        bne _mds_done
+        lda #DEATH_FLASH_FRAMES
+        sta ship_death_timer,x
+_mds_done:
+        rts
+
+
+missile_close_to_target:
+        ldy #INWK_X_LO
+        jsr missile_axis_diff_hi
+        bne _mct_far
+        ldy #INWK_Y_LO
+        jsr missile_axis_diff_hi
+        bne _mct_far
+        ldy #INWK_Z_LO
+        jsr missile_axis_diff_hi
+        bne _mct_far
+        sec
+        rts
+_mct_far:
+        clc
+        rts
+
+
+enemy_missile_close_to_player:
+        ldy #INWK_X_HI
+        lda (cur_pos_ptr),y
+        ldy #INWK_Y_HI
+        ora (cur_pos_ptr),y
+        ldy #INWK_Z_HI
+        ora (cur_pos_ptr),y
+        bne _emctp_far
+        sec
+        rts
+_emctp_far:
+        clc
+        rts
+
+
+missile_steer_to_target:
+        ldy #INWK_X_LO
+        jsr missile_steer_axis
+        ldy #INWK_Y_LO
+        jsr missile_steer_axis
+        ldy #INWK_Z_LO
+        jmp missile_steer_axis
+
+
+missile_axis_diff_hi:
+        sty missile_axis_y
+        lda (cur_pos_ptr),y
+        sta missile_axis_lo
+        iny
+        lda (cur_pos_ptr),y
+        sta missile_axis_hi
+        iny
+        lda (cur_pos_ptr),y
+        sta missile_axis_sgn
+
+        ldy missile_axis_y
+        lda (pos_a_ptr),y
+        sta missile_target_lo
+        iny
+        lda (pos_a_ptr),y
+        sta missile_target_hi
+        iny
+        lda (pos_a_ptr),y
+        sta missile_target_sgn
+
+        lda missile_axis_sgn
+        eor missile_target_sgn
+        and #$80
+        beq _madh_same
+
+        clc
+        lda missile_axis_lo
+        adc missile_target_lo
+        lda missile_axis_hi
+        adc missile_target_hi
+        rts
+
+_madh_same:
+        lda missile_axis_hi
+        cmp missile_target_hi
+        bcc _madh_target_bigger
+        bne _madh_axis_bigger
+        lda missile_axis_lo
+        cmp missile_target_lo
+        bcc _madh_target_bigger
+_madh_axis_bigger:
+        sec
+        lda missile_axis_hi
+        sbc missile_target_hi
+        rts
+_madh_target_bigger:
+        sec
+        lda missile_target_hi
+        sbc missile_axis_hi
+        rts
+
+
+missile_steer_axis:
+        sty missile_axis_y
+        lda (cur_pos_ptr),y
+        sta ca_base_lo
+        sta missile_axis_lo
+        iny
+        lda (cur_pos_ptr),y
+        sta ca_base_hi
+        sta missile_axis_hi
+        iny
+        lda (cur_pos_ptr),y
+        sta ca_base_sgn
+        sta missile_axis_sgn
+
+        ldy missile_axis_y
+        lda (pos_a_ptr),y
+        sta missile_target_lo
+        iny
+        lda (pos_a_ptr),y
+        sta missile_target_hi
+        iny
+        lda (pos_a_ptr),y
+        sta missile_target_sgn
+
+        lda missile_axis_sgn
+        eor missile_target_sgn
+        and #$80
+        bne _msa_use_target_sign
+
+        lda missile_target_hi
+        cmp missile_axis_hi
+        bcc _msa_use_opposite_sign
+        bne _msa_use_target_sign
+        lda missile_target_lo
+        cmp missile_axis_lo
+        bcc _msa_use_opposite_sign
+_msa_use_target_sign:
+        lda missile_target_sgn
+        bra _msa_store_delta_sign
+_msa_use_opposite_sign:
+        lda missile_target_sgn
+        eor #$80
+_msa_store_delta_sign:
+        sta ca_delta_sgn
+        lda #MISSILE_HOMING_STEP
+        sta ca_delta_mag
+        jsr camera_axis_add
+
+        ldy missile_axis_y
+        lda ca_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_sgn
+        sta (cur_pos_ptr),y
+        rts
+
+
+enemy_missile_steer_to_player:
+        ldy #INWK_X_LO
+        jsr enemy_missile_steer_axis
+        ldy #INWK_Y_LO
+        jsr enemy_missile_steer_axis
+        ldy #INWK_Z_LO
+        jmp enemy_missile_steer_axis
+
+
+enemy_missile_steer_axis:
+        sty missile_axis_y
+        lda (cur_pos_ptr),y
+        sta ca_base_lo
+        iny
+        lda (cur_pos_ptr),y
+        sta ca_base_hi
+        iny
+        lda (cur_pos_ptr),y
+        sta ca_base_sgn
+
+        lda ca_base_lo
+        ora ca_base_hi
+        beq _emsa_done
+
+        lda ca_base_sgn
+        eor #$80
+        sta ca_delta_sgn
+        lda #MISSILE_HOMING_STEP
+        sta ca_delta_mag
+        jsr camera_axis_add
+
+        ldy missile_axis_y
+        lda ca_out_lo
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_hi
+        sta (cur_pos_ptr),y
+        iny
+        lda ca_out_sgn
+        sta (cur_pos_ptr),y
+_emsa_done:
+        rts
+
+
+flight_message_show_jammed:
+        lda #<missile_jammed_text
+        sta flight_message_ptr
+        lda #>missile_jammed_text
+        sta flight_message_ptr+1
+        bra flight_message_warn
+
+flight_message_show_ecm:
+        lda #<ecm_system_text
+        sta flight_message_ptr
+        lda #>ecm_system_text
+        sta flight_message_ptr+1
+        bra flight_message_warn
+
+flight_message_show_incoming_missile:
+        lda #<incoming_missile_text
+        sta flight_message_ptr
+        lda #>incoming_missile_text
+        sta flight_message_ptr+1
+
+flight_message_warn:
+        lda #FLIGHT_MESSAGE_FRAMES
+        sta flight_message_timer
+        lda #5
+        jmp audio_play
 
 
 ;---------------------------------------------------------------------------------------
@@ -2558,6 +3166,16 @@ encounter_randomize_hostile_position:
         iny
         lda #0
         sta (cur_pos_ptr),y
+
+        ; Original MTT1/Ze seeds byte #32 as a random aggression value with
+        ; bits 6/7 set. Keep that spread so hostile spawns do not all sit at
+        ; the minimum chase threshold and spend too many passes flying away.
+        jsr encounter_random
+        cmp #200                        ; carry -> original-ish ECM bit chance
+        rol a
+        ora #ENCOUNTER_HOSTILE_AI
+        ldy #INWK_AI
+        sta (cur_pos_ptr),y
         rts
 
 
@@ -2939,7 +3557,11 @@ launch:
         sta damage_border_flash
         sta flight_message_timer
         sta flight_message_visible
+        sta missile_state
+        sta ecm_timer
         sta BORDERCOL
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
 
         lda #COBRA_HP_MAX
         sta cb_hp
@@ -3203,6 +3825,7 @@ hyperspace_finish_jump:
 ; has its own direction, age, and speed, then respawns near the centre once it
 ; reaches the edge, giving a continuous jump-tunnel rush for the whole trip.
 ;---------------------------------------------------------------------------------------
+.if 0   ; moved to OVLFX (src/overlays/flight_fx.asm)
 hyperspace_tunnel_animation:
         jsr engine_stop
         jsr setup_cockpit_chrome
@@ -3423,6 +4046,7 @@ hyp_streak_y:
         .byte $22,$22,$24,$2a,$34,$43,$52,$61,$70,$79,$7a,$7a,$7a,$7a,$7a,$79,$70,$61,$52,$43,$34,$2a,$24,$22
         .byte $1a,$1a,$1c,$23,$2f,$40,$52,$64,$75,$80,$81,$81,$81,$81,$81,$80,$75,$64,$52,$40,$2f,$23,$1c,$1a
         .byte $12,$12,$14,$1c,$2a,$3e,$52,$66,$7a,$86,$88,$88,$88,$88,$88,$86,$7a,$66,$52,$3e,$2a,$1c,$14,$12
+.endif
 
 ;---------------------------------------------------------------------------------------
 ; hyperspace_arrive - rebuild the in-flight scene at the new system.
@@ -3754,6 +4378,7 @@ _ctsw_store:
 ; station mouth. Static stars are revealed through the growing aperture; the
 ; front reticle and engine drone stay live during launch.
 ;---------------------------------------------------------------------------------------
+.if 0   ; moved to OVLFX (src/overlays/flight_fx.asm)
 launch_tunnel_animation:
         lda #1
         sta launch_tunnel_show_stars
@@ -4209,6 +4834,7 @@ lt_draw_line:
         lda #STATION_COLOR
         sta line_col
         jmp draw_line
+.endif
 
 
 launch_tunnel_frame: .byte 0
@@ -4259,6 +4885,21 @@ player_aft_shield:   .byte $ff
 player_energy:       .byte $ff
 flight_message_timer:.byte 0
 flight_message_visible:.byte 0
+flight_message_ptr: .word energy_low_text
+missile_state:      .byte MISSILE_STATE_NONE
+missile_target_slot:.byte MISSILE_NO_TARGET
+missile_slot:       .byte 0
+missile_ai:         .byte 0
+missile_tmp_target: .byte 0
+missile_any_destroyed:.byte 0
+missile_axis_y:     .byte 0
+missile_axis_lo:    .byte 0
+missile_axis_hi:    .byte 0
+missile_axis_sgn:   .byte 0
+missile_target_lo:  .byte 0
+missile_target_hi:  .byte 0
+missile_target_sgn: .byte 0
+ecm_timer:          .byte 0
 sun_heat_axis:       .byte 0
 
 ;---------------------------------------------------------------------------------------
@@ -4393,6 +5034,36 @@ _palh_done:
 
 
 ;---------------------------------------------------------------------------------------
+; player_apply_missile_hit - enemy missile strike against the player.
+;
+; Upstream hostile missiles call OOPS with damage 250 on impact. That nearly
+; wipes a full shield and spills through to ENERGY if the shield is already
+; weak, but still goes through the normal delayed death handoff.
+;---------------------------------------------------------------------------------------
+player_apply_missile_hit:
+        lda #1                          ; shield/impact screech
+        jsr audio_play
+
+        lda #DAMAGE_BORDER_FLASH_FRAMES
+        sta damage_border_flash
+
+        lda #MISSILE_IMPACT_DAMAGE
+        sta psb_damage
+        lda enemy_laser_rear_hit
+        bne _pamh_aft
+        jsr player_apply_front_damage
+        bra _pamh_check_death
+_pamh_aft:
+        jsr player_apply_aft_damage
+_pamh_check_death:
+        bcc _pamh_done
+        lda #1
+        sta enemy_kill_pending
+_pamh_done:
+        rts
+
+
+;---------------------------------------------------------------------------------------
 ; player_update_defence_recharge - original shield/energy maintenance.
 ;
 ; Every eight main-loop ticks, original Elite:
@@ -4476,6 +5147,10 @@ player_check_energy_low:
         lda #5                          ; short warning beep, like MESS token
         jsr audio_play
 _pcel_set_timer:
+        lda #<energy_low_text
+        sta flight_message_ptr
+        lda #>energy_low_text
+        sta flight_message_ptr+1
         lda #FLIGHT_MESSAGE_FRAMES
         sta flight_message_timer
 _pcel_done:
@@ -4501,11 +5176,11 @@ flight_message_render:
         lda flight_message_timer
         beq _fmr_clear
 
-        lda #<energy_low_text
+        lda flight_message_ptr
         sta str_ptr
-        lda #>energy_low_text
+        lda flight_message_ptr+1
         sta str_ptr+1
-        lda #17
+        lda #16
         sta str_row
         lda #15
         sta str_col
@@ -4525,7 +5200,7 @@ _fmr_clear:
         sta str_ptr
         lda #>energy_low_blank_text
         sta str_ptr+1
-        lda #17
+        lda #16
         sta str_row
         lda #15
         sta str_col
@@ -4753,6 +5428,10 @@ player_dock_sequence:
         sta damage_border_flash
         sta flight_message_timer
         sta flight_message_visible
+        sta missile_state
+        sta ecm_timer
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
 
         ; Clear the active slots; launch will rebuild the bubble.
         jsr clear_all_ship_slots
@@ -4776,6 +5455,7 @@ player_dock_sequence:
 ; control-flow shape: a full-screen death view, drifting debris, wait for a
 ; key, then animate_cobra returns with GAME_EXIT_TITLE.
 ;---------------------------------------------------------------------------------------
+.if 0   ; moved to OVLFX (src/overlays/flight_fx.asm)
 player_death_sequence:
         jsr engine_stop
         lda #3
@@ -4884,7 +5564,11 @@ death_setup_scene:
         sta damage_border_flash
         sta flight_message_timer
         sta flight_message_visible
+        sta missile_state
+        sta ecm_timer
         sta mcnt
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
 
         jsr clear_all_ship_slots
 
@@ -5020,6 +5704,7 @@ death_setup_debris_slot:
         ldx death_idx
         lda #0
         sta ship_death_timer,x
+        sta ship_energy_max,x
         sta ship_laser_power,x
         jsr clear_ship_scan_cache
         rts
@@ -5038,6 +5723,7 @@ death_debris_yaw:     .byte 0, 48, 96, 176, 224
 death_debris_speed:   .byte 6, 6, 6, 6, 6
 death_debris_alpha:   .byte $8b, $09, $86, $0d, $88
 death_debris_beta:    .byte $05, $84, $07, $82, $04
+.endif
 
 
 ;---------------------------------------------------------------------------------------
@@ -5074,8 +5760,9 @@ reset_new_commander_state:
         sta commander_cash_tenths+1
         lda #20
         sta commander_cargo_capacity
-        lda #0
+        lda #3
         sta commander_missiles
+        lda #0
         sta commander_legal_record
         lda #LEGAL_CLEAN
         sta commander_legal_status
@@ -5128,7 +5815,11 @@ _rncs_clear_cargo:
         sta damage_border_flash
         sta flight_message_timer
         sta flight_message_visible
+        sta missile_state
+        sta ecm_timer
         sta mcnt
+        lda #MISSILE_NO_TARGET
+        sta missile_target_slot
 
         jsr clear_all_ship_slots
 

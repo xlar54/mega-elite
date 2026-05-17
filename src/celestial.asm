@@ -698,6 +698,7 @@ station_prepare_generic_slot:
 
         lda #0
         sta ship_speed_max,x
+        sta ship_energy_max,x
         sta ship_fire_visible,x
         sta ship_fire_x_lo,x
         sta ship_death_timer,x

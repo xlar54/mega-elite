@@ -38,6 +38,7 @@ fu_lbl: .text "FU", $00
 ct_lbl: .text "CT", $00
 lt_lbl: .text "LT", $00
 al_lbl: .text "AL", $00
+missile_arrow_lbl: .text "=>", $00
 sp_lbl: .text "SP", $00
 rl_lbl: .text "RL", $00
 dc_lbl: .text "DC", $00
@@ -62,8 +63,12 @@ hyperspace_blank_text:
         .fill 36, $20                  ; columns 3-38, keep col 39 border intact
         .byte $00
 energy_low_text:    .text "ENERGY LOW", $00
+missile_jammed_text:.text "MISSILE JAMMED", $00
+ecm_system_text:    .text "ECM SYSTEM", $00
+incoming_missile_text:.text "INCOMING MISSILE", $00
 energy_low_blank_text:
-        .text "          ", $00
+        .fill 18, $20
+        .byte $00
 
 ;---------------------------------------------------------------------------------------
 ; Procedural system-name digram table (upstream `cpl` pairs). Read by
