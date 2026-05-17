@@ -181,6 +181,8 @@ CABIN_TEMP_BASE = 30                   ; original deep-space CABTMP value
 CABIN_TEMP_CHECK_PHASE = 20            ; original sun check phase in mcnt & 31
 CABIN_TEMP_CHECK_MASK = $1f
 CABIN_TEMP_FAR_MASK = %11100000        ; mapped MAS2 top-byte gate: hi >= $20
+FUEL_SCOOP_TEMP_MIN = 224              ; original CABTMP threshold for scooping
+FUEL_MAX_TENTHS = 70                   ; QQ14 full tank = 7.0 light years
 LASER_TEMP_BASE = 8                    ; dashboard LT resting width
 LASER_TEMP_HEAT = 12                   ; compact per-shot GNTMP-style heat
 LASER_TEMP_OVERHEAT = 48               ; block firing while LT is in the red
@@ -293,7 +295,8 @@ SPEED_TICK_DIV  = 4
 ;   3   Witch-space mis-jump arrival
 ;   4   Sell Cargo screen
 ;   6   Death screen
-;   8   Status Mode / Inventory
+;   8   Status Mode
+;   9   Inventory
 ;   13  Title (rotating-ship attract)
 ;   16  Market Price screen
 ;   32  Equip Ship screen
@@ -307,6 +310,7 @@ VIEW_WITCHSPACE   = 3
 VIEW_SELL         = 4
 VIEW_DEATH        = 6
 VIEW_STATUS       = 8
+VIEW_INVENTORY    = 9
 VIEW_TITLE        = 13
 VIEW_MARKET       = 16
 VIEW_EQUIP        = 32
@@ -1280,6 +1284,8 @@ dispatch_buffered_key:
         beq _dbk_unarm_missile
         cmp #$45                        ; 'E' = ECM
         beq _dbk_ecm
+        cmp #$47                        ; 'G' = debug cash cheat on Inventory
+        beq _dbk_cash_cheat
         cmp #$4F                        ; 'O' = recall chart cursor to current system
         beq _dbk_chart_origin
         ; unrecognised key -- discard, return
@@ -1340,8 +1346,26 @@ _dbk_market:
         jmp show_market_screen
 
 _dbk_inventory:
-        lda #VIEW_STATUS
+        lda #VIEW_INVENTORY
         sta qq11
+        jmp show_inventory_screen
+
+_dbk_cash_cheat:
+        lda qq11
+        cmp #VIEW_INVENTORY
+        bne _dbk_done
+        clc
+        lda commander_cash_tenths
+        adc #<1000                      ; +100.0 Cr, cash is stored in tenths
+        sta commander_cash_tenths
+        lda commander_cash_tenths+1
+        adc #>1000
+        sta commander_cash_tenths+1
+        bcc _dcc_redraw
+        lda #$ff                        ; saturate instead of wrapping the debug cheat
+        sta commander_cash_tenths
+        sta commander_cash_tenths+1
+_dcc_redraw:
         jmp show_inventory_screen
 
 _dbk_buy:
@@ -2517,6 +2541,15 @@ flight_message_warn:
         sta flight_message_timer
         lda #5
         jmp audio_play
+
+flight_message_show_scoops:
+        lda #<fuel_scoops_on_text
+        sta flight_message_ptr
+        lda #>fuel_scoops_on_text
+        sta flight_message_ptr+1
+        lda #FLIGHT_MESSAGE_FRAMES
+        sta flight_message_timer
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -4292,6 +4325,7 @@ _uct_check:
         jsr sun_heat_mas3
         eor #$ff
         adc #CABIN_TEMP_BASE            ; preserves MAS3 overflow carry
+        sta cabin_temp_value
         php
         jsr cabin_temp_store_width
         plp
@@ -4301,9 +4335,15 @@ _uct_check:
 
 _uct_base:
         lda #CABIN_TEMP_BASE
+        sta cabin_temp_value
 _uct_store_hot:
         jsr cabin_temp_store_width
 _uct_ok:
+        lda cabin_temp_value
+        cmp #FUEL_SCOOP_TEMP_MIN
+        bcc _uct_no_scoop
+        jsr fuel_scoop_try
+_uct_no_scoop:
         clc
         rts
 
@@ -4365,6 +4405,35 @@ cabin_temp_store_width:
 _ctsw_store:
         sta dash_left_levels+3
         jmp redraw_ct_bar_if_visible
+
+
+;---------------------------------------------------------------------------------------
+; fuel_scoop_try - original-shaped solar fuel scooping.
+;
+; Called from the same 32-frame sun heat cadence as CABTMP. Original Elite only
+; scoops when CABTMP >= 224 and fuel scoops are fitted, then adds roughly
+; speed/8 tenths of a light year, capped at 7.0 ly, and shows "FUEL SCOOPS ON".
+;---------------------------------------------------------------------------------------
+fuel_scoop_try:
+        lda commander_equipment_flags
+        and #EQUIP_FUEL_SCOOPS
+        beq _fst_done
+
+        lda player_speed
+        lsr
+        lsr
+        lsr                             ; amount = speed / 8, no low-speed floor
+        clc
+        adc commander_fuel_tenths
+        cmp #FUEL_MAX_TENTHS+1
+        bcc _fst_store
+        lda #FUEL_MAX_TENTHS
+_fst_store:
+        sta commander_fuel_tenths
+        jsr player_sync_fuel_gauge
+        jmp flight_message_show_scoops
+_fst_done:
+        rts
 
 
 ;---------------------------------------------------------------------------------------
@@ -4900,6 +4969,7 @@ missile_target_lo:  .byte 0
 missile_target_hi:  .byte 0
 missile_target_sgn: .byte 0
 ecm_timer:          .byte 0
+cabin_temp_value:   .byte CABIN_TEMP_BASE
 sun_heat_axis:       .byte 0
 
 ;---------------------------------------------------------------------------------------
@@ -5226,6 +5296,47 @@ player_sync_aft_shield:
         jmp redraw_as_bar_if_visible
 
 
+player_sync_fuel_gauge_state:
+        lda commander_fuel_tenths
+        cmp #FUEL_MAX_TENTHS+1
+        bcc _psfg_input_ok
+        lda #FUEL_MAX_TENTHS
+_psfg_input_ok:
+        sta psb_tmp
+        lda #0
+        sta psb_damage                  ; reused here as fuel gauge width
+
+_psfg_loop:
+        lda psb_tmp
+        cmp #7
+        bcc _psfg_remainder
+        sec
+        sbc #7
+        sta psb_tmp
+        lda psb_damage
+        clc
+        adc #5
+        sta psb_damage
+        bra _psfg_loop
+
+_psfg_remainder:
+        tax
+        lda fuel_gauge_remainder_widths,x
+        clc
+        adc psb_damage
+        cmp #DASH_GAUGE_W+1
+        bcc _psfg_store
+        lda #DASH_GAUGE_W
+_psfg_store:
+        sta dash_left_levels+2
+        rts
+
+
+player_sync_fuel_gauge:
+        jsr player_sync_fuel_gauge_state
+        jmp redraw_fu_bar_if_visible
+
+
 player_sync_energy_banks:
         ldx #3
         lda #0
@@ -5310,6 +5421,9 @@ energy_bank_widths:
         .byte 0, 3, 6, 10, 13, 16, 20, 23, 26
         .byte 30, 33, 36, 40, 43, 46, DASH_GAUGE_W, DASH_GAUGE_W
 
+fuel_gauge_remainder_widths:
+        .byte 0, 0, 1, 2, 2, 3, 4
+
 ;---------------------------------------------------------------------------------------
 ; Damage redraw wrappers. The shield/energy state must keep changing while an
 ; in-flight information page is up, but the cockpit bitmap is hidden there.
@@ -5335,6 +5449,10 @@ redraw_fs_bar_if_visible:
 
 redraw_as_bar_if_visible:
         ldx #1
+        bra redraw_left_bar_if_visible
+
+redraw_fu_bar_if_visible:
+        ldx #2
         bra redraw_left_bar_if_visible
 
 redraw_ct_bar_if_visible:

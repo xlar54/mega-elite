@@ -228,6 +228,7 @@ setup_cockpit_chrome:
         lda #$00
         jsr clear_bitmap
         jsr dashboard_setup_labels
+        jsr player_sync_fuel_gauge_state
         jsr draw_dashboard                      ; one-time bitmap render of bars/scanner
         jsr cockpit_double_buffer_setup         ; clone screen+bitmap into the hidden page
         jsr init_stars                          ; populate static star backdrop

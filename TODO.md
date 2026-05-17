@@ -12,8 +12,8 @@ Clean build as of 2026-05-16:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$A70C` (34555 bytes)
-- Free resident headroom before overlays: `$A70D-$AFFF` (`$08F3` / 2291 bytes)
+- Resident game code: `$2012-$A7D7` (34758 bytes)
+- Free resident headroom before overlays: `$A7D8-$AFFF` (`$0828` / 2088 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
@@ -559,7 +559,9 @@ changes. Manual references in parentheses.
       a fresh Cobra; clears legal status (manual p.35 quirk).
 - [ ] Energy bomb -- destroy all small ships / asteroids / missiles in
       range (one-shot).
-- [ ] Fuel scoops -- skim sun for free fuel; pick up cargo canisters and
+- [~] Fuel scoops -- sun-skimming fuel collection is live with the original
+      CABTMP >= 224 gate, speed-based fuel gain, 7.0 ly cap, FU gauge sync,
+      and "FUEL SCOOPS ON" message. Still TODO: pick up cargo canisters and
       Thargon wrecks. Manual p.34, p.36.
 - [ ] Cargo bay extension -- 20 TC -> 35 TC.
 - [ ] Docking computer -- auto-fly into station tunnel.
@@ -664,8 +666,8 @@ Thargon, Transporter, Viper, Worm.
       arrival, suppressed while the station occupies the shared sun/station
       slot, recreated when the station leaves the bubble, advanced through the
       same MVEIT front-frame path as the planet, rendered as a clipped yellow
-      outline, and used for `J` mass-lock. Still TODO: fuel scooping/messages
-      and richer shading.
+      outline, used for `J` mass-lock, and now feeds CABTMP-gated fuel
+      scooping. Still TODO: richer shading.
 - [x] Coriolis/Dodo station wireframe + rotating texture. Bank-1 station
       blueprints, generic PLUT rendering, no-damping self-rotation, scanner
       contact, docking gate, safe-zone compass takeover, and docking-face break
@@ -704,13 +706,12 @@ Thargon, Transporter, Viper, Worm.
       original CABTMP flow: station safe space resets to the 30 baseline,
       a mapped MAS2 top-byte gate decides whether the sun is close enough to
       heat the cabin, and a MAS3-style squared-distance curve drives the CT bar
-      and off-scale death. Still TODO: fuel-scoop collection/messages.
+      and off-scale death; CABTMP >= 224 now enables equipped fuel scoops.
 - [~] Laser temperature (LT) -- compact first-pass gun temp uses the LT bar as
       live heat storage: cools toward baseline, heats per shot, and blocks fire
       while overheated. Still TODO: full per-view/per-laser GNTMP/LASCT model.
-- [~] Fuel level (FU) -- commander fuel, status/inventory fuel, chart range,
-      and hyperspace debit are live. Still TODO: sync the cockpit FU gauge and
-      fuel-scoop collection.
+- [x] Fuel level (FU) -- commander fuel, cockpit/status/inventory fuel,
+      chart range, hyperspace debit, and sun-scoop refills are live.
 - [x] Energy bank gauges (1, 2, 3, 4) -- hidden 0..255 ENERGY now drains on
       shield spillover, player laser fire, and ECM activation, regenerates
       passively, and renders through the original four-bank split.
@@ -718,8 +719,8 @@ Thargon, Transporter, Viper, Worm.
       on front/aft damage and recharge from ENERGY when ENERGY is over half.
 - [x] Missile status row -- `=>` indicator plus four status blocks: green for
       carried, yellow for targeted, red for locked/ready to fire.
-- [~] On-screen messages: "ENERGY LOW", "MISSILE JAMMED", "ECM SYSTEM", and
-      "INCOMING MISSILE" are live. Still TODO: "FUEL SCOOPS ON",
+- [~] On-screen messages: "ENERGY LOW", "MISSILE JAMMED", "ECM SYSTEM",
+      "INCOMING MISSILE", and "FUEL SCOOPS ON" are live. Still TODO:
       "COMPUTER MALFUNCTION", "DOCKING COMPUTERS ON".
 
 ## Audio

@@ -66,6 +66,7 @@ energy_low_text:    .text "ENERGY LOW", $00
 missile_jammed_text:.text "MISSILE JAMMED", $00
 ecm_system_text:    .text "ECM SYSTEM", $00
 incoming_missile_text:.text "INCOMING MISSILE", $00
+fuel_scoops_on_text:.text "FUEL SCOOPS ON", $00
 energy_low_blank_text:
         .fill 18, $20
         .byte $00
