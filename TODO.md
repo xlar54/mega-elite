@@ -12,8 +12,8 @@ Clean build as of 2026-05-16:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$A701` (34544 bytes)
-- Free resident headroom before overlays: `$A702-$AFFF` (`$08FE` / 2302 bytes)
+- Resident game code: `$2012-$A70C` (34555 bytes)
+- Free resident headroom before overlays: `$A70D-$AFFF` (`$08F3` / 2291 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)

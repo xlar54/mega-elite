@@ -231,12 +231,13 @@ _tu_vector_ready:
         eor #$80
         and #$80
         sta tac_pitch_sgn
+        ldy #1                                  ; upstream TA11 stores sign-only first
+        sta (cur_self_ptr),y                    ; INWK+30 shape: bit7=sgn, mag=0
         lda tac_pitch_err
         cmp #TACTICS_PITCH_THRESHOLD
         bcc _tu_pitch_done
         lda tac_pitch_sgn
         ora #TACTICS_PITCH_BURST                ; INWK+30-shape: bit7=sgn, 0..6=mag
-        ldy #1                                  ; +1 in self block = beta
         sta (cur_self_ptr),y
 _tu_pitch_done:
 
@@ -278,8 +279,6 @@ _tu_pitch_done:
         jsr signed_add
         sta tac_roll_err
         stx tac_roll_sgn
-        cmp #TACTICS_ROLL_THRESHOLD
-        bcc _tu_roll_done
 
         ; Original TACTICS only skips roll reseeding when the existing roll
         ; counter is already large (ASL INWK+29, CMP #32). Our normal AI burst
@@ -294,8 +293,14 @@ _tu_pitch_done:
         eor tac_pitch_sgn
         and #$80
         eor #$80
+        sta tac_roll_sgn
+        sta (cur_self_ptr),y                    ; upstream TA12 sign-only, mag=0
+        lda tac_roll_err
+        cmp #TACTICS_ROLL_THRESHOLD
+        bcc _tu_roll_done
+
+        lda tac_roll_sgn
         ora #TACTICS_ROLL_BURST                 ; INWK+29-shape
-        ldy #0                                  ; +0 in self block = alpha
         sta (cur_self_ptr),y
 _tu_roll_done:
 

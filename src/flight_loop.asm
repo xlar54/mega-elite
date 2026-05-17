@@ -4160,7 +4160,7 @@ _isj_loop:
         bcc _isj_check_planet
         cmp #STATION_DOCK_RESULT_DOCK
         beq _isj_dock
-        jmp _isj_death
+        jmp _isj_cutout                 ; station scrape/crash mass-locks torus
 
 _isj_check_planet:
         jsr planet_check_impact

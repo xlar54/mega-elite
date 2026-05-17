@@ -1108,10 +1108,11 @@ station_check_dock:
         bra _scd_failed_close
 
 _scd_check_nose:
-        ; ISDK check 2: original Elite tests the station nose byte directly:
-        ; nosev_z_hi must be in the signed high range $D6..$FF. Even though the
-        ; general port convention is +z-forward, the Coriolis slot/blueprint
-        ; still presents a visually valid entry on this original sign sense.
+        ; ISDK check 2: original Elite tests the station nose byte directly.
+        ; In this port's +z-forward sign-magnitude convention, a valid entry
+        ; has the station nose pointing back toward the player: sign bit set
+        ; and z magnitude at least STATION_DOCK_NOSE_MIN&$7f. Original Elite
+        ; used 214; this port relaxes the same gate to $C0 for playability.
         lda STATION_SLOT + INWK_NOSEV_Z_HI
         cmp #STATION_DOCK_NOSE_MIN
         bcs _scd_check_cone
