@@ -15,6 +15,7 @@
 ; Non-INWK metadata still lives in this file for now:
 ;
 ;   * blueprint pointer (which ship from SHIPS.bin)
+;   * cargo contents for scoopable canister/alloy slots
 ;   * cached camera-frame position (snapshotted by render, read by radar)
 ;   * cached scanner dot position (snapshotted by render, read by undraw)
 ;   * per-slot death-flash timer (kept outside INWK+31 so missile metadata can
@@ -277,6 +278,7 @@ despawn_ship:
         sta ship_energy_max,x
         sta ship_laser_power,x
         sta ship_death_timer,x
+        sta ship_cargo_type,x
         sta ship_fire_visible,x
         sta ship_fire_x_lo,x
         jsr clear_ship_scan_cache
@@ -384,6 +386,7 @@ respawn_ship:
         sta (cur_self_ptr),y            ; INWK+36 NEWB flags
         ldx rs_slot
         sta ship_death_timer,x
+        sta ship_cargo_type,x
         rts
 
 ;---------------------------------------------------------------------------------------
@@ -820,6 +823,7 @@ ship_speed_max:    .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0f
 ship_energy_max:   .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $0e
 ship_laser_power:  .fill SHIP_LUT_COUNT, 0 ; cached blueprint header byte $13 bits 3..5
 ship_death_timer:  .fill SHIP_LUT_COUNT, 0 ; viewport death-flash lifetime
+ship_cargo_type:   .fill SHIP_LUT_COUNT, 0 ; commodity index carried by cargo/alloy objects
 
 
 ;---------------------------------------------------------------------------------------

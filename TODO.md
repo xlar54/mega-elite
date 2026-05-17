@@ -12,8 +12,8 @@ Clean build as of 2026-05-17:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$AA52` (35393 bytes)
-- Free resident headroom before overlays: `$AA53-$AFFF` (`$05AD` / 1453 bytes)
+- Resident game code: `$2012-$AC23` (35858 bytes)
+- Free resident headroom before overlays: `$AC24-$AFFF` (`$03DC` / 988 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
@@ -288,10 +288,11 @@ Suggested order:
    and capped by `STATION_TRAFFIC_MAX_ACTIVE` so it can feel alive without
    filling every dynamic slot.
    Hostiles now use richer tactics, energy management, laser fire, and
-   first-pass missile launch/homing. Still TODO: exact upstream station docking
-   AI for non-player ships, object-specific gameplay for cargo canisters,
-   asteroids/boulders, mining/scoop pickup, ship-death cargo/Thargon wreck
-   spawning, Cougar, and mission special cases.
+   first-pass missile launch/homing. Loose cargo canisters now carry commodity
+   contents, can be scooped with fuel scoops, and killed ships can leave
+   first-pass cargo drops. Still TODO: exact upstream station docking AI for
+   non-player ships, object-specific asteroid/boulder mining, exact cargo/drop
+   probabilities, Cougar, and mission special cases.
 
 9. [~] **Docking** -- first pass wired. `station_check_dock` follows the
    upstream ISDK shape but now uses a wider manual-docking gate for playability:
@@ -469,8 +470,8 @@ changes. Manual references in parentheses.
       the same commodity.
 - [x] The same pre-echo validation now rejects quantities that would exceed
       current cash, briefly printing `Cash?` with the same warning beep.
-- [x] Enforce 20 TC (35 with cargo bay extension still TODO), per-item availability,
-      and credit balance.
+- [x] Enforce the active cargo capacity (20 TC by default, 35 TC after buying
+      the large cargo bay), per-item availability, and credit balance.
 - [~] Multi-digit quantity entry is live for 0..99. Still TODO: user feedback
       when a requested purchase is partially filled due to cash / hold /
       availability.
@@ -494,7 +495,8 @@ changes. Manual references in parentheses.
 - [x] Price list filtered by current system tech level (manual lists
       threshold per item).
 - [x] Fuel, missile, large cargo bay, ECM, extra pulse/beam lasers, and fuel
-      scoops are buyable with cash/present/max checks.
+      scoops are buyable with cash/present/max checks; the large cargo bay
+      raises `commander_cargo_capacity` from 20t to 35t.
 - [x] Status screen reflects owned equipment beyond Front Pulse Laser.
 - [ ] Refund pulse laser when buying a beam laser (manual rule, p.31).
 - [ ] Track per-view laser type (front/rear/left/right). Crosshair only
@@ -585,9 +587,13 @@ changes. Manual references in parentheses.
       range (one-shot).
 - [~] Fuel scoops -- sun-skimming fuel collection is live with the original
       CABTMP >= 224 gate, speed-based fuel gain, 7.0 ly cap, FU gauge sync,
-      and "FUEL SCOOPS ON" message. Still TODO: pick up cargo canisters and
-      Thargon wrecks. Manual p.34, p.36.
-- [ ] Cargo bay extension -- 20 TC -> 35 TC.
+      and "FUEL SCOOPS ON" message. Fuel scoops also now collect close loose
+      cargo canisters/alloy plates into commander cargo, enforce hold capacity,
+      and show "CARGO SCOOPED" / "CARGO BAY FULL". Still TODO: exact upstream
+      below-player scoop geometry and escape-pod/wreck edge cases. Manual
+      p.34, p.36.
+- [x] Cargo bay extension -- buying Large Cargo Bay raises the active hold from
+      20 TC to 35 TC and all buy/scoop capacity checks use that shared value.
 - [ ] Docking computer -- auto-fly into station tunnel.
 
 ## Ship Roster + AI
@@ -623,9 +629,13 @@ Thargon, Transporter, Viper, Worm.
       cone, visible shot lines, and front/aft shield damage).
 - [x] Missile launch from enemy ships; player must dodge or ECM.
 - [ ] Escape pod ejection from a damaged ship (manual p.27 picture).
-- [ ] Cargo canister + Thargon wreck spawning on ship death.
+- [~] Cargo canister + Thargon wreck spawning on ship death: killed ships now
+      have a first-pass chance to leave a scoopable cargo canister at the
+      explosion position, and killed Thargons carry Alien Items. Still TODO:
+      exact upstream debris probabilities and dedicated wreck behavior.
 - [~] Asteroids/boulders/cargo junk can spawn occasionally from the ambient
-      encounter path. Still TODO: mining-laser interactions and scoop pickup.
+      encounter path; loose cargo canisters now carry random commodity contents
+      and can be scooped. Still TODO: mining-laser interactions for rocks.
 - [x] Coriolis/Dodo station: station wireframes render from the bank-1
       Coriolis/Dodo blueprints, spin through the generic INWK ship walker, draw
       a small rotating docking-face break pattern, and appear as green scanner

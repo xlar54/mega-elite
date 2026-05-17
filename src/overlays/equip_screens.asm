@@ -152,7 +152,7 @@ _ecp_cargo:
         cmp #3
         bne _ecp_ecm
         lda commander_cargo_capacity
-        cmp #35
+        cmp #COMMANDER_CARGO_LARGE_CAPACITY
         bcs _ecp_yes
         clc
         rts
@@ -264,7 +264,7 @@ _eas_missile:
 _eas_cargo:
         cmp #3
         bne _eas_ecm
-        lda #35
+        lda #COMMANDER_CARGO_LARGE_CAPACITY
         sta commander_cargo_capacity
         lda commander_equipment_flags
         ora #EQUIP_LARGE_CARGO

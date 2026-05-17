@@ -187,6 +187,11 @@ CABIN_TEMP_CHECK_MASK = $1f
 CABIN_TEMP_FAR_MASK = %11100000        ; mapped MAS2 top-byte gate: hi >= $20
 FUEL_SCOOP_TEMP_MIN = 224              ; original CABTMP threshold for scooping
 FUEL_MAX_TENTHS = 70                   ; QQ14 full tank = 7.0 light years
+CARGO_SCOOP_XY_MAX = 72                ; near-centre pickup window for loose cargo
+CARGO_SCOOP_Z_MAX = 96                 ; close-range pickup depth
+CARGO_TONNE_ITEM_COUNT = 13            ; Food..Minerals consume hold tonnage
+CARGO_ITEM_ALLOYS = 9
+CARGO_ITEM_ALIEN_ITEMS = 16
 LASER_TEMP_BASE = 8                    ; dashboard LT resting width
 LASER_TEMP_HEAT = 12                   ; compact per-shot GNTMP-style heat
 LASER_TEMP_OVERHEAT = 48               ; block firing while LT is in the red
@@ -741,6 +746,9 @@ _ac_death_loop:
         sta ship_death_timer,x
         bne _ac_death_next              ; still flashing
         ldx ac_xsav
+        jsr cargo_maybe_drop_from_dead_slot
+        bcs _ac_death_next
+        ldx ac_xsav
         jsr despawn_ship                ; timer just ended -> remove ship
 _ac_death_next:
         ldx ac_xsav
@@ -966,6 +974,7 @@ _ac_check_cabin_temp:
         jsr player_death_sequence
         jmp _ac_leave_loop
 _ac_after_speed:
+        jsr cargo_scoop_update
         lda qq11
         cmp #VIEW_SPACE
         bne _ac_render_screen
@@ -2557,6 +2566,29 @@ flight_message_show_scoops:
         sta flight_message_timer
         rts
 
+flight_message_show_cargo_scooped:
+        lda #<cargo_scooped_text
+        sta flight_message_ptr
+        lda #>cargo_scooped_text
+        sta flight_message_ptr+1
+        bra flight_message_show_cargo
+
+flight_message_show_cargo_full:
+        lda flight_message_timer
+        bne flight_message_cargo_full_done
+        lda #<cargo_bay_full_text
+        sta flight_message_ptr
+        lda #>cargo_bay_full_text
+        sta flight_message_ptr+1
+
+flight_message_show_cargo:
+        lda #FLIGHT_MESSAGE_FRAMES
+        sta flight_message_timer
+        lda #5
+        jmp audio_play
+flight_message_cargo_full_done:
+        rts
+
 
 ;---------------------------------------------------------------------------------------
 ; station_update_security - hostile-station cop launcher.
@@ -3108,6 +3140,12 @@ encounter_spawn_passive_type:
         lda encounter_type
         jsr spawn_ship
         jsr encounter_randomize_benign_position
+        lda encounter_type
+        cmp #SHIP_TYPE_CARGO
+        bne _espt_spawned
+        ldx encounter_slot
+        jsr cargo_assign_random_to_slot
+_espt_spawned:
         sec
         rts
 
@@ -4800,6 +4838,223 @@ _fst_done:
 
 
 ;---------------------------------------------------------------------------------------
+; cargo_scoop_update - collect nearby loose canisters/alloy plates.
+;
+; Original fuel scoops also scoop loose objects. This first resident pass keeps
+; the object check deliberately compact: a scoopable object must be close to
+; the player in all three axes, fuel scoops must be fitted, and the hold must
+; have room for the carried commodity.
+;---------------------------------------------------------------------------------------
+cargo_scoop_update:
+        lda commander_equipment_flags
+        and #EQUIP_FUEL_SCOOPS
+        beq _csu_done
+
+        ldx #0
+_csu_loop:
+        lda FRIN,x
+        cmp #SHIP_TYPE_CARGO
+        beq _csu_candidate
+        cmp #SHIP_TYPE_ALLOY
+        bne _csu_next
+_csu_candidate:
+        lda ship_death_timer,x
+        bne _csu_next
+        stx cargo_slot
+        jsr cargo_scoop_slot_in_range
+        bcc _csu_next
+        jsr cargo_scoop_collect_slot
+        rts
+
+_csu_next:
+        inx
+        cpx #DYNAMIC_SHIP_SLOT_COUNT
+        bcc _csu_loop
+_csu_done:
+        rts
+
+
+cargo_scoop_slot_in_range:
+        ldx cargo_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+
+        ldy #INWK_X_HI
+        lda (cur_pos_ptr),y
+        bne _cssir_no
+        ldy #INWK_Y_HI
+        lda (cur_pos_ptr),y
+        bne _cssir_no
+        ldy #INWK_Z_HI
+        lda (cur_pos_ptr),y
+        bne _cssir_no
+
+        ldy #INWK_X_LO
+        lda (cur_pos_ptr),y
+        cmp #(CARGO_SCOOP_XY_MAX+1)
+        bcs _cssir_no
+        ldy #INWK_Y_LO
+        lda (cur_pos_ptr),y
+        cmp #(CARGO_SCOOP_XY_MAX+1)
+        bcs _cssir_no
+        ldy #INWK_Z_LO
+        lda (cur_pos_ptr),y
+        cmp #(CARGO_SCOOP_Z_MAX+1)
+        bcs _cssir_no
+        sec
+        rts
+
+_cssir_no:
+        clc
+        rts
+
+
+cargo_scoop_collect_slot:
+        ldx cargo_slot
+        lda FRIN,x
+        cmp #SHIP_TYPE_ALLOY
+        bne _csc_canister
+        lda #CARGO_ITEM_ALLOYS
+        bra _csc_have_item
+
+_csc_canister:
+        lda ship_cargo_type,x
+        cmp #COMMANDER_CARGO_SLOTS
+        bcc _csc_have_item
+        lda #0
+_csc_have_item:
+        sta cargo_item_index
+        jsr cargo_one_unit_fits
+        bcc _csc_full
+
+        ldx cargo_item_index
+        inc commander_cargo,x
+        ldx cargo_slot
+        jsr despawn_ship
+        jmp flight_message_show_cargo_scooped
+
+_csc_full:
+        jmp flight_message_show_cargo_full
+
+
+cargo_one_unit_fits:
+        ldx cargo_item_index
+        cpx #CARGO_TONNE_ITEM_COUNT
+        bcs _couf_special
+
+        jsr cargo_compute_hold_used
+        lda cargo_hold_used
+        cmp commander_cargo_capacity
+        bcc _couf_yes
+        clc
+        rts
+
+_couf_special:
+        lda commander_cargo,x
+        cmp #199
+        bcc _couf_yes
+        clc
+        rts
+
+_couf_yes:
+        sec
+        rts
+
+
+cargo_compute_hold_used:
+        lda #0
+        sta cargo_hold_used
+        ldx #0
+_cchu_loop:
+        lda cargo_hold_used
+        clc
+        adc commander_cargo,x
+        sta cargo_hold_used
+        inx
+        cpx #CARGO_TONNE_ITEM_COUNT
+        bcc _cchu_loop
+        rts
+
+
+cargo_assign_random_to_slot:
+        stx cargo_slot
+        jsr encounter_random
+        and #$0f
+        tax
+        lda cargo_random_goods,x
+        ldx cargo_slot
+        sta ship_cargo_type,x
+        rts
+
+
+cargo_maybe_drop_from_dead_slot:
+        stx cargo_slot
+        lda FRIN,x
+        sta cargo_source_type
+        cmp #SHIP_TYPE_COBRA
+        bcc _cmdfds_no
+        cmp #SHIP_TYPE_COUGAR
+        bcs _cmdfds_no
+
+        jsr encounter_random
+        and #1
+        bne _cmdfds_no
+
+        ldx cargo_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #8
+_cmdfds_save:
+        lda (cur_pos_ptr),y
+        sta cargo_saved_pos,y
+        dey
+        bpl _cmdfds_save
+
+        ldx cargo_slot
+        lda #SHIP_TYPE_CARGO
+        jsr spawn_ship
+
+        ldx cargo_slot
+        lda ship_pos_lo,x
+        sta cur_pos_ptr
+        lda ship_pos_hi,x
+        sta cur_pos_ptr+1
+        ldy #8
+_cmdfds_restore:
+        lda cargo_saved_pos,y
+        sta (cur_pos_ptr),y
+        dey
+        bpl _cmdfds_restore
+
+        ldx cargo_slot
+        lda cargo_source_type
+        cmp #SHIP_TYPE_THARGON
+        bne _cmdfds_random
+        lda #CARGO_ITEM_ALIEN_ITEMS
+        sta ship_cargo_type,x
+        sec
+        rts
+
+_cmdfds_random:
+        jsr cargo_assign_random_to_slot
+        sec
+        rts
+
+_cmdfds_no:
+        clc
+        rts
+
+
+cargo_random_goods:
+        .byte 0, 1, 2, 3, 4, 5, 6, 7
+        .byte 8, 9, 10, 11, 12, 0, 4, 9
+
+
+;---------------------------------------------------------------------------------------
 ; launch_tunnel_animation - cockpit launch-slot transition.
 ;
 ; This is a lightweight first pass at upstream LAUN's "leaving the station"
@@ -5312,6 +5567,11 @@ jump_saved_speed:    .byte 0
 jump_ticks:          .byte 0
 psb_damage:          .byte 0
 psb_tmp:             .byte 0
+cargo_slot:          .byte 0
+cargo_item_index:    .byte 0
+cargo_hold_used:     .byte 0
+cargo_source_type:   .byte 0
+cargo_saved_pos:     .fill 9, 0
 player_front_shield: .byte $ff
 player_aft_shield:   .byte $ff
 player_energy:       .byte $ff
@@ -6239,7 +6499,7 @@ reset_new_commander_state:
         sta commander_cash_tenths
         lda #>1000
         sta commander_cash_tenths+1
-        lda #20
+        lda #COMMANDER_CARGO_DEFAULT_CAPACITY
         sta commander_cargo_capacity
         lda #3
         sta commander_missiles

@@ -37,6 +37,8 @@ EQUIP_FUEL_SCOOPS  = %00100000
 
 SYSTEM_NAME_BYTES = 12
 COMMANDER_CARGO_SLOTS = 17
+COMMANDER_CARGO_DEFAULT_CAPACITY = 20
+COMMANDER_CARGO_LARGE_CAPACITY = 35
 
 commander_name:            .text "JAMESON", $00
 
@@ -84,7 +86,7 @@ hyperspace_radius_hi:      .byte 0
 commander_condition:       .byte COND_DOCKED
 commander_fuel_tenths:     .byte 70      ; QQ14: 70 = 7.0 light years
 commander_cash_tenths:     .word 1000    ; 100.0 Cr; stored as credits * 10
-commander_cargo_capacity:   .byte 20      ; Cobra Mk III default hold capacity in tonnes
+commander_cargo_capacity:   .byte COMMANDER_CARGO_DEFAULT_CAPACITY ; Cobra Mk III hold capacity in tonnes
 commander_cargo:            .fill COMMANDER_CARGO_SLOTS, 0
 commander_missiles:         .byte 3
 commander_legal_record:     .byte 0       ; FIST-style hidden legal byte
