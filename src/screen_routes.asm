@@ -12,6 +12,7 @@
 ;   OVLSTAT   commander status                            (key 8)
 ;   OVLTITLE  attract/title loop                          (boot + death restart)
 ;   OVLFX     death, launch/dock tunnel, hyperspace tunnel
+;   OVLFILE   commander save/load menu                     (key @ + title Y)
 ;
 ; Bank-1 data PRGs loaded by boot_load_overlays:
 ;   THEME.BIN  title music (read by 32-bit indirect from $15000)
@@ -24,6 +25,7 @@ KERNAL_SETBNK      = $FF6B
 KERNAL_SETLFS      = $FFBA
 KERNAL_SETNAM      = $FFBD
 KERNAL_LOAD        = $FFD5
+KERNAL_SAVE        = $FFD8
 
 OVERLAY_STAGE_ADDR = $0800              ; chip RAM staging buffer used during boot
 OVERLAY_SIZE_MAX   = $2000              ; 8 KB reserved per overlay file
@@ -42,6 +44,8 @@ ATTIC_OVLEQUIP_BANK = $00
 ATTIC_OVLEQUIP_ADDR = $8000             ; Attic[$80_00_8000]
 ATTIC_OVLFX_BANK    = $00
 ATTIC_OVLFX_ADDR    = $A000             ; Attic[$80_00_A000]
+ATTIC_OVLFILE_BANK  = $00
+ATTIC_OVLFILE_ADDR  = $C000             ; Attic[$80_00_C000]
 
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
@@ -64,6 +68,8 @@ OVLFX_EP_DEATH           = 0
 OVLFX_EP_LAUNCH_TUNNEL   = 3
 OVLFX_EP_DOCK_TUNNEL     = 6
 OVLFX_EP_HYPER_TUNNEL    = 9
+OVLFILE_EP_MENU          = 0
+OVLFILE_EP_TITLE_LOAD    = 3
 
 ; Resident aliases for the draw_* labels. Code that JSR/JMPs into a docked
 ; screen resolves through here to the overlay's entry-table slot.
@@ -134,6 +140,22 @@ show_sell_screen:
 show_equip_screen:
         jsr ensure_ovlequip_loaded
         jmp OVL_WINDOW_BASE + OVLEQUIP_EP_EQUIP
+
+show_file_screen:
+        lda ovlfile_loaded
+        beq _sfs_unavailable
+        jsr ensure_ovlfile_loaded
+        jmp OVL_WINDOW_BASE + OVLFILE_EP_MENU
+_sfs_unavailable:
+        rts
+
+show_title_load_commander_screen:
+        lda ovlfile_loaded
+        beq _stlcs_unavailable
+        jsr ensure_ovlfile_loaded
+        jmp OVL_WINDOW_BASE + OVLFILE_EP_TITLE_LOAD
+_stlcs_unavailable:
+        rts
 
 player_death_sequence:
         jsr ensure_ovlfx_loaded
@@ -273,6 +295,22 @@ ensure_ovlfx_loaded:
         .word OVL_WINDOW_SIZE
         .word ATTIC_OVLFX_ADDR
         .byte ATTIC_OVLFX_BANK
+        .word OVL_WINDOW_BASE
+        .byte $00
+        .byte $00
+        .word $0000
+        rts
+
+ensure_ovlfile_loaded:
+        lda #$00
+        sta $D707
+        .byte $80, ATTIC_OVL_MB
+        .byte $81, $00
+        .byte $00
+        .byte $00
+        .word OVL_WINDOW_SIZE
+        .word ATTIC_OVLFILE_ADDR
+        .byte ATTIC_OVLFILE_BANK
         .word OVL_WINDOW_BASE
         .byte $00
         .byte $00
@@ -491,6 +529,42 @@ _blo_skip_ovltitle:
         .word $0000
 _blo_skip_ovlfx:
 
+        ; --- OVLFILE ---
+        lda #0
+        sta ovlfile_loaded
+        lda #$00
+        ldx #$00
+        jsr KERNAL_SETBNK
+        lda #0
+        ldx #$08
+        ldy #0
+        jsr KERNAL_SETLFS
+        lda #ovlfile_name_end - ovlfile_name
+        ldx #<ovlfile_name
+        ldy #>ovlfile_name
+        jsr KERNAL_SETNAM
+        lda #$40
+        ldx #<OVL_WINDOW_BASE
+        ldy #>OVL_WINDOW_BASE
+        jsr KERNAL_LOAD
+        bcs _blo_skip_ovlfile
+        lda #$00
+        sta $D707
+        .byte $80, $00
+        .byte $81, ATTIC_OVL_MB
+        .byte $00
+        .byte $00
+        .word OVL_WINDOW_SIZE
+        .word OVL_WINDOW_BASE + 2
+        .byte $00
+        .word ATTIC_OVLFILE_ADDR
+        .byte ATTIC_OVLFILE_BANK
+        .byte $00
+        .word $0000
+        lda #1
+        sta ovlfile_loaded
+_blo_skip_ovlfile:
+
         ; --- BLUEPRNT (ship blueprint data) -> bank 1 $2000 ---
         lda #SHIP_BLUEPRINTS_BANK
         ldx #$00
@@ -602,9 +676,14 @@ ovltitle_name:  .text "ovltitle"
 ovltitle_name_end:
 ovlfx_name:     .text "ovlfx"
 ovlfx_name_end:
+ovlfile_name:   .text "ovlfile"
+ovlfile_name_end:
 lowgfx_name:    .text "lowgfx"
 lowgfx_name_end:
 blueprnt_name:  .text "blueprnt"
 blueprnt_name_end:
 theme_name:     .text "theme.bin"
 theme_name_end:
+
+ovlfile_loaded:
+        .byte 0

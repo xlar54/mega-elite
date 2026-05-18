@@ -22,6 +22,8 @@ LCS_Z_START_DIST = 4096
 LCS_ZOOM_STEP    = 96
 
 load_commander_screen:
+        lda #0
+        sta title_load_requested
         lda #1
         sta lcs_zoom_active
         lda #<LCS_Z_START_DIST
@@ -138,17 +140,17 @@ _lcs_loop:
         sta $D610
         lda cb_tmp
         cmp #$D9                        ; shifted Y (64tass PETSCII form)
-        beq lcs_done
+        beq lcs_yes
         cmp #$59                        ; ASCII uppercase Y
-        beq lcs_done
+        beq lcs_yes
         cmp #$79                        ; ASCII lowercase y from $D610
-        beq lcs_done
+        beq lcs_yes
         cmp #$CE                        ; shifted N (64tass PETSCII form)
-        beq lcs_done
+        beq lcs_no
         cmp #$4E                        ; ASCII uppercase N
-        beq lcs_done
+        beq lcs_no
         cmp #$6E                        ; ASCII lowercase n from $D610
-        beq lcs_done
+        beq lcs_no
         ; ignore everything else -- fall through to render this frame
 
 _lcs_render:
@@ -223,6 +225,13 @@ _lcs_orientation_ready:
         jsr cockpit_flip_buffers
         jmp _lcs_loop
 
+lcs_yes:
+        lda #1
+        sta title_load_requested
+        bra lcs_done
+
+lcs_no:
+        stz title_load_requested
 lcs_done:
         jsr title_music_stop
         rts

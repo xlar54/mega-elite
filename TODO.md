@@ -12,16 +12,17 @@ Clean build as of 2026-05-17:
 
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$AC23` (35858 bytes)
-- Free resident headroom before overlays: `$AC24-$AFFF` (`$03DC` / 988 bytes)
+- Resident game code: `$2012-$ACF2` (36065 bytes)
+- Free resident headroom before overlays: `$ACF3-$AFFF` (`$030D` / 781 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
 - `OVLEQUIP`: `$B000-$B756` (1879 bytes)
 - `OVLSTAT`: `$B000-$B6B3` (1716 bytes)
-- `OVLTITLE`: `$B000-$B550` (1361 bytes; includes the title music player)
+- `OVLTITLE`: `$B000-$B55F` (1376 bytes; includes the title music player)
 - `OVLFX`: `$B000-$B9A8` (2473 bytes; death, launch/dock tunnel,
   hyperspace tunnel)
+- `OVLFILE`: `$B000-$BAB5` (2742 bytes; PRG-style commander save/load)
 - Bank-1 runtime `BLUEPRNT`: `$2000-$402C` (8237 bytes; PRG body is
   assembled at `$0000` and DMA-copied here at boot)
 - Bank-1 runtime `THEME.BIN`: `$5000-$5B72` (2931 bytes; PRG body is
@@ -172,8 +173,9 @@ Clean build as of 2026-05-17:
       sizes. `screen_routes.asm` KERNAL-loads each overlay from the D81 at
       boot into its own Attic slot, and `show_*` wrappers DMA the selected
       overlay into the window before tail-calling its entry table. `OVLEQUIP`
-      was split out from `OVLTRADE`, so the largest live overlay now fits
-      inside a 4 KB window with room to grow. Future candidates are pure lookup
+      and `OVLFILE` are split out from the larger docked-screen bodies, so the
+      largest live overlay still fits inside a 4 KB window with room to grow.
+      Future candidates are pure lookup
       tables and helpers that do not touch hardware; rendering, input, audio,
       raster waits, and MEGA65 `$D7xx` math-register code must stay below
       `$C000` or run only while unmapped.
@@ -341,9 +343,14 @@ Suggested order:
     live: fuel, missiles, large cargo bay, ECM, extra pulse/beam lasers, and
     fuel scoops enforce cash/present/max checks and update commander state.
 
-12. **Save / load commander (key @)** -- menu: Load, Save, Change to
-    Tape/Disk, Default JAMESON, Exit. MEGA65-friendly storage (D81 file
-    via MEGA65 DOS or disk image direct sectors).
+12. [~] **Save / load commander (key @)** -- `OVLFILE` is live with the
+    requested MEGA65 disk-access slice: Load Commander, Save Commander under
+    the current name, and Save New Commander under a new 16-character filename.
+    Files are PRG-style commander blocks saved/loaded through KERNAL
+    `SETLFS`/`SETNAM`/`LOAD`/`SAVE`, with the C64 CHECK/CHECK2/CHK^$A9 trailer.
+    The title-screen `Load New Commander (Y/N)?` prompt now routes Y through the
+    same load overlay. Still TODO: deeper parity for original mission bytes and
+    future equipment fields as those systems land.
 
 13. [~] **Death animation and title restart** -- when the player's energy banks
     empty or the player hits the planet/sun, follow upstream `DEATH`
@@ -507,11 +514,17 @@ changes. Manual references in parentheses.
 
 ### Save / Load Menu (key @) -- p.62
 
-- [ ] Five options exactly as the manual: Load New Commander, Save
-      Commander `<name>`, Change to Tape/Disk, Default JAMESON, Exit.
-- [ ] Filename prompt for load and save.
-- [ ] "Are you sure?" confirm on Default.
-- [ ] MEGA65 storage: D81 file or direct sector access via MEGA65 DOS.
+- [x] `@` opens a docked disk-access overlay with Load Commander, Save
+      Commander, Save New Commander, and Exit.
+- [x] Filename prompt supports up to 16 characters and stores the entered name
+      as the commander display name on successful load/save-new.
+- [x] Commander files are PRG-style 77-byte data blocks with original C64
+      CHECK/CHECK2 validation, saved to device 8 via KERNAL `SAVE` and replaced
+      with the `@:` DOS prefix on save.
+- [x] Title-screen `Load New Commander (Y/N)?` routes Y to the same load
+      overlay before entering the Status page.
+- [ ] Extend the saved block as future equipment/mission systems become live
+      while preserving the original offsets where possible.
 
 ## Flight Loop Gaps (Per Manual p.23 Key Functions)
 

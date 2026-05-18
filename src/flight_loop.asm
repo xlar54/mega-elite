@@ -307,6 +307,7 @@ SPEED_TICK_DIV  = 4
 ;   6   Death screen
 ;   8   Status Mode
 ;   9   Inventory
+;   10  File save/load
 ;   13  Title (rotating-ship attract)
 ;   16  Market Price screen
 ;   32  Equip Ship screen
@@ -321,6 +322,7 @@ VIEW_SELL         = 4
 VIEW_DEATH        = 6
 VIEW_STATUS       = 8
 VIEW_INVENTORY    = 9
+VIEW_FILE         = 10
 VIEW_TITLE        = 13
 VIEW_MARKET       = 16
 VIEW_EQUIP        = 32
@@ -1279,6 +1281,8 @@ dispatch_buffered_key:
         beq _dbk_status
         cmp #'9'                        ; Inventory
         beq _dbk_inventory
+        cmp #'@'                        ; Disk access while docked
+        beq _dbk_file
 
         and #$5F                        ; case-fold for letters
         cmp #$53                        ; 'S'
@@ -1364,6 +1368,15 @@ _dbk_inventory:
         lda #VIEW_INVENTORY
         sta qq11
         jmp show_inventory_screen
+
+_dbk_file:
+        bit qq12
+        bpl _dbk_done
+        lda ovlfile_loaded
+        beq _dbk_done
+        lda #VIEW_FILE
+        sta qq11
+        jmp show_file_screen
 
 _dbk_cash_cheat:
         lda qq11
@@ -6477,8 +6490,25 @@ death_debris_beta:    .byte $05, $84, $07, $82, $04
 ; the previous run leak into the next "new commander" session.
 ;---------------------------------------------------------------------------------------
 reset_new_commander_state:
+        ldx #0
+        lda #0
+_rncs_clear_name:
+        sta commander_name,x
+        inx
+        cpx #(COMMANDER_NAME_MAX + 1)
+        bcc _rncs_clear_name
+        ldx #0
+_rncs_copy_name:
+        lda commander_default_name,x
+        sta commander_name,x
+        beq _rncs_name_done
+        inx
+        bra _rncs_copy_name
+_rncs_name_done:
+
         lda #0
         sta current_galaxy
+        sta title_load_requested
         lda #7                          ; Lave in galaxy 0
         sta current_system_index
         sta hyperspace_system_index
@@ -6503,6 +6533,8 @@ reset_new_commander_state:
         sta commander_cargo_capacity
         lda #3
         sta commander_missiles
+        lda #$80
+        sta commander_save_count
         lda #0
         sta commander_legal_record
         lda #LEGAL_CLEAN

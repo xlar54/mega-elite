@@ -39,8 +39,11 @@ SYSTEM_NAME_BYTES = 12
 COMMANDER_CARGO_SLOTS = 17
 COMMANDER_CARGO_DEFAULT_CAPACITY = 20
 COMMANDER_CARGO_LARGE_CAPACITY = 35
+COMMANDER_NAME_MAX = 16
 
+commander_default_name:    .text "JAMESON", $00
 commander_name:            .text "JAMESON", $00
+                           .fill COMMANDER_NAME_MAX-7, 0
 
 current_system_name:       .fill SYSTEM_NAME_BYTES, 0
 hyperspace_system_name:    .fill SYSTEM_NAME_BYTES, 0
@@ -94,6 +97,8 @@ commander_legal_status:    .byte LEGAL_CLEAN
 commander_rating:          .byte RATING_HARMLESS
 commander_kill_count:      .word 0
 commander_equipment_flags: .byte EQUIP_FRONT_PULSE
+commander_save_count:      .byte $80
+title_load_requested:      .byte 0
 
 ; Note: the status_* / condition_* / legal_* / rating_* string bodies plus
 ; their pointer tables (condition_text_lo/hi etc.) live inside status_screen.asm

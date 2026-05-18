@@ -49,6 +49,11 @@ if errorlevel 1 exit /b 1
 .\64tass.exe --cbm-prg -a src\overlays\ovl_fx.asm -l target\ovlfx.lbl -L target\ovlfx.lst -o target\ovlfx
 if errorlevel 1 exit /b 1
 
+copy /Y target\ovl_nav_imports.lbl target\ovl_file_imports.lbl > nul
+if errorlevel 1 exit /b 1
+.\64tass.exe --cbm-prg -a src\overlays\ovl_file.asm -l target\ovlfile.lbl -L target\ovlfile.lst -o target\ovlfile
+if errorlevel 1 exit /b 1
+
 rem Bank-1 data PRGs (loaded once at boot into MEGA65 bank 1 RAM, not into
 rem the overlay window).
 rem
@@ -73,6 +78,7 @@ cd target
 ..\c1541.exe -attach mega-elite.d81 -write ovlstat ovlstat
 ..\c1541.exe -attach mega-elite.d81 -write ovltitle ovltitle
 ..\c1541.exe -attach mega-elite.d81 -write ovlfx ovlfx
+..\c1541.exe -attach mega-elite.d81 -write ovlfile ovlfile
 ..\c1541.exe -attach mega-elite.d81 -write blueprnt blueprnt
 ..\c1541.exe -attach mega-elite.d81 -write theme theme.bin
 cd ..

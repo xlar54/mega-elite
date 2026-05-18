@@ -179,6 +179,10 @@ _main_title:
         jsr setup_cockpit_chrome
         sei                                     ; cockpit owns KERNAL/BASIC scratch
         jsr show_title_screen
+        lda title_load_requested
+        beq _main_after_title_load
+        jsr show_title_load_commander_screen
+_main_after_title_load:
 
         ; --- Game entry. Re-init chrome from scratch to clear the attract
         ;     page, then enter the docked Commander Status page explicitly.
