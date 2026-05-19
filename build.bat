@@ -4,9 +4,13 @@ del target\*.lst 2>nul
 del target\*.lbl 2>nul
 del target\mega-elite 2>nul
 del target\lowgfx 2>nul
+del target\lowfile 2>nul
 del target\OVL* 2>nul
 
 .\64tass.exe --cbm-prg -a src\lowgfx.asm -l target\lowgfx.lbl -L target\lowgfx.lst -o target\lowgfx
+if errorlevel 1 exit /b 1
+
+.\64tass.exe --cbm-prg -a src\lowfile.asm -l target\lowfile.lbl -L target\lowfile.lst -o target\lowfile
 if errorlevel 1 exit /b 1
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$keep='^(LOWGFX_BASE|LOWGFX_BODY_SIZE|STR_ZP|screen_mode|ssm_mode|set_screen_mode|restore_default_screen|restore_default_palette|draw_petscii|draw_petscii_string|str_ptr|str_row|str_col|str_color|init_bitmap|clear_bitmap|clear_color_ram|plot_x|plot_y|plot_col|bitmap_draw_bank|plot_clip_enabled|plot_clip_left_hi|plot_clip_left_lo|plot_clip_top|plot_clip_bot|plot_clip_right_hi|plot_clip_right_lo|plot_pixel|line_x0|line_y0|line_x1|line_y1|line_col|draw_line|fill_hline|rect_x|rect_y|rect_w|rect_h|rect_col|draw_rect|circ_cx|circ_cy|circ_r|circ_col|draw_circle|elip_cx|elip_cy|elip_rx|elip_ry|elip_col|draw_ellipse)\s*='; Get-Content target\lowgfx.lbl | Where-Object { $_ -match $keep } | Set-Content target\lowgfx_imports.lbl"
@@ -72,6 +76,7 @@ cd target
 ..\c1541.exe -format "mega-elite,01" d81 mega-elite.d81
 ..\c1541.exe -attach mega-elite.d81 -write mega-elite mega-elite
 ..\c1541.exe -attach mega-elite.d81 -write lowgfx lowgfx
+..\c1541.exe -attach mega-elite.d81 -write lowfile lowfile
 ..\c1541.exe -attach mega-elite.d81 -write ovlnav ovlnav
 ..\c1541.exe -attach mega-elite.d81 -write ovltrade ovltrade
 ..\c1541.exe -attach mega-elite.d81 -write ovlequip ovlequip

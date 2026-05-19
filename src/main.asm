@@ -121,6 +121,11 @@ DRAWSTR .macro label, row, col, color
 main_entry:
         cld
 
+        lda $01
+        sta boot_cpu_port_01
+        lda $D030
+        sta boot_d030
+
         ; --- Boot-time overlay load to Attic RAM ---
         ;
         ; Must happen BEFORE `sei`, before `lda #65; sta $00`, and before any

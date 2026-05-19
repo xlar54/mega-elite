@@ -520,6 +520,40 @@ _fcntc_done:
         rts
 
 
+file_copy_load_name_to_low:
+        lda file_name_len
+        sta FILEIO_NAME_LEN
+        ldx #0
+_fclntl_loop:
+        cpx file_name_len
+        bcs _fclntl_done
+        lda file_name_buffer,x
+        sta FILEIO_NAME_BUFFER,x
+        inx
+        bra _fclntl_loop
+_fclntl_done:
+        lda #0
+        sta FILEIO_NAME_BUFFER,x
+        rts
+
+
+file_copy_save_name_to_low:
+        lda file_io_name_len
+        sta FILEIO_NAME_LEN
+        ldx #0
+_fcsntl_loop:
+        cpx file_io_name_len
+        bcs _fcsntl_done
+        lda file_save_name_buffer,x
+        sta FILEIO_NAME_BUFFER,x
+        inx
+        bra _fcsntl_loop
+_fcsntl_done:
+        lda #0
+        sta FILEIO_NAME_BUFFER,x
+        rts
+
+
 ;---------------------------------------------------------------------------------------
 ; Save/load wrappers.
 ; Returns C set on success, clear on failure.
@@ -528,26 +562,13 @@ file_save_named:
         lsr commander_save_count
         jsr file_pack_commander
         jsr file_build_save_name
-        lda #$00
-        ldx #$00
-        jsr KERNAL_SETBNK
-        lda #1
-        ldx #8
-        ldy #0
-        jsr KERNAL_SETLFS
-        lda file_io_name_len
-        ldx #<file_save_name_buffer
-        ldy #>file_save_name_buffer
-        jsr KERNAL_SETNAM
-        lda #<FILE_STAGE_ADDR
-        sta $FD
-        lda #>FILE_STAGE_ADDR
-        sta $FE
-        lda #$FD
-        ldx #<(FILE_STAGE_ADDR + FILE_BLOCK_SIZE)
-        ldy #>(FILE_STAGE_ADDR + FILE_BLOCK_SIZE)
-        jsr KERNAL_SAVE
-        bcs _fsn_bad
+        jsr file_copy_save_name_to_low
+        lda #FILEIO_OP_SAVE
+        sta FILEIO_OP
+        jsr fileio_call_low_service
+        lda FILEIO_STATUS
+        cmp #FILEIO_STATUS_OK
+        bne _fsn_bad
         sec
         rts
 _fsn_bad:
@@ -557,22 +578,13 @@ _fsn_bad:
 
 file_load_named:
         jsr file_clear_stage
-        lda #$00
-        ldx #$00
-        jsr KERNAL_SETBNK
-        lda #0
-        ldx #8
-        ldy #0
-        jsr KERNAL_SETLFS
-        lda file_name_len
-        ldx #<file_name_buffer
-        ldy #>file_name_buffer
-        jsr KERNAL_SETNAM
-        lda #$40
-        ldx #<FILE_LOAD_RAW_ADDR
-        ldy #>FILE_LOAD_RAW_ADDR
-        jsr KERNAL_LOAD
-        bcs _fln_bad
+        jsr file_copy_load_name_to_low
+        lda #FILEIO_OP_LOAD
+        sta FILEIO_OP
+        jsr fileio_call_low_service
+        lda FILEIO_STATUS
+        cmp #FILEIO_STATUS_OK
+        bne _fln_bad
         jsr file_validate_block
         bcc _fln_bad
         jsr file_unpack_commander

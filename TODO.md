@@ -4,16 +4,18 @@ Living task list for the MEGA65 Elite port. Keep this file current as Codex,
 Claude, or a human changes direction. Prefer small checked-off commits over
 large vague rewrites.
 
-Last updated: 2026-05-17
+Last updated: 2026-05-18
 
 ## Current Memory Layout
 
-Clean build as of 2026-05-17:
+Clean build as of 2026-05-18:
 
+- `LOWFILE`: `$1000-$13FF` (1024 bytes; commander KERNAL save/load
+  trampoline, cached in Attic and paged below LOWGFX only during file I/O)
 - `LOWGFX`: `$1400-$1F5A` (2907 bytes)
 - BASIC stub: `$2001-$2010`
-- Resident game code: `$2012-$ACF2` (36065 bytes)
-- Free resident headroom before overlays: `$ACF3-$AFFF` (`$030D` / 781 bytes)
+- Resident game code: `$2012-$AD66` (36181 bytes)
+- Free resident headroom before overlays: `$AD67-$AFFF` (`$0299` / 665 bytes)
 - Shared overlay window: `$B000-$BFFF` (4 KB)
 - `OVLNAV`: `$B000-$BE58` (3673 bytes)
 - `OVLTRADE`: `$B000-$BF36` (3895 bytes)
@@ -22,7 +24,7 @@ Clean build as of 2026-05-17:
 - `OVLTITLE`: `$B000-$B55F` (1376 bytes; includes the title music player)
 - `OVLFX`: `$B000-$B9A8` (2473 bytes; death, launch/dock tunnel,
   hyperspace tunnel)
-- `OVLFILE`: `$B000-$BAB5` (2742 bytes; PRG-style commander save/load)
+- `OVLFILE`: `$B000-$BABF` (2752 bytes; PRG-style commander save/load)
 - Bank-1 runtime `BLUEPRNT`: `$2000-$402C` (8237 bytes; PRG body is
   assembled at `$0000` and DMA-copied here at boot)
 - Bank-1 runtime `THEME.BIN`: `$5000-$5B72` (2931 bytes; PRG body is

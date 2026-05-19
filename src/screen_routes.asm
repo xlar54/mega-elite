@@ -19,6 +19,7 @@
 ;   BLUEPRNT   ship blueprint table (staged high in bank 1, then DMAed to $12000)
 ; Bank-0 low-memory PRGs loaded by boot_load_overlays:
 ;   LOWGFX     graphics helpers linked at $1400 and called via normal JSRs
+;   LOWFILE    temporary KERNAL file-I/O service linked at $1000
 ;=======================================================================================
 
 KERNAL_SETBNK      = $FF6B
@@ -46,6 +47,23 @@ ATTIC_OVLFX_BANK    = $00
 ATTIC_OVLFX_ADDR    = $A000             ; Attic[$80_00_A000]
 ATTIC_OVLFILE_BANK  = $00
 ATTIC_OVLFILE_ADDR  = $C000             ; Attic[$80_00_C000]
+ATTIC_LOWFILE_BANK  = $00
+ATTIC_LOWFILE_ADDR  = $E000             ; Attic[$80_00_E000]
+
+LOWFILE_BASE        = $1000
+LOWFILE_WINDOW_SIZE = $0400             ; $1000-$13FF
+
+FILEIO_OP_NONE      = 0
+FILEIO_OP_SAVE      = 1
+FILEIO_OP_LOAD      = 2
+FILEIO_STATUS_OK    = 0
+FILEIO_STATUS_ERR   = 1
+FILEIO_OP           = $06C0
+FILEIO_STATUS       = $06C1
+FILEIO_NAME_LEN     = $06C2
+FILEIO_BOOT_01      = $06C3
+FILEIO_BOOT_D030    = $06C4
+FILEIO_NAME_BUFFER  = $06D0
 
 ; Shared overlay window. Every overlay is linked at OVL_WINDOW_BASE and
 ; assembled with a size guard that fails if it crosses OVL_WINDOW_BASE +
@@ -196,6 +214,40 @@ setup_runtime_map:
         ldz #$83
         map
         eom
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; fileio_call_low_service - run the commander KERNAL LOAD/SAVE trampoline.
+;
+; OVLFILE prepares FILEIO_OP / FILEIO_NAME_* and the $0800 commander stage,
+; then calls here. We page LOWFILE into $1000-$13FF, let it install a
+; boot-style KERNAL/DOS MAP and call KERNAL from below $2000, then return to
+; the overlay with LOWGFX left untouched.
+;---------------------------------------------------------------------------------------
+fileio_call_low_service:
+        lda boot_cpu_port_01
+        sta FILEIO_BOOT_01
+        lda boot_d030
+        sta FILEIO_BOOT_D030
+
+        ; Page LOWFILE into $1000-$13FF and execute it. LOWFILE restores the
+        ; runtime MAP before returning, so the resident image is visible again.
+        lda #$00
+        sta $D707
+        .byte $80, ATTIC_OVL_MB
+        .byte $81, $00
+        .byte $00
+        .byte $00
+        .word LOWFILE_WINDOW_SIZE
+        .word ATTIC_LOWFILE_ADDR
+        .byte ATTIC_LOWFILE_BANK
+        .word LOWFILE_BASE
+        .byte $00
+        .byte $00
+        .word $0000
+
+        jsr LOWFILE_BASE
         rts
 
 
@@ -629,6 +681,38 @@ _blo_skip_blueprnt:
         .word $0000
 _blo_skip_theme:
 
+        ; --- LOWFILE (temporary file-I/O service) -> Attic lowfile slot ---
+        lda #$00
+        ldx #$00
+        jsr KERNAL_SETBNK
+        lda #0
+        ldx #$08
+        ldy #0
+        jsr KERNAL_SETLFS
+        lda #lowfile_name_end - lowfile_name
+        ldx #<lowfile_name
+        ldy #>lowfile_name
+        jsr KERNAL_SETNAM
+        lda #$40
+        ldx #<OVERLAY_STAGE_ADDR
+        ldy #>OVERLAY_STAGE_ADDR
+        jsr KERNAL_LOAD
+        bcs _blo_skip_lowfile
+        lda #$00
+        sta $D707
+        .byte $80, $00
+        .byte $81, ATTIC_OVL_MB
+        .byte $00
+        .byte $00
+        .word LOWFILE_WINDOW_SIZE
+        .word OVERLAY_STAGE_ADDR + 2
+        .byte $00
+        .word ATTIC_LOWFILE_ADDR
+        .byte ATTIC_LOWFILE_BANK
+        .byte $00
+        .word $0000
+_blo_skip_lowfile:
+
         ; --- LOWGFX (bank-0 low-memory graphics helpers) -> $1400 ---
         lda #$00
         ldx #$00
@@ -678,6 +762,8 @@ ovlfx_name:     .text "ovlfx"
 ovlfx_name_end:
 ovlfile_name:   .text "ovlfile"
 ovlfile_name_end:
+lowfile_name:   .text "lowfile"
+lowfile_name_end:
 lowgfx_name:    .text "lowgfx"
 lowgfx_name_end:
 blueprnt_name:  .text "blueprnt"
@@ -686,4 +772,8 @@ theme_name:     .text "theme.bin"
 theme_name_end:
 
 ovlfile_loaded:
+        .byte 0
+boot_cpu_port_01:
+        .byte 0
+boot_d030:
         .byte 0
