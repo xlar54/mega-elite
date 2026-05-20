@@ -387,9 +387,12 @@ ensure_ovlfile_loaded:
 ; never lands in the MEGA65/C65 reserved $10000-$11FFF physical range.
 ; LOWGFX is loaded last through the $0800 staging buffer and DMA-copied to
 ; $1400, after all KERNAL/HYPPO LOAD calls that might use low RAM as scratch.
+; Boot files are mandatory, so LOAD carry retries the current file instead of
+; silently continuing with an empty Attic slot or missing LOWGFX.
 ;---------------------------------------------------------------------------------------
 boot_load_overlays:
         ; --- OVLNAV ---
+_blo_load_ovlnav:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -405,7 +408,7 @@ boot_load_overlays:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovlnav
+        bcs _blo_load_ovlnav
         lda #$00
         sta $D707
         .byte $80, $00
@@ -422,6 +425,7 @@ boot_load_overlays:
 _blo_skip_ovlnav:
 
         ; --- OVLTRADE ---
+_blo_load_ovltrade:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -437,7 +441,7 @@ _blo_skip_ovlnav:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovltrade
+        bcs _blo_load_ovltrade
         lda #$00
         sta $D707
         .byte $80, $00
@@ -454,6 +458,7 @@ _blo_skip_ovlnav:
 _blo_skip_ovltrade:
 
         ; --- OVLEQUIP ---
+_blo_load_ovlequip:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -469,7 +474,7 @@ _blo_skip_ovltrade:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovlequip
+        bcs _blo_load_ovlequip
         lda #$00
         sta $D707
         .byte $80, $00
@@ -486,6 +491,7 @@ _blo_skip_ovltrade:
 _blo_skip_ovlequip:
 
         ; --- OVLSTAT ---
+_blo_load_ovlstat:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -501,7 +507,7 @@ _blo_skip_ovlequip:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovlstat
+        bcs _blo_load_ovlstat
         lda #$00
         sta $D707
         .byte $80, $00
@@ -518,6 +524,7 @@ _blo_skip_ovlequip:
 _blo_skip_ovlstat:
 
         ; --- OVLTITLE ---
+_blo_load_ovltitle:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -533,7 +540,7 @@ _blo_skip_ovlstat:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovltitle
+        bcs _blo_load_ovltitle
         lda #$00
         sta $D707
         .byte $80, $00
@@ -550,6 +557,7 @@ _blo_skip_ovlstat:
 _blo_skip_ovltitle:
 
         ; --- OVLFX ---
+_blo_load_ovlfx:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -565,7 +573,7 @@ _blo_skip_ovltitle:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovlfx
+        bcs _blo_load_ovlfx
         lda #$00
         sta $D707
         .byte $80, $00
@@ -582,6 +590,7 @@ _blo_skip_ovltitle:
 _blo_skip_ovlfx:
 
         ; --- OVLFILE ---
+_blo_load_ovlfile:
         lda #0
         sta ovlfile_loaded
         lda #$00
@@ -599,7 +608,7 @@ _blo_skip_ovlfx:
         ldx #<OVL_WINDOW_BASE
         ldy #>OVL_WINDOW_BASE
         jsr KERNAL_LOAD
-        bcs _blo_skip_ovlfile
+        bcs _blo_load_ovlfile
         lda #$00
         sta $D707
         .byte $80, $00
@@ -618,6 +627,7 @@ _blo_skip_ovlfx:
 _blo_skip_ovlfile:
 
         ; --- BLUEPRNT (ship blueprint data) -> bank 1 $2000 ---
+_blo_load_blueprnt:
         lda #SHIP_BLUEPRINTS_BANK
         ldx #$00
         jsr KERNAL_SETBNK
@@ -633,7 +643,7 @@ _blo_skip_ovlfile:
         ldx #<SHIP_BLUEPRINTS_STAGE_ADDR
         ldy #>SHIP_BLUEPRINTS_STAGE_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_skip_blueprnt
+        bcs _blo_load_blueprnt
         lda #$00
         sta $D707
         .byte $80, $00
@@ -650,6 +660,7 @@ _blo_skip_ovlfile:
 _blo_skip_blueprnt:
 
         ; --- THEME.BIN (title music) -> bank 1 $5000 ---
+_blo_load_theme:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -665,7 +676,7 @@ _blo_skip_blueprnt:
         ldx #<OVERLAY_STAGE_ADDR
         ldy #>OVERLAY_STAGE_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_skip_theme
+        bcs _blo_load_theme
         lda #$00
         sta $D707
         .byte $80, $00
@@ -682,6 +693,7 @@ _blo_skip_blueprnt:
 _blo_skip_theme:
 
         ; --- LOWFILE (temporary file-I/O service) -> Attic lowfile slot ---
+_blo_load_lowfile:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -697,7 +709,7 @@ _blo_skip_theme:
         ldx #<OVERLAY_STAGE_ADDR
         ldy #>OVERLAY_STAGE_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_skip_lowfile
+        bcs _blo_load_lowfile
         lda #$00
         sta $D707
         .byte $80, $00
@@ -714,6 +726,7 @@ _blo_skip_theme:
 _blo_skip_lowfile:
 
         ; --- LOWGFX (bank-0 low-memory graphics helpers) -> $1400 ---
+_blo_load_lowgfx:
         lda #$00
         ldx #$00
         jsr KERNAL_SETBNK
@@ -729,7 +742,7 @@ _blo_skip_lowfile:
         ldx #<OVERLAY_STAGE_ADDR
         ldy #>OVERLAY_STAGE_ADDR
         jsr KERNAL_LOAD
-        bcs _blo_done
+        bcs _blo_load_lowgfx
         lda #$00
         sta $D707
         .byte $80, $00

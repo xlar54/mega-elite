@@ -28,6 +28,7 @@
 BORDERCOL               = $D020
 BACKCOL                 = $D021
 VIC4_KEY                = $D02F
+VIC_RASTER              = $D012
 VIC3_CTRL               = $D031
 VIC_TBDRPOS             = $D048
 VIC_BBDRPOS             = $D049
@@ -81,6 +82,10 @@ MODE_BITMAP80           = 4
 MODE_NCM40              = 5
 MODE_NCM80              = 6
 
+BOOT_SAFE_CPU_PORT_01   = $85
+BOOT_SAFE_D030_VALUE    = $64
+BOOT_SETTLE_FRAMES      = 24
+
 ;---------------------------------------------------------------------------------------
 ; DRAWSTR <label>, <row>, <col>, <color> -- shorthand for a draw_petscii_string
 ; call. All resident UI strings live in CPU-visible RAM; no MAP gymnastics.
@@ -120,11 +125,18 @@ DRAWSTR .macro label, row, col, color
 ;=======================================================================================
 main_entry:
         cld
+        cli
 
-        lda $01
+        ; Xemu cold autoload can enter with slightly different legacy banking
+        ; state than a reset followed by RUN"*". Normalize the state we know
+        ; KERNAL/HYPPO disk I/O tolerates on real hardware before boot LOADs.
+        lda #BOOT_SAFE_CPU_PORT_01
+        sta $01
         sta boot_cpu_port_01
-        lda $D030
+        lda #BOOT_SAFE_D030_VALUE
+        sta $D030
         sta boot_d030
+        jsr boot_settle_before_loads
 
         ; --- Boot-time overlay load to Attic RAM ---
         ;
@@ -205,6 +217,27 @@ _main_after_title_load:
 
         lda #MODE_BASIC
         jsr set_screen_mode
+        rts
+
+
+;---------------------------------------------------------------------------------------
+; boot_settle_before_loads - wait briefly before the boot overlay LOAD batch.
+;
+; Manual reset + RUN"*" gives the virtual drive / KERNAL display state a small
+; quiet period before our code starts issuing a dozen KERNAL LOADs. Cold
+; emulator autoload can jump into the program immediately, so wait a few
+; raster frames here while IRQs are enabled and before we touch custom MAPs.
+;---------------------------------------------------------------------------------------
+boot_settle_before_loads:
+        ldx #BOOT_SETTLE_FRAMES
+_bsbl_wait_zero:
+        lda VIC_RASTER
+        bne _bsbl_wait_zero
+_bsbl_wait_advance:
+        lda VIC_RASTER
+        beq _bsbl_wait_advance
+        dex
+        bne _bsbl_wait_zero
         rts
 
 
